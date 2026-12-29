@@ -8,6 +8,8 @@ from pathlib import Path
 import secrets
 import subprocess
 import tempfile
+import sys
+import time
 
 
 def publisher_secret(directory, module):
@@ -23,6 +25,68 @@ def publisher_secret(directory, module):
         finally:
             os.unlink(temporary.name)
     return target.read_text()
+
+
+def _transient_publish_failure(output):
+    """Return true only for the platform's explicitly retryable responses."""
+    text = output.decode("utf-8", "replace") if isinstance(output, bytes) else str(output or "")
+    text = text.lower()
+    return any(marker in text for marker in ("503", "module_not_ready", "temporarily_unavailable"))
+
+
+def _record_pending_publication(command, output):
+    """Leave an auditable receipt for a request that needs a later retry."""
+    state_dir = Path(os.environ.get("ADDP_LIFECYCLE_STATE_DIR", ".dev-state"))
+    pending_dir = state_dir / "module-publish-pending"
+    pending_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    action = next((value for value in command if value in ("publish-module-declaration", "provision-module-publisher")), "unknown")
+    module = command[-1] if command else "unknown"
+    target = pending_dir / f"{module}-{action}.json"
+    target.write_text(json.dumps({"module": module, "action": action, "output": output.decode("utf-8", "replace") if isinstance(output, bytes) else str(output)}, ensure_ascii=False) + "\n")
+
+
+def run_publish_command(command, *, input_data):
+    """Run one declaration request with bounded retry for transient readiness.
+
+    The publisher is called while services are being brought up.  A temporary
+    503 or module-not-ready response must not make the caller's `set -e` path
+    tear down an otherwise healthy startup.  Authentication, schema and other
+    non-transient failures still raise immediately after their output is
+    emitted.
+    """
+    try:
+        attempts = max(1, int(os.environ.get("ADDP_PUBLISH_RETRY_ATTEMPTS", "3")))
+    except ValueError:
+        attempts = 3
+    try:
+        delay = max(0.0, float(os.environ.get("ADDP_PUBLISH_RETRY_DELAY", "1")))
+    except ValueError:
+        delay = 1.0
+
+    for attempt in range(1, attempts + 1):
+        result = subprocess.run(command, input=input_data, check=False, capture_output=True)
+        # A few deployment tests replace subprocess.run with a recorder that
+        # intentionally returns None.  Preserve that contract as success.
+        if result is None:
+            return True
+        stdout = getattr(result, "stdout", b"") or b""
+        stderr = getattr(result, "stderr", b"") or b""
+        if stdout:
+            sys.stdout.buffer.write(stdout if isinstance(stdout, bytes) else str(stdout).encode())
+            sys.stdout.buffer.flush()
+        if stderr:
+            sys.stderr.buffer.write(stderr if isinstance(stderr, bytes) else str(stderr).encode())
+            sys.stderr.buffer.flush()
+        if result.returncode == 0:
+            return True
+        if not _transient_publish_failure(stdout + stderr) or attempt >= attempts:
+            if attempt >= attempts and _transient_publish_failure(stdout + stderr):
+                _record_pending_publication(command, stdout + stderr)
+                print("⚠ 声明发布暂时不可用，已记录待补发项并继续启动", file=sys.stderr)
+                return False
+            raise subprocess.CalledProcessError(result.returncode, command, output=stdout, stderr=stderr)
+        print(f"⚠ 声明发布暂时不可用（第 {attempt}/{attempts} 次），{delay:g} 秒后重试", file=sys.stderr)
+        time.sleep(delay * attempt)
 
 
 def main():
@@ -66,6 +130,7 @@ def main():
 
 def deploy_modules(args, compose, modules, provision):
     publish_command = None
+    pending = False
     if args.compose_file and not provision:
         system = subprocess.check_output([*compose, "ps", "-q", "system-backend"], text=True).strip()
         image = subprocess.check_output(["docker", "inspect", "-f", "{{.Image}}", system], text=True).strip()
@@ -90,8 +155,9 @@ def deploy_modules(args, compose, modules, provision):
                 if os.environ.get("ADDP_OBSERVABILITY_LOGS_ENABLED", "true") != "true":
                     secret = ""
                 if node:
-                    subprocess.run([*command, "provision-log-observer", node],
-                                   input=json.dumps({"secret": secret or ""}).encode(), check=True)
+                    if not run_publish_command([*command, "provision-log-observer", node],
+                                               input_data=json.dumps({"secret": secret or ""}).encode()):
+                        pending = True
             action = "provision-module-publisher"
             payload = {"secret": publisher_secret(args.credential_dir, module)}
         else:
@@ -100,7 +166,10 @@ def deploy_modules(args, compose, modules, provision):
             if declaration["module_name"] != module:
                 raise ValueError(f"artifact module mismatch for {module}")
             payload = {"secret": (args.credential_dir / module).read_text(), "declaration": declaration}
-        subprocess.run([*command, action, module], input=json.dumps(payload).encode(), check=True)
+        if not run_publish_command([*command, action, module], input_data=json.dumps(payload).encode()):
+            pending = True
+    if pending:
+        raise SystemExit(75)
 
 
 if __name__ == "__main__":

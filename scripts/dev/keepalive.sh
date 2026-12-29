@@ -80,7 +80,13 @@ cleanup() {
   trap - INT TERM
   echo ""
   echo "🛑 keepalive 退出，停止本次托管范围: ${KEEPALIVE_STOP_ARGS[*]}"
-  "${SCRIPT_DIR}/stop.sh" "${KEEPALIVE_STOP_ARGS[@]}" || true
+  # The owner manifest is populated by start/restart before their inherited
+  # lock is released.  Stop only processes created by this keepalive owner.
+  # Pre-existing services remain untouched even when the requested scope is
+  # broad, which prevents one session from tearing down another session's
+  # healthy runtime.
+  ADDP_LIFECYCLE_CLEANUP_OWNED_ONLY=1 \
+    "${SCRIPT_DIR}/stop.sh" "${KEEPALIVE_STOP_ARGS[@]}" || true
   addp_release_lifecycle_lock || true
   exit "$exit_code"
 }

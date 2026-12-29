@@ -145,6 +145,10 @@ addp_dev_pid_owned_by_workspace() {
 add_workspace_stop_pid() {
   local pid="$1" known proc_cmd pidfile owner
   [[ "$pid" =~ ^[0-9]+$ ]] || return 0
+  if ! addp_lifecycle_pid_is_owned "$pid"; then
+    echo -e "${YELLOW}  ⚠️  跳过本次 keepalive 未托管的进程 (PID: $pid)${NC}"
+    return 0
+  fi
   for known in "${all_pids[@]}" "${system_pids[@]}"; do
     [ "$pid" != "$known" ] || return 0
   done
@@ -323,6 +327,12 @@ if [ "$STOP_STATUS" -eq 0 ] && [ -d ".dev-pids" ]; then
   for pidfile in .dev-pids/*.pid; do
     [ -f "$pidfile" ] || continue
     stop_process_selected "$(basename "$pidfile" .pid)" || continue
+    if [ "${ADDP_LIFECYCLE_CLEANUP_OWNED_ONLY:-0}" = 1 ]; then
+      pid=$(cat "$pidfile" 2>/dev/null || true)
+      if ! addp_lifecycle_pid_is_owned "$pid"; then
+        continue
+      fi
+    fi
     rm -f "$pidfile"
   done
   rmdir .dev-pids 2>/dev/null || true
