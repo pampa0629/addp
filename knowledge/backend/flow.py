@@ -567,8 +567,22 @@ class Knowledge:
                 lambda: access.read(doc, "read"),
                 row.digest,
             )
-            protected = await access.protect_parts(doc, raw_parts, "read", PARSER_VERSION, NORMALIZATION_PROFILE)
-            return "\n\n".join(part["text"] for part in protected).encode("utf-8"), {"type": "protected-text", **parts[citation.part]["location"]}
+            protected = await access.protect_parts(
+                doc, raw_parts, "read", PARSER_VERSION, NORMALIZATION_PROFILE
+            )
+            # A citation identifies one parsed part.  Returning every protected
+            # part here would expose unrelated passages while keeping a
+            # location that points only at the requested part.  Revalidate the
+            # protected shape and use the matching protected location so a
+            # protection transform cannot silently change citation semantics.
+            protected = self._validate_parts(protected)
+            if citation.part >= len(protected):
+                raise PermissionError("unknown protected part")
+            protected_part = protected[citation.part]
+            return protected_part["text"].encode("utf-8"), {
+                **protected_part["location"],
+                "type": "protected-text",
+            }
         return data, parts[citation.part]["location"]
 
     async def open_text(self, access: Access, citation: Citation):
