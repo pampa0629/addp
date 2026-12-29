@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/infra/database/dbtypes"
@@ -17,10 +18,11 @@ import (
 // ============================================================================
 
 type TileServiceService struct {
-	engines    *ServingEngineCatalog
-	repo       *repository.TileServiceRepository
-	metaClient *commonClient.MetaClient
-	baseURL    string // 服务的基础URL（用于构建端点）
+	engines     *ServingEngineCatalog
+	repo        *repository.TileServiceRepository
+	metaClient  *commonClient.MetaClient
+	baseURL     string // 服务的基础URL（用于构建端点）
+	assetGrants *repository.TileAssetGrantRepository
 }
 
 func NewTileServiceService(repo *repository.TileServiceRepository, metaClient *commonClient.MetaClient, baseURL string, engines *ServingEngineCatalog) *TileServiceService {
@@ -509,4 +511,17 @@ func (s *TileServiceService) buildEndpoints(service *models.TileService) map[str
 	}
 
 	return endpoints
+}
+
+// SetTileAssetGrantRepository attaches the Asset-owned grant fact used by protocol routes.
+func (s *TileServiceService) SetTileAssetGrantRepository(grants *repository.TileAssetGrantRepository) {
+	s.assetGrants = grants
+}
+
+// AllowsTileAssetGrant checks the current, unrevoked and unexpired Asset grant.
+func (s *TileServiceService) AllowsTileAssetGrant(ctx context.Context, tenant, serviceID, membership uint, now time.Time) (bool, error) {
+	if s.assetGrants == nil {
+		return false, nil
+	}
+	return s.assetGrants.Allows(tenant, serviceID, membership, now)
 }

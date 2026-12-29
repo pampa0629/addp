@@ -175,11 +175,17 @@ func SetupRouter(
 			access.DELETE("/:target/:target_id", handler.Revoke)
 		}
 		if db != nil && systemServiceClient != nil {
-			grantHandler := NewQueryAssetGrantHandler(service.NewQueryAssetGrantService(db, systemServiceClient))
+			grantGuard := authMiddleware.MustNewServiceClientGuard("addp-asset")
 			grantAPI := api.Group("/runtime/resource-grants/query")
-			grantAPI.Use(authMiddleware.MustNewServiceClientGuard("addp-asset"))
+			grantAPI.Use(grantGuard)
+			grantHandler := NewQueryAssetGrantHandler(service.NewQueryAssetGrantService(db, systemServiceClient))
 			grantAPI.PUT("/:source_identity", permission(serviceauthorization.PermissionServiceResourceGrantCreate), grantHandler.FulfillAssetGrant)
 			grantAPI.DELETE("/:source_identity", permission(serviceauthorization.PermissionServiceResourceGrantRevoke), grantHandler.RevokeAssetGrant)
+			tileGrantAPI := api.Group("/runtime/resource-grants/tile")
+			tileGrantAPI.Use(grantGuard)
+			tileGrantHandler := NewTileAssetGrantHandler(service.NewTileAssetGrantService(db, systemServiceClient))
+			tileGrantAPI.PUT("/:source_identity", permission(serviceauthorization.PermissionServiceResourceGrantCreate), tileGrantHandler.FulfillAssetGrant)
+			tileGrantAPI.DELETE("/:source_identity", permission(serviceauthorization.PermissionServiceResourceGrantRevoke), tileGrantHandler.RevokeAssetGrant)
 		}
 
 		// 查询服务管理 API
