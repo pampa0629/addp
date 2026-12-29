@@ -411,6 +411,102 @@ test_all_go_health_routes_use_module_lifecycle() {
   [ "$found" -eq 1 ] || fail "no Go health routes found"
 }
 
+test_lifecycle_lock_records_owner_identity_and_rejects_pid_reuse() {
+  local workspace="${TEST_ROOT}/lock-owner-identity"
+  mkdir -p "$workspace"
+
+  ROOT_DIR="$workspace" bash -c 'source "$1"; addp_acquire_lifecycle_lock holder; cat "$ADDP_LIFECYCLE_LOCK_METADATA"; sleep 3' _ "$LOCK_SCRIPT" > "$workspace/metadata" &
+  local holder_pid=$!
+  wait_for_path "$workspace/.dev-state/lifecycle.lock/owner" || fail "owner metadata not created"
+  grep -q '^pid_start=' "$workspace/.dev-state/lifecycle.lock/owner" || fail "owner start token missing"
+  grep -q '^command=' "$workspace/.dev-state/lifecycle.lock/owner" || fail "owner command missing"
+  grep -q '^workspace=' "$workspace/.dev-state/lifecycle.lock/owner" || fail "owner workspace missing"
+  grep -q "^pid=${holder_pid}$" "$workspace/.dev-state/lifecycle.lock/owner" || fail "owner pid missing"
+
+  local output
+  if output=$(ROOT_DIR="$workspace" bash -c '
+    source "$1"
+    owner_file="$ROOT_DIR/.dev-state/lifecycle.lock/owner"
+    owner_tmp="$owner_file.tmp"
+    awk "{ if (\$0 ~ /^pid_start=/) print \"pid_start=PID_REUSE_FIXTURE\"; else print }" "$owner_file" > "$owner_tmp"
+    mv "$owner_tmp" "$owner_file"
+    addp_acquire_lifecycle_lock contender
+  ' _ "$LOCK_SCRIPT" 2>&1); then
+    kill "$holder_pid" 2>/dev/null || true
+    wait "$holder_pid" 2>/dev/null || true
+    fail "PID reuse lock unexpectedly acquired"
+  fi
+  kill "$holder_pid" 2>/dev/null || true
+  wait "$holder_pid" 2>/dev/null || true
+  [[ "$output" == *"PID 已被复用"* ]] || fail "PID reuse diagnostic missing: $output"
+  [ ! -d "$workspace/.dev-state/lifecycle.lock" ] || fail "owner lock remained after holder exit"
+}
+
+test_keepalive_owner_manifest_excludes_preexisting_pids() {
+  local workspace="${TEST_ROOT}/keepalive-owner-manifest"
+  mkdir -p "$workspace/.dev-pids"
+  sleep 30 &
+  local preexisting_pid=$!
+  printf '%s\n' "$preexisting_pid" > "$workspace/.dev-pids/preexisting.pid"
+  ROOT_DIR="$workspace" bash -c '
+    source "$1"
+    addp_acquire_lifecycle_lock keepalive start -all
+    sleep 30 &
+    new_pid=$!
+    printf "%s\n" "$new_pid" > "$ROOT_DIR/.dev-pids/new.pid"
+    addp_lifecycle_record_new_pids
+    ADDP_LIFECYCLE_CLEANUP_OWNED_ONLY=1
+    addp_lifecycle_pid_is_owned "$new_pid"
+    ! addp_lifecycle_pid_is_owned "$(cat "$ROOT_DIR/.dev-pids/preexisting.pid")"
+    kill "$new_pid" 2>/dev/null || true
+  ' _ "$LOCK_SCRIPT" || {
+    kill "$preexisting_pid" 2>/dev/null || true
+    wait "$preexisting_pid" 2>/dev/null || true
+    fail "owner manifest did not isolate newly managed PID"
+  }
+  kill "$preexisting_pid" 2>/dev/null || true
+  wait "$preexisting_pid" 2>/dev/null || true
+  echo "PASS: keepalive owner manifest excludes pre-existing PIDs"
+}
+
+test_publish_module_declaration_retries_transient_failures() {
+  python3 - "$ROOT_DIR" <<'PY'
+import importlib.util
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+path = Path(__import__('sys').argv[1]) / 'scripts/prod/publish-module-declarations.py'
+spec = importlib.util.spec_from_file_location('publisher_retry', path)
+publisher = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(publisher)
+responses = [
+    subprocess.CompletedProcess(['fixture'], 1, b'', b'HTTP 503 module_not_ready'),
+    subprocess.CompletedProcess(['fixture'], 1, b'', b'temporarily_unavailable'),
+    subprocess.CompletedProcess(['fixture'], 0, b'', b''),
+]
+with patch.dict(os.environ, {'ADDP_PUBLISH_RETRY_ATTEMPTS': '3', 'ADDP_PUBLISH_RETRY_DELAY': '0'}), \
+     patch.object(publisher.subprocess, 'run', side_effect=responses) as run, \
+     patch.object(publisher.time, 'sleep') as sleep:
+    publisher.run_publish_command(['fixture'], input_data=b'{}')
+assert run.call_count == 3, run.call_count
+assert sleep.call_count == 2, sleep.call_count
+with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
+    'ADDP_PUBLISH_RETRY_ATTEMPTS': '2', 'ADDP_PUBLISH_RETRY_DELAY': '0',
+    'ADDP_LIFECYCLE_STATE_DIR': directory,
+}), patch.object(publisher.subprocess, 'run', side_effect=[
+    subprocess.CompletedProcess(['fixture', 'publish-module-declaration', 'asset'], 1, b'', b'503'),
+    subprocess.CompletedProcess(['fixture', 'publish-module-declaration', 'asset'], 1, b'', b'module_not_ready'),
+]), patch.object(publisher.time, 'sleep'):
+    assert publisher.run_publish_command(['fixture', 'publish-module-declaration', 'asset'], input_data=b'{}') is False
+    pending = Path(directory) / 'module-publish-pending/asset-publish-module-declaration.json'
+    assert pending.is_file(), pending
+print('PASS: transient declaration publication failures retry with bounded backoff')
+PY
+}
+
 test_start_selects_module_dependency_union() {
   python3 - "$ROOT_DIR" <<'PY'
 import os
@@ -3090,5 +3186,8 @@ test_atomic_build_embeds_identity_and_replaces_binary
 test_interrupted_build_removes_temporary_binary
 test_atomic_build_rejects_source_change
 test_all_go_health_routes_use_module_lifecycle
+test_lifecycle_lock_records_owner_identity_and_rejects_pid_reuse
+test_keepalive_owner_manifest_excludes_preexisting_pids
+test_publish_module_declaration_retries_transient_failures
 
 echo "PASS: dev lifecycle lock and atomic build tests"

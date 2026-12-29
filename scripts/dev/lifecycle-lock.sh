@@ -367,6 +367,66 @@ addp_read_lifecycle_lock_field() {
   sed -n "s/^${field}=//p" "$metadata_file" 2>/dev/null | head -n 1
 }
 
+# PID alone is not a safe owner identity because the operating system may
+# reuse it after a process exits.  Keep the process start token when the lock
+# is created and compare it before treating an existing owner as live.  An
+# empty token means that the platform could not provide the value, so callers
+# fail closed instead of deleting a possibly live lock.
+addp_lifecycle_process_start_token() {
+  local pid="$1"
+  ps -p "$pid" -o lstart= 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | head -n 1
+}
+
+addp_lifecycle_process_command() {
+  local pid="$1"
+  ps -p "$pid" -o command= 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | head -n 1
+}
+
+addp_lifecycle_pid_is_owned() {
+  local pid="$1" entry owner_pid
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  if [ "${ADDP_LIFECYCLE_CLEANUP_OWNED_ONLY:-0}" != 1 ]; then
+    return 0
+  fi
+  local manifest="${ADDP_LIFECYCLE_LOCK_DIR:-${ROOT_DIR}/.dev-state/lifecycle.lock}/managed-pids"
+  [ -f "$manifest" ] || return 1
+  while IFS='|' read -r entry owner_pid; do
+    [[ "$owner_pid" =~ ^[0-9]+$ ]] || continue
+    if [ "$pid" = "$owner_pid" ] || addp_process_is_descendant_of "$pid" "$owner_pid"; then
+      return 0
+    fi
+  done < "$manifest"
+  return 1
+}
+
+addp_lifecycle_capture_preexisting_pids() {
+  local manifest="${ADDP_LIFECYCLE_LOCK_DIR}/preexisting-pids" pidfile pid
+  : > "$manifest" || return 1
+  for pidfile in "$ROOT_DIR"/.dev-pids/*.pid; do
+    [ -f "$pidfile" ] || continue
+    pid=$(cat "$pidfile" 2>/dev/null || true)
+    [[ "$pid" =~ ^[0-9]+$ ]] || continue
+    printf '%s|%s\n' "${pidfile##*/}" "$pid" >> "$manifest"
+  done
+  : > "${ADDP_LIFECYCLE_LOCK_DIR}/managed-pids"
+}
+
+addp_lifecycle_record_new_pids() {
+  local preexisting="${ADDP_LIFECYCLE_LOCK_DIR}/preexisting-pids"
+  local managed="${ADDP_LIFECYCLE_LOCK_DIR}/managed-pids"
+  [ -f "$preexisting" ] || return 0
+  local pidfile pid name old_pid
+  for pidfile in "$ROOT_DIR"/.dev-pids/*.pid; do
+    [ -f "$pidfile" ] || continue
+    name="${pidfile##*/}"
+    pid=$(cat "$pidfile" 2>/dev/null || true)
+    [[ "$pid" =~ ^[0-9]+$ ]] || continue
+    old_pid=$(sed -n "s/^${name//./\.}|//p" "$preexisting" | head -n 1)
+    [ "$pid" = "$old_pid" ] && continue
+    grep -Fqx -- "$name|$pid" "$managed" 2>/dev/null || printf '%s|%s\n' "$name" "$pid" >> "$managed"
+  done
+}
+
 addp_keepalive_request_root() {
   printf '%s\n' "${ADDP_LIFECYCLE_STATE_DIR:-${ROOT_DIR}/.dev-state}/lifecycle-requests"
 }
@@ -489,15 +549,33 @@ addp_acquire_lifecycle_lock() {
   fi
 
   if ! mkdir "$ADDP_LIFECYCLE_LOCK_DIR" 2>/dev/null; then
-    local holder_pid holder_operation holder_args holder_started
+    local holder_pid holder_operation holder_args holder_started holder_command holder_workspace holder_start_token current_start_token
     holder_pid=$(addp_read_lifecycle_lock_field pid "$ADDP_LIFECYCLE_LOCK_METADATA")
     holder_operation=$(addp_read_lifecycle_lock_field operation "$ADDP_LIFECYCLE_LOCK_METADATA")
     holder_args=$(addp_read_lifecycle_lock_field args "$ADDP_LIFECYCLE_LOCK_METADATA")
     holder_started=$(addp_read_lifecycle_lock_field started_at "$ADDP_LIFECYCLE_LOCK_METADATA")
+    holder_command=$(addp_read_lifecycle_lock_field command "$ADDP_LIFECYCLE_LOCK_METADATA")
+    holder_workspace=$(addp_read_lifecycle_lock_field workspace "$ADDP_LIFECYCLE_LOCK_METADATA")
+    holder_start_token=$(addp_read_lifecycle_lock_field pid_start "$ADDP_LIFECYCLE_LOCK_METADATA")
 
-    if [ -n "$holder_pid" ] && ! ps -p "$holder_pid" >/dev/null 2>&1; then
+    if [ -z "$holder_pid" ] || ! [[ "$holder_pid" =~ ^[0-9]+$ ]] || ! ps -p "$holder_pid" >/dev/null 2>&1; then
       echo "❌ 检测到失效的开发环境生命周期锁：${ADDP_LIFECYCLE_LOCK_DIR}" >&2
-      echo "   原持有进程 PID ${holder_pid} 已不存在，请确认没有生命周期操作后删除该锁目录。" >&2
+      echo "   原持有进程 PID ${holder_pid:-unknown} 已不存在或记录无效；不会自动删除锁。" >&2
+      echo "   请先确认没有生命周期操作，再由同一工作区的维护者清理该锁目录。" >&2
+      return 1
+    fi
+    if [ -n "$holder_start_token" ]; then
+      current_start_token=$(addp_lifecycle_process_start_token "$holder_pid")
+      if [ -z "$current_start_token" ] || [ "$current_start_token" != "$holder_start_token" ]; then
+        echo "❌ 检测到 PID 已被复用的失效生命周期锁：${ADDP_LIFECYCLE_LOCK_DIR}" >&2
+        echo "   记录 PID ${holder_pid} 的启动时间为 ${holder_start_token}，当前为 ${current_start_token:-unknown}。" >&2
+        echo "   不会自动删除锁或停止任何服务，请先确认原生命周期操作已结束。" >&2
+        return 1
+      fi
+    fi
+
+    if [ -z "$holder_start_token" ]; then
+      echo "❌ 生命周期锁缺少 PID 启动身份，拒绝执行 ${operation} 以避免误杀存活服务。" >&2
       return 1
     fi
 
@@ -505,6 +583,8 @@ addp_acquire_lifecycle_lock() {
     echo "   当前操作: ${holder_operation:-unknown} ${holder_args:-}" >&2
     echo "   持有进程: ${holder_pid:-unknown}" >&2
     echo "   开始时间: ${holder_started:-unknown}" >&2
+    echo "   持有命令: ${holder_command:-unknown}" >&2
+    echo "   工作树: ${holder_workspace:-unknown}" >&2
     return 1
   fi
 
@@ -516,8 +596,14 @@ addp_acquire_lifecycle_lock() {
     printf 'operation=%s\n' "$operation"
     printf 'args=%s\n' "$*"
     printf 'started_at=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    printf 'pid_start=%s\n' "$(addp_lifecycle_process_start_token "$$")"
+    printf 'command=%s\n' "$(addp_lifecycle_process_command "$$")"
     printf 'workspace=%s\n' "$ROOT_DIR"
   } > "$ADDP_LIFECYCLE_LOCK_METADATA"
+  addp_lifecycle_capture_preexisting_pids || {
+    rm -rf "$ADDP_LIFECYCLE_LOCK_DIR"
+    return 1
+  }
 
   trap addp_release_lifecycle_lock EXIT
   trap 'exit 130' INT
@@ -527,6 +613,7 @@ addp_acquire_lifecycle_lock() {
 addp_release_lifecycle_lock() {
   local exit_code=$?
   trap - EXIT INT TERM
+  addp_lifecycle_record_new_pids || true
   if [ "${ADDP_LIFECYCLE_LOCK_INHERITED:-1}" = "0" ] &&
     [ "${ADDP_LIFECYCLE_OWNER_PID:-}" = "$$" ] &&
     [ -d "${ADDP_LIFECYCLE_LOCK_DIR:-}" ]; then

@@ -1140,7 +1140,17 @@ MAX_WAIT=60
 # 正式恢复验收独立控制声明的发布时间。
 publish_module_declarations() (
   export ADDP_ONLINE_SECRET_DIR || exit 1
-  exec python3 scripts/prod/publish-module-declarations.py "$@"
+  local exit_code=0
+  if python3 scripts/prod/publish-module-declarations.py "$@"; then
+    return 0
+  else
+    exit_code=$?
+  fi
+  if [ "$exit_code" -eq 75 ]; then
+    echo '⚠ 模块声明暂时未发布，已记录待补发项；继续启动其他业务服务' >&2
+    return 0
+  fi
+  return "$exit_code"
 )
 declaration_modules=()
 if [ "${ONLINE_SUITE:-}" != module-registry-recovery ] || [ "$EXACT_PROCESS" != true ]; then
