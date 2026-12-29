@@ -20,6 +20,7 @@ import (
 	"github.com/addp/system/internal/authorization"
 	"github.com/addp/system/internal/iam"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 // The immutable revision also serves as the grant identifier. Revocation never
@@ -107,7 +108,7 @@ func (s *Service) publicationFacts(ctx context.Context, tenant int64, source cli
 			DefinitionHash: source.DefinitionHash, EngineID: engine.ID, ConnectionVersion: engine.ConnectionVersion, RelationIdentity: identity,
 			ItemID: source.ItemID, ItemFingerprint: bindings[0].ItemFingerprint, BoundaryHash: bindings[0].BoundaryHash, SourceName: source.Target.StringPath()}, bindings, engine.Version, nil
 	}
-	if engine.EngineType != "postgresql" {
+	if !plugin.SupportsServiceTableSourceGrant(engine.EngineType) {
 		return nil, nil, 0, commonapi.ErrForbidden
 	}
 	db, err := dbbridge.GetOrCreatePool(decoded, dbbridge.DefaultPoolConfig())
@@ -115,17 +116,33 @@ func (s *Service) publicationFacts(ctx context.Context, tenant int64, source cli
 		return nil, nil, 0, errSourceReadRules
 	}
 	parts := source.Target.Segments
+	if len(parts) != 3 || parts[1].Name == "" || parts[2].Name == "" || parts[2].Term != plugin.EngineCatalogTermTable {
+		return nil, nil, 0, commonapi.ErrForbidden
+	}
 	// A path alone cannot distinguish a replacement table. Never infer the
 	// dependencies of views, partitions, inherited relations or RLS policies.
 	var identity string
-	err = db.WithContext(ctx).Raw(`SELECT concat(d.oid, '/', n.oid, '/', c.oid)
+	switch engine.EngineType {
+	case "postgresql":
+		if parts[1].Term != plugin.EngineCatalogTermSchema {
+			return nil, nil, 0, commonapi.ErrForbidden
+		}
+		err = db.WithContext(ctx).Raw(`SELECT concat(d.oid, '/', n.oid, '/', c.oid)
  FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
  JOIN pg_catalog.pg_am a ON a.oid=c.relam
  CROSS JOIN pg_catalog.pg_database d
  WHERE d.datname=pg_catalog.current_database() AND n.nspname=? AND c.relname=?
  AND c.relkind='r' AND c.relpersistence IN ('p','u') AND a.amname='heap'
  AND NOT c.relrowsecurity AND NOT EXISTS
- (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhparent=c.oid OR i.inhrelid=c.oid)`, parts[1].Name, parts[2].Name).Scan(&identity).Error
+	 (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhparent=c.oid OR i.inhrelid=c.oid)`, parts[1].Name, parts[2].Name).Scan(&identity).Error
+	case "clickhouse":
+		if parts[1].Term != plugin.EngineCatalogTermDatabase {
+			return nil, nil, 0, commonapi.ErrForbidden
+		}
+		identity, err = clickHouseTableIdentity(ctx, db, parts[1].Name, parts[2].Name)
+	default:
+		return nil, nil, 0, commonapi.ErrForbidden
+	}
 	if err != nil {
 		return nil, nil, 0, errSourceReadRules
 	}
@@ -136,6 +153,15 @@ func (s *Service) publicationFacts(ctx context.Context, tenant int64, source cli
 		DefinitionHash: source.DefinitionHash, EngineID: engine.ID, ConnectionVersion: engine.ConnectionVersion, RelationIdentity: identity,
 		ItemID: source.ItemID, ItemFingerprint: bindings[0].ItemFingerprint, BoundaryHash: bindings[0].BoundaryHash,
 		SourceName: parts[1].Name + "." + parts[2].Name}, bindings, engine.Version, nil
+}
+
+func clickHouseTableIdentity(ctx context.Context, db *gorm.DB, database, table string) (string, error) {
+	var identity string
+	err := db.WithContext(ctx).Raw(`SELECT concat(database, '/', name, '/', toString(uuid), '/', engine)
+ FROM system.tables
+ WHERE database=? AND name=?
+ AND engine NOT IN ('View', 'MaterializedView', 'LiveView', 'Dictionary', 'Executable')`, database, table).Scan(&identity).Error
+	return identity, err
 }
 
 func (s *Service) workspaceIdentity(ctx context.Context, conn plugin.ConnectionInfo, source client.ServiceSource, bindings []authorizationfacts.Binding, issuing bool) (string, error) {
@@ -206,7 +232,11 @@ func (s *Service) IssueServiceSource(ctx context.Context, tenant int64, req clie
 	if err != nil {
 		return nil, err
 	}
-	engine := &sourceReadEngineVersion{ID: grant.EngineID, Type: "postgresql", Version: version}
+	engineType := "postgresql"
+	if len(req.Source.Target.Segments) == 3 && req.Source.Target.Segments[1].Term == plugin.EngineCatalogTermDatabase {
+		engineType = "clickhouse"
+	}
+	engine := &sourceReadEngineVersion{ID: grant.EngineID, Type: engineType, Version: version}
 	if len(bindings) > 1 {
 		engine.Type = "nfs"
 	}

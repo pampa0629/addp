@@ -50,7 +50,7 @@ func querySource(q *models.QueryService) (client.ServiceSource, error) {
 		return client.ServiceSource{}, ErrSourceDenied
 	}
 	return client.ServiceSource{ServiceType: "query", Revision: q.SourceRevision, ServiceID: q.ID, ItemID: snap.Source.ItemID,
-		Target: plugin.TabularItemPath(q.GetEngineID(), plugin.EngineCatalogTermSchema, q.SchemaName, q.TargetTable), DefinitionHash: hash}, nil
+		Target: plugin.TabularItemPath(q.GetEngineID(), sourceCatalogNamespaceTerm(snap.SourceEngineType), q.SchemaName, q.TargetTable), DefinitionHash: hash}, nil
 }
 
 func sourceError(err error) error {

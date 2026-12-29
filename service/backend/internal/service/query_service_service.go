@@ -151,7 +151,7 @@ func (s *QueryServiceService) CreateService(ctx context.Context, req *models.Cre
 		if err != nil || engine == nil || engine.ID != tableRef.EngineID || engine.EngineType == "" {
 			return nil, ErrSourceUnavailable
 		}
-		if engine.EngineType == "postgresql" {
+		if plugin.SupportsServiceTableSourceGrant(engine.EngineType) {
 			if item.TenantID != tenantID || item.ItemType != "table" || item.Name != req.TableName || item.FullName != req.SchemaName+"."+req.TableName {
 				return nil, ErrSourceDenied
 			}
@@ -161,6 +161,7 @@ func (s *QueryServiceService) CreateService(ctx context.Context, req *models.Cre
 		if err != nil {
 			return nil, fmt.Errorf("build table dependency snapshot failed: %w", err)
 		}
+		snapshot.SourceEngineType = engine.EngineType
 	} else if req.ConfigType == "analytical" {
 		snapshot = &models.QueryServiceDependencySnapshot{CapturedAt: time.Now(), MetricSource: metricSnapshot}
 	} else {
@@ -925,6 +926,11 @@ func (s *QueryServiceService) currentTableDependencySnapshot(ctx context.Context
 	if err != nil {
 		return nil, fmt.Errorf("build current dependency snapshot failed: %w", err)
 	}
+	// Meta facts do not carry the engine catalog namespace. Preserve the
+	// published engine type so a ClickHouse refresh keeps database/table paths
+	// and never falls back to a PostgreSQL-style schema/table path.
+	current.SourceEngineType = published.SourceEngineType
+	current.DependencyHash = queryServiceDependencyHash(current)
 	return current, nil
 }
 
