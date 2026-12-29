@@ -12,6 +12,7 @@ import (
 	"github.com/addp/common/modulelifecycle"
 	"github.com/addp/gateway/internal"
 	"github.com/addp/gateway/internal/config"
+	"github.com/addp/gateway/internal/middleware"
 	"github.com/addp/gateway/internal/proxy"
 	"github.com/gin-gonic/gin"
 )
@@ -337,7 +338,34 @@ func TestPublishedProxyPreservesDownstreamForbiddenStatus(t *testing.T) {
 	gateway := httptest.NewServer(router)
 	defer gateway.Close()
 	response, err := http.Post(gateway.URL+"/api/query/item53_rest_only_tmp/query", "application/json", strings.NewReader(`{"page":{"limit":1}}`))
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusForbidden { t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusForbidden) }
+	if response.StatusCode != http.StatusForbidden {
+		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusForbidden)
+	}
+}
+
+func TestPublishedProxyPreservesDownstreamForbiddenStatusWithAccessLogger(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error_code":"api_consumer_service_denied"}`))
+	}))
+	defer upstream.Close()
+	discovery := &fakeModuleProxyLookup{proxies: map[string]*proxy.ServiceProxy{"service": proxy.NewServiceProxy(upstream.URL)}}
+	logger := middleware.NewAccessLoggerMiddleware(nil)
+	router := newPublishedRouter(registeredModuleHandler("service", discovery), func(c *gin.Context) { c.Next() }, logger.Handler())
+	gateway := httptest.NewServer(router)
+	defer gateway.Close()
+	response, err := http.Post(gateway.URL+"/api/query/item53_rest_only_tmp/query", "application/json", strings.NewReader(`{"page":{"limit":1}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusForbidden {
+		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusForbidden)
+	}
 }
