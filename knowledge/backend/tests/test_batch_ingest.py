@@ -87,6 +87,27 @@ class TestBatchIngest(unittest.TestCase):
             "succeeded",
         )
 
+    def test_cancelled_batch_can_include_completed_or_failed_items(self):
+        # Cancellation describes the batch decision after every in-flight item
+        # has stopped. Completed items remain recorded, while failed items keep
+        # their own failure facts for a later retry in a new plan revision.
+        self.assertEqual(
+            aggregate_batch_state(("succeeded", "canceled"), cancel_requested=True),
+            "canceled",
+        )
+        self.assertEqual(
+            aggregate_batch_state(("failed", "canceled"), cancel_requested=True),
+            "canceled",
+        )
+        self.assertEqual(
+            aggregate_batch_state(
+                ("succeeded", "canceled"),
+                cancel_requested=True,
+                unknown_remote_writes=True,
+            ),
+            "running",
+        )
+
     def test_batch_state_projection_rejects_empty_or_unknown_items(self):
         with self.assertRaises(ValueError):
             aggregate_batch_state(())
