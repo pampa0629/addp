@@ -1999,10 +1999,10 @@ assert sorted(name for name, *_ in rows) == sorted((
     'supermap', 'spark', 'jupyter', 'copilot', 'agent', 'knowledge',
 ))
 assert {name for name, *_ in rows} == set(re.findall(r'^start_runtime_(\w+)\(\) \(', source, re.M))
-for mode in ('all', 'selected', 'none', 'failure'):
+for mode in ('all', 'selected', 'none', 'failure', 'optional-failure'):
     workspace = temp / ('runtime-' + mode)
     (workspace / '.dev-pids').mkdir(parents=True)
-    enabled = [row[0] for row in rows] if mode in ('all', 'failure') else (['math', 'jupyter'] if mode == 'selected' else [])
+    enabled = [row[0] for row in rows] if mode in ('all', 'failure', 'optional-failure') else (['math', 'jupyter'] if mode == 'selected' else [])
     script = 'set -eu\nsource "$BUILD_SCRIPT"\ncd "$ROOT_DIR"\nPORT=parent\n'
     script += '''fixture_task() {
   local name="$1" pidfile="$2" own_port="$1-port"
@@ -2019,7 +2019,11 @@ for mode in ('all', 'selected', 'none', 'failure'):
   done
   [ "$count" -eq "$EXPECTED_COUNT" ]
   [ "$PORT" = "$own_port" ]
-  if [ "$MODE" = failure ] && [ "$name" = duckdb ]; then
+  if [ "$MODE" = failure ] && [ "$name" = knowledge ]; then
+    false
+    touch "$ROOT_DIR/failure-was-masked"
+  fi
+  if [ "$MODE" = optional-failure ] && [ "$name" = jupyter ]; then
     false
     touch "$ROOT_DIR/failure-was-masked"
   fi
@@ -2033,8 +2037,9 @@ for mode in ('all', 'selected', 'none', 'failure'):
         script += f'start_runtime_{name}() ( fixture_task {name} {pidfile}; )\n'
     script += phase + '\nstart_selected_runtimes\ntouch "$ROOT_DIR/gateway-started"\n'
     script += '[ "$PORT" = parent ]\n[ "$PWD" = "$ROOT_DIR" ]\n'
+    failed_runtime = {'knowledge'} if mode == 'failure' else ({'jupyter'} if mode == 'optional-failure' else set())
     for name, flag, pidvar, pidfile in rows:
-        expected = name + '-service-id' if name in enabled else ''
+        expected = name + '-service-id' if name in enabled and name not in failed_runtime else ''
         script += f'[ "${pidvar}" = "{expected}" ]\n'
     result = subprocess.run(['bash', '-c', script], env=dict(os.environ,
         ROOT_DIR=str(workspace), BUILD_SCRIPT=str(root/'scripts/dev/build-identity.sh'),
@@ -2043,8 +2048,61 @@ for mode in ('all', 'selected', 'none', 'failure'):
     assert not (workspace/'failure-was-masked').exists(), 'set -e disabled inside startup function'
     assert (workspace/'gateway-started').exists() == (mode != 'failure')
     done = {p.name.removesuffix('.done') for p in workspace.glob('*.done')}
-    assert done == set(enabled) - ({'duckdb'} if mode == 'failure' else set()), (mode, done)
+    assert done == set(enabled) - failed_runtime, (mode, done)
+    if mode == 'optional-failure':
+        assert 'jupyter\texit=' in (workspace/'.dev-state/runtime-failures').read_text()
 print('PASS: runtime concurrency, selection, isolation, service IDs and failure barrier')
+PY
+}
+
+test_jupyter_launcher_dependency_retry() {
+  python3 - "$ROOT_DIR" <<'PY'
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+root = Path(sys.argv[1])
+source = (root / 'scripts/dev/start.sh').read_text()
+start = source.index('start_jupyter_engine_compose() (')
+end = source.index('\n)\n\nstart_runtime_jupyter', start) + 2
+function = source[start:end]
+
+def run(health, success_at, expected_exit=0, expected_calls=None):
+    if expected_calls is None:
+        expected_calls = success_at
+    harness = f'''set -eu
+calls_file=$(mktemp)
+trap 'rm -f "$calls_file"' EXIT
+docker() {{
+  if [ "$1" = compose ]; then
+    printf x >> "$calls_file"
+    [ "$(wc -c < "$calls_file")" -ge {success_at} ] || return 1
+    return 0
+  fi
+  if [ "$1" = inspect ]; then
+    printf '%s\\n' "{health}"
+    return 0
+  fi
+  return 1
+}}
+sleep() {{ :; }}
+{function}
+if start_jupyter_engine_compose jupyter-dev; then
+  status=0
+else
+  status=$?
+fi
+[ "$status" -eq {expected_exit} ]
+[ "$(wc -c < "$calls_file")" -eq {expected_calls} ]
+'''
+    result = subprocess.run(['bash', '-c', harness], text=True, capture_output=True)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+
+run('starting', 3)
+run('unhealthy', 3)
+run('', 99, expected_exit=1, expected_calls=1)
+print('PASS: Jupyter launcher retry is bounded and limited to transient health states')
 PY
 }
 
@@ -3189,5 +3247,6 @@ test_all_go_health_routes_use_module_lifecycle
 test_lifecycle_lock_records_owner_identity_and_rejects_pid_reuse
 test_keepalive_owner_manifest_excludes_preexisting_pids
 test_publish_module_declaration_retries_transient_failures
+test_jupyter_launcher_dependency_retry
 
 echo "PASS: dev lifecycle lock and atomic build tests"
