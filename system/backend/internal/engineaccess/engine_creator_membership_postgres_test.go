@@ -76,6 +76,24 @@ func TestEngineCreatorMembershipLifecycleAgainstPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	delegationRole, err := identity.GetActiveBuiltinRoleByKey(ctx, "tenant.engine_access_delegation_administrator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seed the high-risk role as a fixture fact. The production assignment path
+	// correctly requires step-up authentication for a self-grant.
+	var grantedAt time.Time
+	if err := db.Raw("SELECT clock_timestamp()").Scan(&grantedAt).Error; err != nil {
+		t.Fatal(err)
+	}
+	grantReason := "Explicit engine management takeover fixture"
+	if err := db.Create(&iam.RoleAssignment{
+		PrincipalID: admin.ID, RoleID: delegationRole.ID, ScopeType: "tenant", TenantID: &tenant.ID,
+		Status: "active", ValidFrom: grantedAt, SourceType: "manual", CreatedByPrincipalID: &admin.ID,
+		GrantReason: &grantReason,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
 	creator := &iam.Principal{PrincipalType: iam.PrincipalTypeUser, Status: iam.PrincipalStatusActive, AuthorizationVersion: 1}
 	if err := identity.Transaction(ctx, func(tx *iam.Repository) error {
 		if err := tx.CreatePrincipal(ctx, creator); err != nil {
@@ -153,6 +171,6 @@ func TestEngineCreatorMembershipLifecycleAgainstPostgres(t *testing.T) {
 		t.Fatalf("different membership inherited engine management: %v", err)
 	}
 	if err := check(adminMembership.ID); err != nil {
-		t.Fatalf("tenant administrator could not take over engine management: %v", err)
+		t.Fatalf("engine delegation administrator could not take over engine management: %v", err)
 	}
 }
