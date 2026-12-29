@@ -69,7 +69,17 @@ func (s *icebergStatement) bindAggregate(id string, fields []datatype.IcebergRea
 			m.Field = &f
 		}
 		if m.IsIntegerStat() {
-			a.IntegerStats = client.IcebergIntegerStatsV1
+			if m.Field.Type == datatype.FieldTypeDecimal {
+				if a.IntegerStats != "" {
+					return nil, errIcebergQueryUnsupported
+				}
+				a.DecimalStats = client.IcebergDecimalStatsV1
+			} else {
+				if a.DecimalStats != "" {
+					return nil, errIcebergQueryUnsupported
+				}
+				a.IntegerStats = client.IcebergIntegerStatsV1
+			}
 		}
 		a.Measures[i] = m
 	}
