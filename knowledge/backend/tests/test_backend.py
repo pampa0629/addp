@@ -22,6 +22,8 @@ from psycopg.conninfo import make_conninfo
 BASE = "/api/v1/knowledge/libraries"
 PATH = "水利/库区 #1.pdf"
 PATH_2 = "水利/库区 #2.pdf"
+TEXT_PATH = "水利/库区 #3.md"
+TEXT_DATA = b"# Markdown\nSaturday from NFS"
 
 
 def context(member, tenant, permissions, organization=None):
@@ -72,6 +74,20 @@ def item(item_id=7, item_type="object"):
         "attributes": {
             "schema_version": 1,
             "item": {"format": "pdf", "layout": "single", "data_type": "document"},
+        },
+    }
+
+
+def markdown_file_item():
+    return {
+        "id": 9,
+        "tenant_id": 1,
+        "engine_id": 4,
+        "item_type": "file",
+        "full_name": TEXT_PATH,
+        "attributes": {
+            "schema_version": 1,
+            "item": {"format": "markdown", "layout": "single", "data_type": "document"},
         },
     }
 
@@ -323,9 +339,9 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(404)
         if (host, path) == ("system.invalid", "/api/v1/system/knowledge/source-stream"):
             item_id = int(request.url.params["item_id"])
-            paths = {7: PATH, 8: PATH_2}
-            item_types = {7: "object", 8: "file"}
-            data = {7: self.data, 8: b"%PDF-1.4\nSaturday"}[item_id]
+            paths = {7: PATH, 8: PATH_2, 9: TEXT_PATH}
+            item_types = {7: "object", 8: "file", 9: "file"}
+            data = {7: self.data, 8: b"%PDF-1.4\nSaturday", 9: TEXT_DATA}[item_id]
             self.assertEqual(request.url.params["storage_ref"], paths[item_id])
             self.assertIn("addp://engine/4/path/", request.url.params["locator"])
             self.assertIn(f"type={item_types[item_id]}&item_id={item_id}", request.url.params["locator"])
@@ -348,6 +364,8 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(403)
             if item_id in (7, 8):
                 return httpx.Response(200, json=item(item_id, "file" if item_id == 8 else "object"))
+            if item_id == 9:
+                return httpx.Response(200, json=markdown_file_item())
             return httpx.Response(404)
         if (host, path) == ("manager.invalid", "/api/v1/manager/engines"):
             self.manager_requests += 1
@@ -623,6 +641,24 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.call(2, "GET", generation + "/citations/0", 200)).content, b"%PDF-1.4\nSaturday")
 
         self.allowed.remove(2)
+        await self.call(2, "GET", generation + "/citations/0", 403)
+
+    async def test_file_storage_markdown_uses_library_search_and_source_permissions(self):
+        text_source = self.library + "/engines/4/items/9/text-link"
+        link = await self.call(1, "POST", text_source, 201)
+        generation = self.library + "/engines/4/items/9/text-generations/" + link.json()["generation"]
+
+        await self.call(1, "PUT", self.library + "/readers/2", 204)
+        self.allowed.add(2)
+        hits = (await self.call(2, "POST", self.library + "/search", 200, json={"query": "Markdown"})).json()
+        self.assertEqual(
+            {(hit["engine_id"], hit["item_id"], hit["text"], hit["format"]) for hit in hits},
+            {(4, 9, TEXT_DATA.decode(), "markdown")},
+        )
+        citation = await self.call(2, "GET", generation + "/citations/0", 200)
+        self.assertEqual(citation.json()["text"], TEXT_DATA.decode())
+        self.allowed.remove(2)
+        await self.call(2, "POST", self.library + "/search", 200, json={"query": "Markdown"})
         await self.call(2, "GET", generation + "/citations/0", 403)
 
     async def test_empty_candidates_skip_plaintext_and_recheck_source(self):
