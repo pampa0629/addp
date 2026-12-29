@@ -4,15 +4,17 @@ const CONTEXT_SWITCH_LOCK_NAME = 'addp-auth-context-switch'
 const FALLBACK_LOCK_KEY = 'addp-auth-refresh-lock'
 const FALLBACK_CONTEXT_SWITCH_LOCK_KEY = 'addp-auth-context-switch-lock'
 const PROTOCOL = 'addp-auth/v1'
+const ROTATION_MARKER_KEY = 'addp-auth-rotation-marker'
 const REFRESH_EARLY_MS = 60_000
 const FALLBACK_LOCK_TTL_MS = 15_000
 const PARENT_REQUEST_RETRY_MS = 250
 const COORDINATOR_REQUEST_TTL_MS = 10_000
 const PEER_BOOTSTRAP_WAIT_MS = 50
-const PEER_ROTATION_WAIT_MS = 50
+const PEER_ROTATION_WAIT_MS = 250
 
 let runtimeToken = null
 let runtimeExpiresAt = 0
+let runtimeRotationMarker = null
 const runtimeListeners = new Set()
 
 function now() {
@@ -135,6 +137,46 @@ function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+function readRotationMarker() {
+  if (!isBrowser()) return null
+  try {
+    const value = localStorage.getItem(ROTATION_MARKER_KEY)
+    if (!value) return null
+    const marker = JSON.parse(value)
+    if (!Number.isSafeInteger(marker?.sequence) || typeof marker.id !== 'string' || !marker.id) return null
+    return marker
+  } catch {
+    return null
+  }
+}
+
+function writeRotationMarker(marker) {
+  if (!isBrowser()) return
+  try {
+    localStorage.setItem(ROTATION_MARKER_KEY, JSON.stringify(marker))
+  } catch {
+    // The marker is an optimization for cross-tab coordination. The refresh lock remains authoritative.
+  }
+}
+
+function nextRotationMarker() {
+  const previous = readRotationMarker()
+  const marker = {
+    sequence: (previous?.sequence || 0) + 1,
+    id: randomID()
+  }
+  writeRotationMarker(marker)
+  return marker
+}
+
+function isNewerRotationMarker(candidate, observed) {
+  if (!candidate || !Number.isSafeInteger(candidate.sequence) || typeof candidate.id !== 'string') return false
+  if (!observed || !Number.isSafeInteger(observed.sequence) || typeof observed.id !== 'string') return true
+  return candidate.sequence > observed.sequence || (
+    candidate.sequence === observed.sequence && candidate.id > observed.id
+  )
+}
+
 async function withFallbackLock(key, owner, callback) {
   const deadline = now() + FALLBACK_LOCK_TTL_MS
   while (now() < deadline) {
@@ -188,11 +230,12 @@ export function createBrowserAuthSession({ refresh, revoke, switchContext } = {}
 
   const broadcast = (message) => channel?.postMessage({ ...message, sender: instanceID })
 
-  const publishToken = (token, expiresAt, source = 'local', broadcastEvent = true) => {
+  const publishToken = (token, expiresAt, source = 'local', broadcastEvent = true, rotationMarker = null) => {
+    if (token && rotationMarker) runtimeRotationMarker = rotationMarker
     applyRuntimeToken(token, expiresAt, source)
     scheduleProactiveRefresh()
     if (broadcastEvent && !isEmbedded()) {
-      broadcast({ type: 'token', token, expiresAt })
+      broadcast({ type: 'token', token, expiresAt, ...(rotationMarker ? { rotationMarker } : {}) })
     }
   }
 
@@ -204,29 +247,56 @@ export function createBrowserAuthSession({ refresh, revoke, switchContext } = {}
   }
 
   const publishContextToken = (token, expiresAt) => {
+    const rotationMarker = nextRotationMarker()
+    runtimeRotationMarker = rotationMarker
     applyRuntimeToken(token, expiresAt, 'context-switch')
     scheduleProactiveRefresh()
-    if (!isEmbedded()) broadcast({ type: 'context_changed', token, expiresAt })
+    if (!isEmbedded()) broadcast({ type: 'context_changed', token, expiresAt, rotationMarker })
   }
 
   const onChannelMessage = (message) => {
     if (!message || message.sender === instanceID) return
     if (message.type === 'token' && message.token) {
       if (message.requestId) {
-        tokenRequestResolvers.get(message.requestId)?.(message.token, Number(message.expiresAt || 0), false)
+        tokenRequestResolvers.get(message.requestId)?.(
+          message.token,
+          Number(message.expiresAt || 0),
+          false,
+          message.rotationMarker || null
+        )
         return
       }
-      publishToken(message.token, message.expiresAt, 'broadcast', false)
-      tokenRequestResolvers.forEach((resolve) => resolve(message.token, Number(message.expiresAt || 0), true))
+      const marker = message.rotationMarker || null
+      if (!marker || isNewerRotationMarker(marker, runtimeRotationMarker)) {
+        publishToken(message.token, message.expiresAt, 'broadcast', false, marker)
+      }
+      tokenRequestResolvers.forEach((resolve) => resolve(
+        message.token,
+        Number(message.expiresAt || 0),
+        true,
+        marker
+      ))
       return
     }
     if (message.type === 'context_changed' && message.token) {
-      publishToken(message.token, message.expiresAt, 'context-switch-broadcast', false)
+      publishToken(
+        message.token,
+        message.expiresAt,
+        'context-switch-broadcast',
+        false,
+        message.rotationMarker || null
+      )
       if (isBrowser()) window.location.reload()
       return
     }
     if (message.type === 'token-request' && isUsableToken()) {
-      broadcast({ type: 'token', requestId: message.requestId, token: runtimeToken, expiresAt: runtimeExpiresAt })
+      broadcast({
+        type: 'token',
+        requestId: message.requestId,
+        token: runtimeToken,
+        expiresAt: runtimeExpiresAt,
+        ...(runtimeRotationMarker ? { rotationMarker: runtimeRotationMarker } : {})
+      })
       return
     }
     if (message.type === 'logout' || message.type === 'session-invalid') {
@@ -288,11 +358,15 @@ export function createBrowserAuthSession({ refresh, revoke, switchContext } = {}
 
   function acceptToken(token, expiresInSeconds = 0, { absoluteExpiresAt = 0 } = {}) {
     const expiresAt = absoluteExpiresAt || (expiresInSeconds ? now() + Number(expiresInSeconds) * 1000 : 0)
-    publishToken(token, expiresAt)
+    publishToken(token, expiresAt, 'local', true, nextRotationMarker())
     return token
   }
 
-  function requestPeerToken(timeoutMs = 150, { rotationOnly = false, differentFrom = null } = {}) {
+  function requestPeerToken(timeoutMs = 150, {
+    rotationOnly = false,
+    differentFrom = null,
+    observedRotationMarker = null
+  } = {}) {
     if (!channel) return Promise.resolve(null)
     const requestID = randomID()
     return new Promise((resolve) => {
@@ -300,11 +374,12 @@ export function createBrowserAuthSession({ refresh, revoke, switchContext } = {}
         tokenRequestResolvers.delete(requestID)
         resolve(null)
       }, timeoutMs)
-      tokenRequestResolvers.set(requestID, (token, expiresAt, isRotation) => {
-        if (rotationOnly && (!isRotation || token === differentFrom)) return
+      tokenRequestResolvers.set(requestID, (token, expiresAt, isRotation, rotationMarker) => {
+        const completedRotation = isRotation || isNewerRotationMarker(rotationMarker, observedRotationMarker)
+        if (rotationOnly && (!completedRotation || token === differentFrom)) return
         clearTimeout(timer)
         tokenRequestResolvers.delete(requestID)
-        if (!isRotation) publishToken(token, expiresAt, 'peer-response', false)
+        if (!isRotation) publishToken(token, expiresAt, 'peer-response', false, rotationMarker)
         resolve(token)
       })
       broadcast({ type: 'token-request', requestId: requestID })
@@ -338,6 +413,7 @@ export function createBrowserAuthSession({ refresh, revoke, switchContext } = {}
     if (isEmbedded()) return requestParentToken({ forceRefresh: force })
     if (refreshPromise) return refreshPromise
     const observedToken = runtimeToken
+    const observedRotationMarker = runtimeRotationMarker
     const hasUpdatedToken = () => runtimeToken !== observedToken && isUsableToken()
     refreshPromise = withRefreshLock(instanceID, async () => {
       if (!force && isUsableToken()) return runtimeToken
@@ -348,8 +424,12 @@ export function createBrowserAuthSession({ refresh, revoke, switchContext } = {}
         if (peerToken && isUsableToken()) return peerToken
       } else {
         // Web Lock release can arrive before the prior owner's token broadcast.
-        // Peer replies are not proof of rotation; only an actual update can satisfy this wait.
-        await requestPeerToken(PEER_ROTATION_WAIT_MS, { rotationOnly: true, differentFrom: observedToken })
+        // A peer response with a newer rotation marker is a completed rotation and can satisfy this wait.
+        await requestPeerToken(PEER_ROTATION_WAIT_MS, {
+          rotationOnly: true,
+          differentFrom: observedToken,
+          observedRotationMarker
+        })
         if (hasUpdatedToken()) return runtimeToken
       }
       if (typeof refresh !== 'function') throw new Error('auth_refresh_not_configured')
