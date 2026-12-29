@@ -905,6 +905,8 @@
       "resultPending": "执行中，结果尚未生成",
       "noResult": "暂无执行结果",
       "noLogs": "本次执行未记录日志",
+      "noLogsHint": "运行时没有返回结构化日志。已记录的执行过程事件可在 Monitor 中查看。",
+      "viewMonitorEvents": "查看 Monitor 执行过程",
       "logsLoadFailed": "执行日志读取失败，请刷新后重试",
       "logsNotRead": "尚未读取执行日志，请刷新后查看",
       "logsLoading": "正在读取执行日志…",

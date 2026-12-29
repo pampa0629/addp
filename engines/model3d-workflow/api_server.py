@@ -179,6 +179,7 @@ def get_execution_status(execution_id: str):
             "error_code": execution.error_code,
             "details": execution.details,
             "progress": execution.progress,
+            "logs": execution.logs,
             "started_at": execution.started_at,
             "execution_time_ms": execution.execution_time_ms,
         }
