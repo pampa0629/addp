@@ -637,6 +637,17 @@ async def documents(
                         metadata,
                         ("pdf", "text", "markdown"),
                     )
+                    # Meta visibility does not prove that a Security-managed
+                    # generation is still deliverable.  Hide associations
+                    # whose protection projection is missing, withdrawn or
+                    # expired instead of exposing stale library contents.
+                    if getattr(getattr(access, "protection", None), "enabled", False):
+                        verifier = getattr(access, "require_protected_generation", None)
+                        if verifier is None:
+                            raise PermissionError("protected generation verifier unavailable")
+                        await verifier(
+                            Document(access.user.tenant_id, library, engine, item), generation
+                        )
                 except (PermissionError, httpx.HTTPStatusError) as exc:
                     if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code not in (403, 404):
                         raise
@@ -692,6 +703,14 @@ async def documents(
                 )
                 if target["format"] != candidate.format or target["locator"] != candidate.locator:
                     continue
+                if getattr(getattr(access, "protection", None), "enabled", False):
+                    verifier = getattr(access, "require_protected_generation", None)
+                    if verifier is None:
+                        raise PermissionError("protected generation verifier unavailable")
+                    await verifier(
+                        Document(access.user.tenant_id, library, candidate.engine_id, candidate.item_id),
+                        candidate.generation,
+                    )
             except (PermissionError, httpx.HTTPStatusError) as exc:
                 if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code not in (403, 404):
                     raise
