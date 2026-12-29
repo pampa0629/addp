@@ -129,6 +129,7 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.revoke_on_retry = False
         self.lose_maintenance = False
         self.revoke_on_search = False
+        self.revoke_on_meta = False
         self.fail_parse = False
         self.tokens = {f"Bearer addp_at_{secrets.token_hex(16)}": i for i in (1, 2)}
         self.service_token = "addp_at_" + secrets.token_hex(16)
@@ -340,6 +341,9 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         if host == "meta.invalid" and path.startswith("/api/v1/meta/items/"):
             item_id = int(path.rsplit("/", 1)[-1])
             if item_id in (7, 8):
+                if self.revoke_on_meta and member == 1:
+                    self.permissions[1].remove("knowledge.library.read")
+                    self.revoke_on_meta = False
                 return httpx.Response(200, json=item(item_id))
             return httpx.Response(404)
         if (host, path) == ("manager.invalid", "/api/v1/manager/engines"):
@@ -445,6 +449,13 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         await self.call(2, "DELETE", self.library + "/directories/" + root[0]["id"], 409)
         await self.call(1, "DELETE", self.library + "/directories/" + child.json()["id"], 204)
         await self.call(1, "DELETE", self.library + "/directories/" + root[0]["id"], 204)
+
+    async def test_document_list_rechecks_library_membership_before_delivery(self):
+        await self.call(1, "POST", self.path, 201)
+        # Revoke the list permission while the Meta catalog lookup is in flight.
+        # The final handler check must fail closed instead of returning the row.
+        self.revoke_on_meta = True
+        await self.call(1, "GET", self.library + "/documents?limit=1", 403)
 
     async def test_document_list_rechecks_meta_visibility_without_reading_original(self):
         await self.call(1, "POST", self.path, 201)

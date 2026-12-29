@@ -673,6 +673,10 @@ async def documents(
                 )
             ).fetchone()
             has_more = probe is not None
+    # The catalog and generation scan can span multiple external calls. Recheck
+    # the live library membership immediately before returning any rows so a
+    # revoke that happens during the scan cannot leak a stale document list.
+    await access.library(library, False)
     service_version = os.getenv("ADDP_GIT_COMMIT", "dev")
     return DocumentPage(
         data=output,
