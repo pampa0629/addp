@@ -590,6 +590,10 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             (4, 7, "Friday", link.json()["generation"]),
         )
         self.assertIn("tenant = 1 AND library = 1", self.queries[-1]["filter"])
+        # Library search is scoped by the selected library only.  Selecting a
+        # document in the Console must never add an item predicate and shrink
+        # the search range to that document.
+        self.assertNotIn("item =", self.queries[-1]["filter"])
 
     async def test_library_search_covers_all_linked_documents_for_member(self):
         first = await self.call(1, "POST", self.path, 201)
