@@ -68,12 +68,19 @@ def inventory_metrics(work, layout, hosts):
                           and r.rpc.isdecimal() and r.retries.isdecimal() and int(r.elapsed) > 0 for r in updates),
                   "missing or ambiguous disjoint inventory audit")
     log = (work / "meta-inventory-locks.log").read_text()
+    try:
+        size = int(os.environ.get("ADDP_TEST_CATALOG_FEED_SIZE", "1601"))
+    except ValueError as exc:
+        raise AssertionError("invalid ADDP_TEST_CATALOG_FEED_SIZE") from exc
+    if size not in (401, 1601, 3201):
+        raise AssertionError(f"unsupported ADDP_TEST_CATALOG_FEED_SIZE: {size}")
+    expected_batches = (size + 799) // 800
     scan = json.loads((work / "meta-scan.json").read_text())
     report = dict(sha=scan["sha"], layout=layout, reader=hosts[2], update_sql_id=updates[0].sql, writers=[])
     for side, ip in enumerate(hosts[:2]):
         batches = [r for r in updates if r.host == ip]
         claim.require(len(batches) == 2 and batches[0].tx == batches[1].tx, f"unexpected writer transaction: {ip}")
-        samples = re.findall(rf"scope={side} rows=1601 batches=3 .*?tenant_wait=(\S+) first_update=(\S+) "
+        samples = re.findall(rf"scope={side} rows={size} batches={expected_batches} .*?tenant_wait=(\S+) first_update=(\S+) "
                              r"first_return_to_commit_response=(\S+) total=(\S+)", log)
         claim.require(len(samples) == 1, f"missing or duplicate inventory timings: {ip}")
         wait, first, remaining, total = samples[0]
