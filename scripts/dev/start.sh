@@ -2152,6 +2152,24 @@ start_runtime_spark() (
   SPARK_WORKFLOW_PID=$(cat "${ROOT_DIR}/.dev-pids/spark-workflow-engine.pid")
 )
 
+start_jupyter_engine_compose() (
+  set -e
+  local tag="$1" compose_attempt launcher_health
+  for compose_attempt in $(seq 1 3); do
+    if IMAGE_TAG="$tag" docker compose -f docker-compose.runtimes.yml -f scripts/dev/docker-compose.jupyter.yml \
+        up -d --wait --wait-timeout 120 --no-build --pull never jupyter-engine; then
+      return 0
+    fi
+    launcher_health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' jupyter-launcher 2>/dev/null || true)"
+    if [ "$compose_attempt" -eq 3 ] || { [ "$launcher_health" != "starting" ] && [ "$launcher_health" != "unhealthy" ]; }; then
+      echo "✗ Jupyter launcher 依赖未就绪，已尝试 ${compose_attempt} 次" >&2
+      return 1
+    fi
+    echo "⚠ Jupyter launcher 仍在健康检查，${compose_attempt}/3 次启动失败，5 秒后重试" >&2
+    sleep 5
+  done
+)
+
 start_runtime_jupyter() (
   set -e
   local container current
@@ -2173,8 +2191,7 @@ start_runtime_jupyter() (
   fi
   local tag="jupyter-dev"
   make build-images IMAGE_BUILD_ARGS="--verify --services jupyter-engine --tag $tag"
-  IMAGE_TAG="$tag" docker compose -f docker-compose.runtimes.yml -f scripts/dev/docker-compose.jupyter.yml \
-      up -d --wait --wait-timeout 120 --no-build --pull never jupyter-engine
+  start_jupyter_engine_compose "$tag"
   addp_dev_owned_listener jupyter-api-server "$JUPYTER_API_PORT"
   echo jupyter-engine > .dev-pids/jupyter-api-server.pid
 )
