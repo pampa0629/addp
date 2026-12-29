@@ -61,7 +61,8 @@ import {
 } from '@common-ui'
 
 const props = defineProps({
-  metadata: { type: Object, default: () => ({}) }
+  metadata: { type: Object, default: () => ({}) },
+  executionResultRoute: { type: String, default: '' }
 })
 
 const { t, te } = useI18n()
@@ -81,6 +82,15 @@ async function openResource(resource) {
     await openConsoleRoute(buildManagerDataExplorerRoute(resource.locator))
   } catch {
     ElMessage.error(t('monitor.execution.detail.lineage.open_failed'))
+  }
+}
+
+async function openExecutionResult() {
+  if (!props.executionResultRoute) return
+  try {
+    await openConsoleRoute(props.executionResultRoute)
+  } catch {
+    ElMessage.error(t('monitor.execution.detail.lineage.open_result_failed'))
   }
 }
 
@@ -133,6 +143,13 @@ const ResourceFactCard = defineComponent({
               class: 'execution-lineage__resource-action',
               onClick: () => emit('open', resource)
             }, () => t('monitor.execution.detail.lineage.open_in_data_explorer'))
+            : resource.direction === 'output' && resource.platformInternal && props.executionResultRoute
+              ? h(ElButton, {
+                link: true,
+                type: 'primary',
+                class: 'execution-lineage__resource-action',
+                onClick: () => openExecutionResult()
+              }, () => t('monitor.execution.detail.lineage.open_execution_result'))
             : null
         ]),
         details.length ? h('div', { class: 'execution-lineage__resource-meta' }, details) : null

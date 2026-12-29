@@ -157,6 +157,8 @@
           "no_inputs": "没有记录输入资源",
           "no_outputs": "没有记录输出产物",
           "open_in_data_explorer": "在数据探查中查看",
+          "open_execution_result": "查看执行结果",
+          "open_result_failed": "无法打开执行结果",
           "open_failed": "无法打开数据探查",
           "platform_internal_artifact": "平台内部产物",
           "item_id": "数据项 ID {id}",

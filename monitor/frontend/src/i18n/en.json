@@ -157,6 +157,8 @@
           "no_inputs": "No input resources recorded",
           "no_outputs": "No output artifacts recorded",
           "open_in_data_explorer": "View in Data Explorer",
+          "open_execution_result": "View execution result",
+          "open_result_failed": "Unable to open execution result",
           "open_failed": "Unable to open Data Explorer",
           "platform_internal_artifact": "Platform-internal artifact",
           "item_id": "Data item ID {id}",
