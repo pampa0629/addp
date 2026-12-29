@@ -34,8 +34,12 @@ type SQLQueryOutputContractRequest struct {
 
 // QueryServiceDependencySnapshot 是查询服务运行和对外契约依赖的冻结事实。
 type QueryServiceDependencySnapshot struct {
-	MetricSource             *MetricSourceSnapshot        `json:"metric_source,omitempty"`
-	Source                   *QueryServiceSourceRef       `json:"source,omitempty"`
+	MetricSource *MetricSourceSnapshot  `json:"metric_source,omitempty"`
+	Source       *QueryServiceSourceRef `json:"source,omitempty"`
+	// SourceEngineType freezes the native source engine used by a table service.
+	// It is required to rebuild the exact catalog path for engines whose native
+	// namespace is a database rather than a schema, such as ClickHouse.
+	SourceEngineType         string                       `json:"source_engine_type,omitempty"`
 	CapturedAt               time.Time                    `json:"captured_at"`
 	DependencyHash           string                       `json:"dependency_hash"`
 	VerificationStatus       string                       `json:"verification_status,omitempty"`

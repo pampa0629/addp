@@ -13,6 +13,7 @@ import (
 
 	"github.com/addp/common/dataitem"
 	"github.com/addp/common/datatype"
+	"github.com/addp/common/engine/plugin"
 	commonJSON "github.com/addp/common/jsonmap"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/service/internal/models"
@@ -56,6 +57,13 @@ func buildTableDependencySnapshot(item *commonModels.MetaItem, capturedAt time.T
 	}
 	snapshot.DependencyHash = queryServiceDependencyHash(snapshot)
 	return snapshot, nil
+}
+
+func sourceCatalogNamespaceTerm(engineType string) string {
+	if engineType == "clickhouse" {
+		return plugin.EngineCatalogTermDatabase
+	}
+	return plugin.EngineCatalogTermSchema
 }
 
 func objectTableDescriptorFromMetaItem(item commonModels.MetaItem) (dataitem.ItemDescriptor, bool) {
@@ -141,6 +149,7 @@ func queryServiceDependencyHash(snapshot *models.QueryServiceDependencySnapshot)
 	}
 	payload := struct {
 		MetricSource             *models.MetricSourceSnapshot `json:"metric_source,omitempty"`
+		SourceEngineType         string                       `json:"source_engine_type,omitempty"`
 		QueryHash                string                       `json:"query_hash,omitempty"`
 		Table                    *datatype.TableInfo          `json:"table,omitempty"`
 		Spatial                  *datatype.SpatialInfo        `json:"spatial,omitempty"`
@@ -149,6 +158,7 @@ func queryServiceDependencyHash(snapshot *models.QueryServiceDependencySnapshot)
 		FederatedObjectTables    map[string]map[string]string `json:"federated_object_tables,omitempty"`
 	}{
 		MetricSource:             snapshot.MetricSource,
+		SourceEngineType:         snapshot.SourceEngineType,
 		QueryHash:                snapshot.QueryHash,
 		Table:                    projectTableInfo(snapshot.Table),
 		Spatial:                  spatial,
