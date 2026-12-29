@@ -12,7 +12,7 @@ const read = 'knowledge.library.read', create = 'knowledge.library.create', meta
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 
 async function visit(page, permissions, lang = 'zh-cn', format = 'pdf') {
-  const state = { unexpected: [], calls: [], denied: false, down: false, engineDown: false }
+  const state = { unexpected: [], calls: [], denied: false, searchDenied: false, down: false, engineDown: false }
   const context = { type: 'tenant', tenant_id: '3', tenant_membership_id: '23' }
   const rows = [{ id: '2', name: '水利工程档案' }]
   let linked = false
@@ -74,6 +74,7 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf') {
       })
     }
     if (method === 'POST' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/search$/.test(path) && req.postDataJSON().query === '巡检') {
+      if (state.searchDenied) return reply({}, 403)
       if (!linked && path.includes('/9007199254740993/')) return reply([])
       return reply([
         { generation: revision, part: 0, page: 2, text: '汛期应增加巡检频次，发现渗漏及时记录水位并上报。', engine_id: 4, item_id: 7 },
@@ -174,6 +175,20 @@ test('reader cannot index and a denied citation discards prior passages', async 
   await button(page, '回看原文').first().click()
   await expect(page.getByText(/操作未获授权/)).toBeVisible()
   await expect(page.locator('article, iframe')).toHaveCount(0)
+  expect(state.unexpected).toEqual([])
+})
+
+test('revoked library membership clears prior search results', async ({ page }) => {
+  const state = await visit(page, [read, meta])
+  state.setLinked(true)
+  await page.getByPlaceholder('输入关键词，检索当前知识库').fill('巡检')
+  await button(page, '检索').click()
+  await expect(page.getByText(/汛期应增加巡检/)).toBeVisible()
+  state.searchDenied = true
+  await button(page, '检索').click()
+  await expect(page.getByText('操作未获授权或文档版本已变化。')).toBeVisible()
+  await expect(page.locator('article')).toHaveCount(0)
+  expect(state.calls.filter(call => call === 'POST /api/v1/knowledge/libraries/2/search')).toHaveLength(2)
   expect(state.unexpected).toEqual([])
 })
 
