@@ -14,9 +14,9 @@
 - 保持现有 PDF 路由和 PDF 响应结构不变
 - Security 纳管时遵守完整正文保护和引用交付契约
 
-## 当前代码缺口
+## 当前实现状态
 
-当前 Knowledge 的公开关联路径和 PostgreSQL 表都以 PDF 命名。
+Knowledge 保留既有 PDF 路由和 `pdf_generation` 表名，新增 `source_format` 事实并通过同一 generation 生命周期承载 TXT 与 Markdown。PostgreSQL 迁移 `000004_text_document_generation.sql` 为历史行补充 `pdf` 默认值，并约束为 Meta canonical format。
 
 - `pdf_target` 只接受 Meta `format=pdf`
 - `SourceReader` 已改为显式接收 Meta canonical format；响应只按 `pdf`、`text` 或 `markdown` 的内容契约校验，不把 `storage_ref` 后缀当作第二套格式事实
@@ -24,9 +24,9 @@
 - `Passage` 响应要求 `page` 和 `bbox`
 - `open_citation` 固定返回 `application/pdf` 和完整原件
 
-TXT 和 Markdown 已有内部 `document_ingest.parse_document_text`、`DocumentVersion`、`ParsedPart` 和行号定位。它们目前不能直接进入 PDF 生命周期，这个限制是有意保留的，避免在没有统一版本和引用契约时开放半成品接口。
+TXT 和 Markdown 复用 `document_ingest.parse_document_text`、`DocumentVersion`、`ParsedPart` 和行号定位，已接入统一 generation 生命周期。它们不进入 PDF 路由，引用回看返回文本片段和行号，不伪造页码。
 
-## 推荐的最小公共 API
+## 已实现的最小公共 API
 
 为了保持现有 PDF 客户端不变，建议先增加文本专用的路由适配层。路由适配层调用统一的内部 generation 生命周期，不能复制一套索引、撤权和清理逻辑。
 
@@ -38,7 +38,7 @@ TXT 和 Markdown 已有内部 `document_ingest.parse_document_text`、`DocumentV
 | GET | `/{library}/engines/{engine}/items/{item}/text-generations/{generation}/citations/{part}` | 返回当前仍有权访问的受保护文本片段 |
 | DELETE | `/{library}/engines/{engine}/items/{item}/text-generations/{generation}` | 撤出文本版本并清理搜索索引 |
 
-所有写操作继续使用 `knowledge.library.update`，读取和检索继续使用 `knowledge.library.read`。Meta 目录读取和当前来源内容权限仍在实际操作处复核，不新增 Knowledge 专用的原件读取权限。
+所有写操作继续使用 `knowledge.library.update`，读取和检索继续使用 `knowledge.library.read`。Meta 目录读取和当前来源内容权限仍在实际操作处复核，不新增 Knowledge 专用的原件读取权限。首批接口只接受 Meta 已识别的 Business DataItem，Knowledge 不提供原件上传。
 
 ## 来源和格式边界
 
@@ -74,7 +74,7 @@ Security 关闭时仍需做来源权限和版本核验。不能从 Security 断�
 
 ## 统一内部生命周期
 
-不建议新增只服务 TXT/Markdown 的第二套 generation 表。推荐把当前 `pdf_generation` 演进为内部通用的 `document_generation`，保留现有 PDF API 的路由适配和响应结构。
+本轮不新增只服务 TXT/Markdown 的第二套 generation 表。当前 `pdf_generation` 表通过 `source_format` 字段承载通用 generation，保留现有表名和 PDF API 响应结构。后续如果需要消除历史命名，再单独安排可回滚迁移，不在本轮混入。
 
 通用记录至少需要包含以下字段。
 
@@ -125,12 +125,10 @@ Markdown 也使用 `line_start` 和 `line_end`，不伪造页码。Security 纳�
 
 这些测试只能使用 HTTP、Meta、Search 和 Business Source 的替身，不能读取真实业务原件，也不能代替最终 PostgreSQL、浏览器或 Hosted 验收。
 
-## 需要确认的公共决定
+## 后续公共决定
 
-以下事项仍需独立排期，不影响已确认的 Security 保护契约。
+首批文本关联已采用新增文本路由、复用现有 generation 表并只关联 Meta DataItem 的方案。后续仍需独立评审以下能力，不影响当前 TXT/Markdown 关键词检索交付。
 
-- 是否采用新增文本路由并保持 PDF 路由原样
-- 是否把 `pdf_generation` 迁移为通用 `document_generation`
-- TXT/Markdown 首批是否只允许关联已有 DataItem，暂不支持 Knowledge 上传
-
-在这些决定确认前，可以继续推进内部 parser、source-stream、Meta facts 和合成测试，暂不开放正式文本关联接口。
+- 是否将历史 `pdf_generation` 更名为 `document_generation`
+- Security 纳管后的 `text_snapshot_hash v2` 和保护片段映射
+- 文本批量导入、文件夹导入和在线协同文档

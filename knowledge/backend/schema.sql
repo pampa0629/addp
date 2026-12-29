@@ -39,6 +39,7 @@ CREATE TABLE pdf_generation (
     tenant bigint NOT NULL, library bigint NOT NULL, engine bigint NOT NULL, item bigint NOT NULL,
     FOREIGN KEY (tenant,library) REFERENCES library(tenant,id),
     generation uuid PRIMARY KEY, digest text NOT NULL,
+    source_format text NOT NULL DEFAULT 'pdf' CHECK (source_format IN ('pdf', 'text', 'markdown')),
     state text NOT NULL CHECK (state IN ('building', 'active', 'failed', 'retired')),
     writer_open boolean NOT NULL DEFAULT true,
     profile text NOT NULL, model_version bigint, deployment text, parts jsonb,

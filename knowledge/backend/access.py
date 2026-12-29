@@ -187,15 +187,18 @@ class RequestAccess:
         await self.require_library(doc, "index")
 
     async def _source(self, doc, operation):
+        return await self._source_for(doc, operation, ("pdf",))
+
+    async def _source_for(self, doc, operation, allowed_formats):
         await self.require_library(doc, operation)
         async with MetaClient(self.settings.meta_url, user_token=self._token) as meta:
             item = await meta.get(f"/api/v1/meta/items/{doc.item}")
-        target = pdf_target(doc, item)
+        target = document_target(doc, item, allowed_formats)
         data = await self.source_reader.read(
             token=self._token,
             locator=target["locator"],
             storage_ref=target["storage_ref"],
-            source_format="pdf",
+            source_format=target["format"],
         )
         await self.require_library(doc, operation)
         return data
@@ -203,8 +206,19 @@ class RequestAccess:
     async def current_digest(self, doc, operation):
         return sha256(await self._source(doc, operation)).hexdigest()
 
+    async def current_digest_for(self, doc, operation, allowed_formats):
+        return sha256(await self._source_for(doc, operation, allowed_formats)).hexdigest()
+
     async def read(self, doc, operation="read"):
         return await self._source(doc, operation)
+
+    async def read_for(self, doc, operation, allowed_formats):
+        return await self._source_for(doc, operation, allowed_formats)
+
+    async def text_format(self, doc):
+        async with MetaClient(self.settings.meta_url, user_token=self._token) as meta:
+            item = await meta.get(f"/api/v1/meta/items/{doc.item}")
+        return text_target(doc, item)["format"]
 
     async def source_identity(self, doc):
         async with MetaClient(self.settings.meta_url, user_token=self._token) as meta:

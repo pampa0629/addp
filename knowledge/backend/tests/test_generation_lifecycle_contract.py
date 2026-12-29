@@ -55,11 +55,12 @@ class _MemoryDatabase:
 
     async def execute(self, statement, params=()):
         if statement.startswith("INSERT INTO pdf_generation"):
-            tenant, library, engine, item, generation, digest, profile = params
+            tenant, library, engine, item, generation, digest, source_format, profile = params
             self.rows[generation] = {
                 "key": (tenant, library, engine, item),
                 "generation": generation,
                 "digest": digest,
+                "source_format": source_format,
                 "profile": profile,
                 "model_version": None,
                 "deployment": None,
@@ -97,7 +98,7 @@ class _MemoryDatabase:
                 row["failure_code"] = row["failure_code"] or "publication_failed"
             return _Result(rowcount=1)
 
-        if statement.startswith("SELECT generation,digest,profile,model_version,deployment"):
+        if statement.startswith("SELECT generation,digest,source_format,profile,model_version,deployment"):
             key = params
             for row in self.rows.values():
                 if row["key"] == key and row["state"] == "active":
@@ -105,6 +106,7 @@ class _MemoryDatabase:
                         (
                             row["generation"],
                             row["digest"],
+                            row["source_format"],
                             row["profile"],
                             row["model_version"],
                             row["deployment"],
