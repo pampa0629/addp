@@ -16,7 +16,7 @@
 
 Iceberg 表、DataItem、表 UUID 和快照是独立事实。空表、字段改名、删除后重建、同名换表、追加和旧快照过期都必须重新核对字段 ID、快照和当前 Grant。受保护列变化先拒绝，重新扫描和复核后才可交付。Manager、Develop、Spark、DuckDB 使用表级短时凭据，Notebook 或其他模块不得取得底层凭据。
 
-当前已验 Spark 3.5、DuckDB 1.4.5 的单表读取、撤权后分页/新执行拒绝、字段投影、整数 SUM/AVG、固定快照和部分过滤。Decimal 聚合、JOIN、OFFSET、多表、整表未纳管读取、DuckDB 单线程快照等仍按明确边界拒绝或未开放。`make test-common-iceberg-rest` 和 `system-iam-postgres-gate.sh --package engineaccess --test iceberg-read` 是标准入口。
+当前已验 Spark 3.5、DuckDB 1.4.5 的单表读取、撤权后分页/新执行拒绝、字段投影、整数 SUM/AVG、固定快照和部分过滤。Decimal 聚合已完成隔离 Hosted 子阶段取证，整套场景仍受既有 `before-filter` 夹具失败影响，暂不记为整套 Hosted 通过。JOIN、OFFSET、多表、整表未纳管读取、DuckDB 单线程快照等仍按明确边界拒绝或未开放。`make test-common-iceberg-rest` 和 `system-iam-postgres-gate.sh --package engineaccess --test iceberg-read` 是标准入口。
 
 ## Business 部署与本机观察
 
@@ -43,6 +43,19 @@ AWS S3 需单独核准服务端身份、scope、warehouse 前缀和撤权。不�
 ## Hosted 身份与交付
 
 正式用户、表 UUID、快照过期、同名新表、撤权后下一页、浏览器和用户代码均需分别取证。访问规则是：当前 User/委托经 System 核 Grant 和版本，Manager 或 Develop 在执行前兑换单表凭据，撤权或版本变化即丢弃待交付结果。
+
+### Decimal SUM/AVG 隔离 Hosted 复验
+
+| 项目 | 结果 | 证据 |
+|---|---|---|
+| 固定版本与清理 | 子阶段回执已生成，整套作业 `result=failed`，`cleanup=passed`、`infra_cleanup=zero_residuals` | Run [52530198609](https://github.com/pampa0629/addp/actions/runs/52530198609)，主线 `4cc720dac74cbe3ede8fa8c5d24736283726e9f0`，工件 18149434349，ZIP SHA-256 `e14cd167181d8dbd41fc078b809d85c388672f61a353cb575c2c275dd1b50d2f` |
+| DuckDB | `all`、`positive`、`nulls`、`empty` 四组均成功。SUM/AVG 字段顺序为 `total, mean, whole_sum, whole_mean, tiny_sum, tiny_mean`，结果精度和小数位保持 `decimal(38,2)/(38,18)/(38,0)/(38,18)` 等冻结事实 | 工件 `iceberg-browser.json`，执行 ID `ef89be19-182c-4486-8aa8-018d2c637b42`、`04b11b08-d025-472a-a04d-dc4faa520838`、`37e112f8-fe66-4041-954a-f8c2a0d811a2`、`70f88bc5-988c-4a10-ab13-f31dfb1dfafe` |
+| Spark | 与 DuckDB 同样四组成功，列序、精确十进制文本、NULL 和空集语义一致 | 工件 `iceberg-browser.json`，执行 ID `c972c202-e9c6-4a40-a2e2-38469fd28d4d`、`7b7da47e-c8b9-48a3-ac62-0db38ce6eea6`、`cde105ae-5c8f-46d4-b6eb-19c088e28187`、`ab68cba8-24c0-417f-993f-15f200369903` |
+| 撤权 | System 撤权后的 Decimal 读取请求为 HTTP 403 | `decimal.revocation.system_after_revoke_http=403`，Grant `4e16e387-48c3-4e64-a3d8-7d315260a4dc` |
+| 溢出与精度变化 | 本轮三列样表覆盖 `DECIMAL(19,2)`、`DECIMAL(19,0)`、`DECIMAL(19,18)` 的精度/scale 身份核验。单独溢出拒绝和结构变化后的重新扫描边界沿当前安全契约保留，未因本轮结果扩大开放范围 | 运行时字段身份断言已通过。整套场景在 Decimal 完成后进入 `before-filter`，该夹具失败，不能把后续整套结果推断为通过 |
+| 失败边界 | 失败发生在既有过滤场景的 `python3 -I scripts/test/online_browser.py request before-filter`，不是 Decimal 聚合断言或撤权断言 | 官方日志 `iceberg-table-read.spec.js:1089`，首败保留：Run 52508733280、52516635273、52523187138 |
+
+本轮结论是 Decimal 子阶段的双引擎聚合、NULL、空集和撤权已取得官方隔离证据，整套 Iceberg Hosted 仍待修复 `before-filter` 夹具后重跑。此前失败不覆盖本轮子阶段证据，也不能被标为整套通过。
 
 ## 物理分片与逻辑表授权
 
