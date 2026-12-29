@@ -48,14 +48,16 @@ AWS S3 需单独核准服务端身份、scope、warehouse 前缀和撤权。不�
 
 | 项目 | 结果 | 证据 |
 |---|---|---|
-| 固定版本与清理 | 子阶段回执已生成，整套作业 `result=failed`，`cleanup=passed`、`infra_cleanup=zero_residuals` | Run [52530198609](https://github.com/pampa0629/addp/actions/runs/52530198609)，主线 `4cc720dac74cbe3ede8fa8c5d24736283726e9f0`，工件 18149434349，ZIP SHA-256 `e14cd167181d8dbd41fc078b809d85c388672f61a353cb575c2c275dd1b50d2f` |
-| DuckDB | `all`、`positive`、`nulls`、`empty` 四组均成功。SUM/AVG 字段顺序为 `total, mean, whole_sum, whole_mean, tiny_sum, tiny_mean`，结果精度和小数位保持 `decimal(38,2)/(38,18)/(38,0)/(38,18)` 等冻结事实 | 工件 `iceberg-browser.json`，执行 ID `ef89be19-182c-4486-8aa8-018d2c637b42`、`04b11b08-d025-472a-a04d-dc4faa520838`、`37e112f8-fe66-4041-954a-f8c2a0d811a2`、`70f88bc5-988c-4a10-ab13-f31dfb1dfafe` |
-| Spark | 与 DuckDB 同样四组成功，列序、精确十进制文本、NULL 和空集语义一致 | 工件 `iceberg-browser.json`，执行 ID `c972c202-e9c6-4a40-a2e2-38469fd28d4d`、`7b7da47e-c8b9-48a3-ac62-0db38ce6eea6`、`cde105ae-5c8f-46d4-b6eb-19c088e28187`、`ab68cba8-24c0-417f-993f-15f200369903` |
-| 撤权 | System 撤权后的 Decimal 读取请求为 HTTP 403 | `decimal.revocation.system_after_revoke_http=403`，Grant `4e16e387-48c3-4e64-a3d8-7d315260a4dc` |
-| 溢出与精度变化 | 本轮三列样表覆盖 `DECIMAL(19,2)`、`DECIMAL(19,0)`、`DECIMAL(19,18)` 的精度/scale 身份核验。单独溢出拒绝和结构变化后的重新扫描边界沿当前安全契约保留，未因本轮结果扩大开放范围 | 运行时字段身份断言已通过。整套场景在 Decimal 完成后进入 `before-filter`，该夹具失败，不能把后续整套结果推断为通过 |
-| 失败边界 | 失败发生在既有过滤场景的 `python3 -I scripts/test/online_browser.py request before-filter`，不是 Decimal 聚合断言或撤权断言 | 官方日志 `iceberg-table-read.spec.js:1089`，首败保留：Run 52508733280、52516635273、52523187138 |
+| 固定版本与清理 | 正式隔离 Hosted `result=passed`，`cleanup=passed`，`infra_cleanup=zero_residuals` | Run [52564871931](https://github.com/pampa0629/addp/actions/runs/52564871931)，主线 `d9b154ef938d0fa6f95af10141b45cda58d0b36e`，官方工件 [18167786518](https://github.com/pampa0629/addp/actions/runs/52564871931/artifacts/18167786518)，ZIP SHA-256 `e90d52e8faa13330facf2a8aa70b7d30bf9056bcc52cf6f3f433009f07231c6c` |
+| 表身份与精度 | DuckDB、Spark 均先验证同一表 UUID 和原生字段 ID `1/2/3`，字段精度/scale 为 `DECIMAL(19,2)`、`DECIMAL(19,0)`、`DECIMAL(19,18)`，结果字段保持 `decimal(38,2)/(38,18)/(38,0)/(38,18)` | 工件 `iceberg-browser.json` 的 `decimal` 阶段 |
+| DuckDB | `all`、`positive`、`nulls`、`empty` 四组均成功。SUM/AVG 列序为 `total, mean, whole_sum, whole_mean, tiny_sum, tiny_mean`。正常结果为 `0.00/0/0.000000000000000000`，NULL 和空集六个聚合值均为 `NULL` | `decimal.duckdb_all`、`duckdb_positive`、`duckdb_nulls`、`duckdb_empty` |
+| Spark | 与 DuckDB 四组结果、列序、十进制文本和 NULL/空集语义一致 | `decimal.spark_all`、`spark_positive`、`spark_nulls`、`spark_empty` |
+| 撤权 | Decimal 表 Grant `79bb5226-7732-4c1a-b0d4-ad3d915e7b86` 撤销后，System 换取返回 HTTP 403，DuckDB/Spark 后续读取均拒绝 | `decimal.revocation.system_after_revoke_http=403`，顶层 `grant_revoked=true` |
+| 溢出与精度变化 | 入口仍不开放 Decimal 表达式和值比较。独立 Spark/DuckDB 原生门禁已验证 Decimal 精度或 scale 变化被拒绝，ANSI Decimal 累加溢出被拒绝。Hosted 本轮验证的是冻结身份和可交付聚合结果，两类边界没有被混入用户 SQL | `scripts/test/iceberg-spark-reader.py::verify_decimal_stats`、`engines/duckdb/internal/duckdb/iceberg_decimal_test.go` |
+| 整套链路 | 同一工件还通过过滤、快照、节点授权、字段保护和 Parquet/Iceberg 扫描隔离，顶层 `next_page_http=403`、`duckdb_after_revoke.denied=true`、`spark_after_revoke.denied=true` | 官方工件 `iceberg-browser.json` |
+| 历史首败 | 保留此前三次夹具首败，分别是 Spark NULL 谓词未实现、撤权探针使用空 SQL、后续 `before-filter` 基线未适配 Decimal 多应用。修复后正式 Run 52564871931 通过，未删除首败证据 | Run [52508733280](https://github.com/pampa0629/addp/actions/runs/52508733280)、[52516635273](https://github.com/pampa0629/addp/actions/runs/52516635273)、[52523187138](https://github.com/pampa0629/addp/actions/runs/52523187138) |
 
-本轮结论是 Decimal 子阶段的双引擎聚合、NULL、空集和撤权已取得官方隔离证据，整套 Iceberg Hosted 仍待修复 `before-filter` 夹具后重跑。此前失败不覆盖本轮子阶段证据，也不能被标为整套通过。
+本轮结论是三列 Decimal 表的 DuckDB、Spark SUM/AVG、NULL、空集、冻结精度身份和撤权 403 已取得官方隔离证据。溢出与精度漂移保持为独立原生门禁，产品入口仍拒绝表达式和值比较，未扩大权限或查询语义。
 
 ## 物理分片与逻辑表授权
 
