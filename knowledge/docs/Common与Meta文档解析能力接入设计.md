@@ -17,16 +17,19 @@ ADDP 已在 `common/format` 提供 canonical format descriptor、`GetDocumentTex
 - Meta `scanprocessor.extractCatalogDocumentText` 和 `ItemRefreshRuntime` 已按 DataItem 的
   canonical format 调用 `DocumentTextReader`，并记录 reader 是否可用、是否截断和提取状态。
   这证明 Meta/Common 是格式能力的唯一实现入口。
-- Knowledge 当前 Python `text_parser.py` 只能作为合成测试用的纯函数，不能升级成第二套
-  格式注册或正式生产解析链。`reader.py` 的 PDF 适配也保持在现有受控链路中。
+- Knowledge 当前已通过 Meta facts 和受控 SourceReader 提供 TXT/Markdown 的公开
+  `text-link`、`text-search` 以及文本引用回看，仍复用统一 generation 生命周期。
+  Python `text_parser.py` 目前承担这两个格式的安全规范化和分块，不能继续扩展为第二套
+  格式注册表。后续接入 Common/Meta 的 Go reader 结果时，应替换这段解析实现，保持同一
+  公开接口、行号定位和权限屏障。`reader.py` 的 PDF 适配保持现有受控链路。
 
 ## 推荐的调用边界
 
 当前已补充 `knowledge/backend/document_reader_contract.py` 作为合成契约边界。它只接收
 Common/Meta 适配器已经返回的 canonical `format`、完整正文摘要、`truncated` 标志和格式原生
-定位，不包含格式注册表或解析器。正式 Go 适配器接入后，应先把 JSON 结果转换为该契约，再
-执行 Meta 事实、摘要和截断校验。该模块只证明边界行为，不代表 TXT、Markdown、DOCX 或 PPTX
-已经开放正式入库。
+定位，不包含格式注册表或解析器。TXT/Markdown 已有公开关联，但当前生产路径仍使用安全的
+Python 文本规范化；正式 Go 适配器接入后，应先把 JSON 结果转换为该契约，再执行 Meta 事实、
+摘要和截断校验。DOCX、PPTX 等其他格式仍未开放正式入库。
 
 ### 第一阶段：先消费 Meta 事实
 
@@ -43,7 +46,8 @@ Python Knowledge 继续承担索引生命周期和 WeKnora 编排。新增一个
 
 适配边界可以先作为 Knowledge 内部进程组件，再根据部署成本决定是否并入现有 Meta 进程。
 不建议新增独立格式服务。若 Python 与 Go 的进程边界尚未具备稳定生命周期入口，先完成
-合成契约和接口定义，暂不开放 TXT、Markdown、DOCX、PPTX 的正式入库。
+合成契约和接口定义。TXT、Markdown 的公开接口可以继续使用当前受控实现，待 Go reader
+适配完成后无破坏地替换内部解析步骤；DOCX、PPTX 仍暂不开放正式入库。
 
 ### 第三阶段：保护后再分块和发布
 
@@ -57,8 +61,8 @@ Python Knowledge 继续承担索引生命周期和 WeKnora 编排。新增一个
 
 | 格式 | Common reader | Knowledge 首批策略 | 引用定位 |
 | --- | --- | --- | --- |
-| `text` | 已有 | 先合成验证，再开放入库 | `line_start`、`line_end` |
-| `markdown` | 已有 | 先合成验证，再开放入库 | `line_start`、`line_end`，不伪造页码 |
+| `text` | 已有 | 已开放 `text-link`、`text-search`，统一 generation；待真实 DataItem 和权限回归 | `line_start`、`line_end` |
+| `markdown` | 已有 | 已开放 `text-link`、`text-search`，统一 generation；待真实 DataItem 和权限回归 | `line_start`、`line_end`，不伪造页码 |
 | `docx` | 已有 | 复用 reader，先验证正文和相关部件边界 | reader 提供的结构定位，无法稳定定位则拒绝引用 |
 | `pptx` | 已有 | 复用 reader，先验证页、备注和批注边界 | 仅使用真实页或结构定位 |
 | `pdf` | 暂无 Common `DocumentTextReader` | 保持现有 PDF reader | `page`、`bbox` |
@@ -75,7 +79,8 @@ Python Knowledge 继续承担索引生命周期和 WeKnora 编排。新增一个
 ## 下一步
 
 1. 先让 PR #1102 固化 Meta format facts 的消费边界。
-2. 在独立合成测试中定义 Go 适配边界的输入、输出、摘要和截断契约。
-3. 由 PR 合并会话完成换载后，分别用合成 `text`、`markdown`、`docx`、`pptx` 验证已有
-   Common reader，暂不读取真实业务原件。
-4. 只有权限、保护和引用定位契约全部闭合后，才实现正式多格式入库任务。
+2. 在独立合成测试中定义 Go 适配边界的输入、输出、摘要和截断契约，并将其接入现有
+   TXT/Markdown generation 流程。
+3. 由 PR 合并会话完成换载后，对 TXT/Markdown 执行真实 DataItem 和权限回归；当前已有
+   合成测试不能替代真实来源、撤权和 Security 验证。
+4. 只有权限、保护和引用定位契约全部闭合后，才实现 DOCX、PPTX 等后续格式入库任务。
