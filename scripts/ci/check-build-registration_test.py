@@ -818,8 +818,10 @@ class MonolithSiteTest(unittest.TestCase):
     def test_site_rejects_orphaned_frontends_and_embedded_module_dependencies(self):
         site = self.site
         services = {"monolith": {"networks": {"site": {"aliases": ["gateway", "system-backend"]}}},
-                    "system-frontend": {}, "agent-frontend": {}, "agent-backend": {}, "copilot-backend": {}}
+                    "system-frontend": {}, "agent-frontend": {}, "agent-backend": {}, "copilot-backend": {},
+                    "onemap-frontend": {}}
         self.assertIn("agent-backend", site.site_members(services))
+        self.assertNotIn("onemap-frontend", site.site_members(services))
         for missing in ("reports-frontend", "helper-backend"):
             with self.subTest(missing=missing), self.assertRaisesRegex(SystemExit, missing.split("-")[0]):
                 site.site_members({**services, missing: {}})
