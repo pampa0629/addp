@@ -47,7 +47,16 @@ func formatTypeFromMetaAttributes(attrs map[string]interface{}) format.FormatTyp
 	if formatName == "" {
 		return format.FormatUnknown
 	}
-	return format.NormalizeFormat(formatName)
+	if normalized := format.NormalizeFormat(formatName); normalized != format.FormatUnknown {
+		return normalized
+	}
+	// External format plugins are intentionally absent from the built-in
+	// descriptor registry. Preserve their validated canonical format ID so the
+	// Manager can route the scanned item to the selected runtime reader.
+	if commonJSON.String(attrs, "item.format_plugin", "id") != "" && format.IsValidExternalFormatID(formatName) {
+		return format.FormatType(strings.ToLower(formatName))
+	}
+	return format.FormatUnknown
 }
 
 func primaryRefPathFromMetaAttributes(attrs map[string]interface{}, role string) string {

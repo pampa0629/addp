@@ -26,7 +26,7 @@ func previewRuntimeFileTable(ctx context.Context, req *PreviewRequest) (*models.
 	options := format.DefaultParseOptions()
 	options.ExtraParams = map[string]interface{}{}
 	// Bind the metadata version as well as the version of this particular read.
-	version := commonJSON.String(req.Attributes, "format_info."+string(req.RuntimeTableProvider.Format()), "source_version")
+	version := runtimeTableSourceVersion(req.Attributes, req.RuntimeTableProvider.Format())
 	if version == "" {
 		return nil, ErrPreviewSourceRefreshRequired
 	}
@@ -46,6 +46,21 @@ func previewRuntimeFileTable(ctx context.Context, req *PreviewRequest) (*models.
 		return nil, err
 	}
 	return runtimeFileTablePage(described.Table, rows, page, size), nil
+}
+
+func runtimeTableSourceVersion(attrs map[string]interface{}, formatType format.FormatType) string {
+	if formatType != format.FormatUnknown {
+		if version := commonJSON.String(attrs, "format_info."+string(formatType), "source_version"); version != "" {
+			return version
+		}
+	}
+	// External format scans retain the immutable content hash in storage. It is
+	// the source version when the plugin's inspect response does not add a
+	// format-specific source_version fact.
+	if version := commonJSON.String(attrs, "storage", "content_hash"); version != "" {
+		return version
+	}
+	return commonJSON.String(attrs, "storage", "etag")
 }
 
 func runtimeFileTablePage(table *datatype.TableInfo, rows []map[string]interface{}, page, size int) *models.TablePreview {
