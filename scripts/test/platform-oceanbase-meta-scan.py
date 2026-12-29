@@ -81,7 +81,8 @@ def inventory_metrics(work, layout, hosts):
     report = dict(sha=scan["sha"], layout=layout, reader=hosts[2], update_sql_id=updates[0].sql, writers=[])
     for side, ip in enumerate(hosts[:2]):
         batches = [r for r in updates if r.host == ip]
-        claim.require(len(batches) == 2 and batches[0].tx == batches[1].tx, f"unexpected writer transaction: {ip}")
+        claim.require(len(batches) == expected_batches and len({r.tx for r in batches}) == 1,
+                      f"unexpected writer transaction: {ip}")
         samples = re.findall(rf"scope={side} rows={size} batches={expected_batches} .*?tenant_wait=(\S+) first_update=(\S+) "
                              r"first_return_to_commit_response=(\S+) total=(\S+)", log)
         claim.require(len(samples) == 1, f"missing or duplicate inventory timings: {ip}")
