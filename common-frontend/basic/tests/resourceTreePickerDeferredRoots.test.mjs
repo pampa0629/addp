@@ -8,11 +8,13 @@ const source = path => readFileSync(resolve(root, path), 'utf8')
 
 test('ResourceTreePicker can defer roots for all-engine views', () => {
   const picker = source('common-frontend/basic/src/components/ResourceTreePicker.vue')
-  assert.match(picker, /deferEngineRoots:\s*\{/) 
-  assert.match(picker, /defaultExpandRoot:\s*\{/) 
+  assert.match(picker, /deferEngineRoots:\s*\{/)
+  assert.match(picker, /defaultExpandRoot:\s*\{/)
   assert.match(picker, /:default-expand-root="defaultExpandRoot"/)
   assert.match(picker, /if \(props\.deferEngineRoots\) \{[\s\S]*deferredEngineRoot\(engineId\)/)
   assert.match(picker, /if \(props\.deferEngineRoots && data\.deferredEngineRoot\)/)
+  assert.match(picker, /engineRootLocator\(engine\)/)
+  assert.match(picker, /catalogRootTypeForEngine\(engine\)/)
   assert.match(picker, /getTreeRoot\(engineId, \{ expandDepth: 1 \}\)/)
 })
 

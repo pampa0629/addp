@@ -138,7 +138,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { Check, Close, Search } from '@element-plus/icons-vue'
-import { buildLocator, formatLocatorDisplayPath, parseLocatorSafe } from '../types/resourceLocator.js'
+import { catalogRootTypeForEngine, engineRootLocator, formatLocatorDisplayPath, parseLocatorSafe } from '../types/resourceLocator.js'
 import { getEngineFamily } from '../utils/engineDisplay.js'
 import { engineSelectionState, isEngineSelectable } from '../utils/engineAvailability.js'
 import { withTransientRetry } from '../utils/transientRequest.js'
@@ -731,12 +731,13 @@ const isSelectableTreeNode = (node) => {
 
 const deferredEngineRoot = (engineId) => {
   const engine = engines.value.find(item => normalizeEngineId(item.id) === normalizeEngineId(engineId)) || {}
-  const id = buildLocator({ engineId: normalizeEngineId(engineId), path: [], type: 'root' })
+  const id = engineRootLocator(engine)
+  const rootType = catalogRootTypeForEngine(engine)
   return {
     id,
     locator: id,
     label: engine.name || engine.resource_name || `Engine ${engineId}`,
-    type: 'root',
+    type: rootType,
     hasChildren: true,
     loaded: false,
     deferredEngineRoot: true,
