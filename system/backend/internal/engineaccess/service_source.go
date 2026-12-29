@@ -81,7 +81,7 @@ func (s *Service) publicationFacts(ctx context.Context, tenant int64, source cli
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	if engine.LifecycleState != "active" || engine.DeletedAt != nil || engine.ConnectionVersion <= 0 || s.executionEngineSnapshot == nil || !plugin.SupportsServiceTableSourceGrant(engine.EngineType) {
+	if engine.LifecycleState != "active" || engine.DeletedAt != nil || engine.ConnectionVersion <= 0 || s.executionEngineSnapshot == nil {
 		return nil, nil, 0, commonapi.ErrForbidden
 	}
 	decoded, err := s.executionEngineSnapshot(engine)
@@ -107,6 +107,9 @@ func (s *Service) publicationFacts(ctx context.Context, tenant int64, source cli
 		return &ServiceSourceGrant{TenantID: tenant, Revision: source.Revision, ServiceType: source.ServiceType, ServiceID: source.ServiceID,
 			DefinitionHash: source.DefinitionHash, EngineID: engine.ID, ConnectionVersion: engine.ConnectionVersion, RelationIdentity: identity,
 			ItemID: source.ItemID, ItemFingerprint: bindings[0].ItemFingerprint, BoundaryHash: bindings[0].BoundaryHash, SourceName: source.Target.StringPath()}, bindings, engine.Version, nil
+	}
+	if !plugin.SupportsServiceTableSourceGrant(engine.EngineType) {
+		return nil, nil, 0, commonapi.ErrForbidden
 	}
 	db, err := dbbridge.GetOrCreatePool(decoded, dbbridge.DefaultPoolConfig())
 	if err != nil {
