@@ -608,6 +608,10 @@ async def documents(
         ).fetchone()
     )[0]
     output: list[DocumentSummary] = []
+    # Keep the internal generation binding separate from the public response.
+    # Non-owner members intentionally receive no generation identifier, but
+    # Security still needs the binding for the final delivery check.
+    generation_by_document: dict[tuple[int, int], UUID] = {}
     last_engine, last_item = position
     examined = 0
     exhausted = False
@@ -663,6 +667,7 @@ async def documents(
                         generation=generation if owner == access.user.tenant_membership_id else None,
                     )
                 )
+                generation_by_document[(engine, item)] = generation
                 if len(output) == limit:
                     break
             if len(rows) < min(limit, 100):
@@ -707,9 +712,11 @@ async def documents(
                     verifier = getattr(access, "require_protected_generation", None)
                     if verifier is None:
                         raise PermissionError("protected generation verifier unavailable")
+                    generation = generation_by_document.get((candidate.engine_id, candidate.item_id))
+                    if generation is None:
+                        raise PermissionError("document generation binding unavailable")
                     await verifier(
-                        Document(access.user.tenant_id, library, candidate.engine_id, candidate.item_id),
-                        candidate.generation,
+                        Document(access.user.tenant_id, library, candidate.engine_id, candidate.item_id), generation,
                     )
             except (PermissionError, httpx.HTTPStatusError) as exc:
                 if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code not in (403, 404):
