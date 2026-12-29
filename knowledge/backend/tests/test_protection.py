@@ -1,6 +1,8 @@
 import unittest
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
-from protection import KEEP, PHONE, Projection, apply_projection, snapshot_hash
+from protection import KEEP, PHONE, Projection, ProjectionStore, apply_projection, snapshot_hash
 
 
 class TestKnowledgeProtection(unittest.TestCase):
@@ -33,6 +35,54 @@ class TestKnowledgeProtection(unittest.TestCase):
         projection = Projection("p", "00000000000000000001", "active", snapshot_hash(text, False, "r", "n"), (), None)
         with self.assertRaises(PermissionError):
             apply_projection(text, projection, "read", projection.source_snapshot_hash)
+
+
+class TestProjectionStore(unittest.IsolatedAsyncioTestCase):
+    class _Database:
+        def __init__(self, payload):
+            self.payload = payload
+
+        async def execute(self, statement, params=()):
+            return SimpleNamespace(fetchone=self.fetchone)
+
+        async def fetchone(self):
+            return (self.payload,)
+
+    async def _require(self, payload):
+        store = ProjectionStore(self._Database(payload), "https://security.invalid", None, True)
+
+        async def no_sync(tenant):
+            return None
+
+        store.sync = no_sync
+        return await store.require(1, "fingerprint-1", "secret", False, "reader/v1", "nfc/v1")
+
+    async def test_malformed_projection_payload_fails_closed(self):
+        for payload in ("{invalid", [], {"projection_id": "p"}, {
+            "projection_id": "p",
+            "revision": "r",
+            "state": "active",
+            "source_snapshot_hash": snapshot_hash("secret", False, "reader/v1", "nfc/v1"),
+            "rules": [None],
+        }):
+            with self.subTest(payload=payload), self.assertRaises(PermissionError):
+                await self._require(payload)
+
+    async def test_expired_projection_fails_closed_before_indexing(self):
+        payload = {
+            "projection_id": "p",
+            "revision": "r",
+            "state": "active",
+            "source_snapshot_hash": snapshot_hash("secret", False, "reader/v1", "nfc/v1"),
+            "rules": [{
+                "action": "index",
+                "component": {"key": "$document.text"},
+                "decision": {"effect": "allow"},
+            }],
+            "expires_at": (datetime.now(UTC) - timedelta(seconds=1)).isoformat(),
+        }
+        with self.assertRaises(PermissionError):
+            await self._require(payload)
 
 
 if __name__ == "__main__":
