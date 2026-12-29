@@ -2,6 +2,7 @@ import axios from 'axios'
 import ModuleAccessDenied from '../components/ModuleAccessDenied.vue'
 import { allowsConsoleRoute } from '../authorization/consoleRouteAccess'
 import { getCurrentLang } from './useAddpI18n.js'
+import { resolveConsoleOrigin } from '../utils/consoleOrigin.js'
 
 import {
   createBrowserAuthSession,
@@ -84,6 +85,7 @@ export function createAuthGuard(authStoreOrGetter, config = {}) {
     try {
       await authStore.initializeSession({ force: authStore.sessionStatus === 'error' })
     } catch (error) {
+      if (error?.code === 'auth_console_owner_redirect') return next(false)
       console.error('[Auth] Session initialization failed:', error)
       if (authStore.sessionStatus === 'error') return next()
     }
@@ -139,10 +141,16 @@ export function createAuthInterceptor(authStoreOrGetter, _moduleName = 'Module')
 function createAuthStoreConfig(storeName, authAPI, options = {}) {
   const { persistUser = true } = options
   if (typeof localStorage !== 'undefined') localStorage.removeItem('token')
+  const moduleName = storeName.replace(/-auth$/, '').toLowerCase()
+  const consoleOrigin = typeof window !== 'undefined' ? resolveConsoleOrigin(window.location) : ''
+  const allowStandalone = import.meta.env?.VITE_ADDP_ALLOW_STANDALONE_AUTH === '1'
   const authSession = createBrowserAuthSession({
     refresh: () => authAPI.refresh(),
     revoke: (token) => authAPI.logout(token),
-    switchContext: (token, context) => authAPI.switchContext(token, context)
+    switchContext: (token, context) => authAPI.switchContext(token, context),
+    consoleOrigin,
+    moduleName,
+    allowStandalone
   })
   let boundStore = null
   let unsubscribe = null
@@ -367,6 +375,11 @@ function createAuthStoreConfig(storeName, authAPI, options = {}) {
             }
             return token
           } catch (error) {
+            if (error?.code === 'auth_console_owner_redirect') {
+              this.sessionStatus = 'redirecting'
+              this.sessionError = error
+              throw error
+            }
             if (isAuthenticationFailure(error)) {
               this.clearLocalSession()
               this.sessionStatus = 'anonymous'

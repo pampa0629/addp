@@ -39,6 +39,9 @@ export function withBrowserTestIsolation(owner, config) {
   const environment = {
     ...process.env,
     ADDP_E2E: '1',
+    // Browser gates intentionally exercise module origins directly. Product
+    // traffic is still forced through Console by the shared auth session.
+    VITE_ADDP_ALLOW_STANDALONE_AUTH: '1',
     VITE_ADDP_FRONTEND_PORTS: Object.entries(run.ports).map(([name, port]) => `${name}:${port}`).join(','),
     VITE_ADDP_CONSOLE_PORT: String(run.ports.console || run.ports[owner]),
     VITE_ADDP_SERVICE_FIXTURE_ORIGIN: run.ports.service ? browserTestOrigin('service') : ''

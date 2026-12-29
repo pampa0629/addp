@@ -219,7 +219,35 @@ async function withContextSwitchLock(owner, callback) {
   ))
 }
 
-export function createBrowserAuthSession({ refresh, revoke, switchContext } = {}) {
+function moduleConsolePath(moduleName, pathname) {
+  const path = pathname || '/'
+  if (!moduleName || moduleName === 'console' || path.startsWith('/module-ui/') || path.startsWith('/portal/')) return path
+  if (moduleName === 'portal') return path === '/' ? '/portal/' : `/portal${path}`
+  if (moduleName === 'workbench' && (path === '/data-apps' || path.startsWith('/data-apps/'))) return path
+  return `/module-ui/${moduleName}${path === '/' ? '/' : path}`
+}
+
+function redirectToConsoleOwner({ consoleOrigin, moduleName }) {
+  if (!isBrowser() || window.self !== window.top || !consoleOrigin || window.location.origin === consoleOrigin) return false
+  const target = new URL(window.location.href)
+  const owner = new URL(consoleOrigin)
+  target.protocol = owner.protocol
+  target.host = owner.host
+  target.pathname = moduleConsolePath(moduleName, target.pathname)
+  target.search = window.location.search
+  target.hash = window.location.hash
+  window.location.replace(target.toString())
+  return true
+}
+
+export function createBrowserAuthSession({
+  refresh,
+  revoke,
+  switchContext,
+  consoleOrigin = '',
+  moduleName = '',
+  allowStandalone = false
+} = {}) {
   const instanceID = randomID()
   let refreshPromise = null
   let initializePromise = null
@@ -473,6 +501,9 @@ export function createBrowserAuthSession({ refresh, revoke, switchContext } = {}
   }
 
   async function initialize() {
+    if (!allowStandalone && redirectToConsoleOwner({ consoleOrigin, moduleName })) {
+      throw createSessionError('browser session is owned by Console', 'auth_console_owner_redirect')
+    }
     if (isUsableToken()) return runtimeToken
     if (initializePromise) return initializePromise
     initializePromise = (async () => {
