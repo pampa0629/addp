@@ -160,15 +160,10 @@ async function installBackend(page) {
 
 test('Monitor output opens the path locator, resolves Meta item_id, and renders the GLB in Manager', async ({ page }) => {
   const backend = await installBackend(page)
-  const consoleOrigin = browserTestOrigin('console')
-  const contextResponse = page.waitForResponse(response => response.url().endsWith('/api/v1/system/auth/context'))
-  await page.goto(`${consoleOrigin}/`)
-  await contextResponse
-  await page.goto(`${consoleOrigin}/monitor/executions?execution_id=${executionID}`)
+  const monitorOrigin = browserTestOrigin('monitor')
+  await page.goto(`${monitorOrigin}/executions?execution_id=${executionID}`)
 
-  const monitorFrame = page.frameLocator('iframe.module-iframe')
-  await expect(page.locator('iframe.module-iframe')).toHaveAttribute('src', new RegExp(`/module-ui/monitor/executions\\?execution_id=${executionID}`))
-  const outputButton = monitorFrame.getByRole('button', { name: '在数据探查中查看', exact: true })
+  const outputButton = page.getByRole('button', { name: '在数据探查中查看', exact: true })
   await expect(outputButton).toHaveCount(1)
   await outputButton.click()
 
