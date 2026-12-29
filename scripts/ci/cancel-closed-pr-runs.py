@@ -73,12 +73,40 @@ def runs_for_closed_pull_requests(
     return sorted(set(selected))
 
 
+def runs_for_closed_pull_request_heads(
+    pages: Iterable[dict[str, Any]], *, closed_pull_request_heads: set[str], current_run: int,
+) -> list[int]:
+    """Return active pull-request runs whose head SHA belongs to a closed PR."""
+    selected: list[int] = []
+    for page in pages:
+        for run in page.get("workflow_runs", ()):
+            if not isinstance(run, dict):
+                continue
+            run_id = run.get("id")
+            if not isinstance(run_id, int) or run_id == current_run or run.get("status") not in ACTIVE_STATUSES:
+                continue
+            if run.get("head_sha") in closed_pull_request_heads:
+                selected.append(run_id)
+    return sorted(set(selected))
+
+
 def api(repository: str, token: str, *arguments: str) -> str:
     environment = {**os.environ, "GH_TOKEN": token}
     return subprocess.check_output(
         ["gh", "api", *arguments, "--header", "Accept: application/vnd.github+json"],
         cwd=Path.cwd(), env=environment, text=True,
     )
+
+
+def pull_request_pages(repository: str, token: str) -> list[dict[str, Any]]:
+    payload = json.loads(api(
+        repository,
+        token,
+        f"repos/{repository}/pulls?state=all&per_page=100&sort=updated&direction=desc",
+        "--paginate",
+        "--slurp",
+    ))
+    return [item for page in payload for item in page] if isinstance(payload, list) else []
 
 
 def main() -> int:
@@ -96,19 +124,26 @@ def main() -> int:
         pull_request = event.get("number")
         if not isinstance(pull_request, int) or pull_request < 1:
             raise SystemExit("closed pull request number is missing")
-        run_ids = runs_for_closed_pr(pages, pull_request=pull_request, current_run=current_run)
+        head_sha = event.get("pull_request", {}).get("head", {}).get("sha")
+        if isinstance(head_sha, str) and head_sha:
+            run_ids = runs_for_closed_pull_request_heads(
+                pages, closed_pull_request_heads={head_sha}, current_run=current_run,
+            )
+        else:
+            run_ids = runs_for_closed_pr(pages, pull_request=pull_request, current_run=current_run)
         scope = f"PR #{pull_request}"
     elif os.environ.get("GITHUB_EVENT_NAME") in {"schedule", "workflow_dispatch"}:
-        numbers = pull_request_numbers(pages)
-        closed_pull_requests: set[int] = set()
-        for number in numbers:
-            pull = json.loads(api(repository, token, f"repos/{repository}/pulls/{number}"))
-            if pull.get("state") == "closed":
-                closed_pull_requests.add(number)
-        run_ids = runs_for_closed_pull_requests(
-            pages, closed_pull_requests=closed_pull_requests, current_run=current_run,
+        closed_pull_request_heads = {
+            pull["head"]["sha"]
+            for pull in pull_request_pages(repository, token)
+            if pull.get("state") == "closed"
+            and isinstance(pull.get("head"), dict)
+            and isinstance(pull["head"].get("sha"), str)
+        }
+        run_ids = runs_for_closed_pull_request_heads(
+            pages, closed_pull_request_heads=closed_pull_request_heads, current_run=current_run,
         )
-        scope = f"closed PR sweep ({len(closed_pull_requests)} PRs)"
+        scope = f"closed PR sweep ({len(closed_pull_request_heads)} PR heads)"
     else:
         print("No cleanup: unsupported event.")
         return 0
