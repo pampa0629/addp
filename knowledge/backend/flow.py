@@ -516,6 +516,31 @@ class Knowledge:
         parts = await self._parts(access, doc, row)
         if type(citation.part) is not int or not 0 <= citation.part < len(parts):
             raise PermissionError("unknown part")
+        if getattr(getattr(access, "protection", None), "enabled", False):
+            # Indexed text is protected with the index action.  Rebuild the
+            # canonical text from the current source and apply the read action
+            # before returning a citation.  Returning stored parts here would
+            # bypass a stricter read projection or deliver stale protected
+            # text after a source/projection revision.
+            data = await access.read_for(doc, "read", (row.source_format,))
+            if sha256(data).hexdigest() != row.digest:
+                raise PermissionError("source changed")
+            raw_parts = parse_document_text(
+                data,
+                row.digest,
+                FormatFacts(row.source_format, "document", "single"),
+            )
+            protected = await access.protect_parts(
+                doc,
+                raw_parts,
+                "read",
+                TEXT_PARSER_VERSION,
+                NORMALIZATION_PROFILE,
+            )
+            await self._require(access, doc, row.generation, row.digest, "active", row.source_format)
+            if citation.part >= len(protected):
+                raise PermissionError("unknown part")
+            return protected[citation.part]["text"], protected[citation.part]["location"]
         location = parts[citation.part]["location"]
         return parts[citation.part]["text"], location
 
