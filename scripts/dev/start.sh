@@ -97,6 +97,13 @@ if [ -f ".env" ]; then
     set +a
 fi
 
+# 将后端访问地址与 Vite 监听地址分开。macOS 上 localhost 可能只解析为
+# ::1，而部分调用方仍使用 IPv4 回环地址。显式的前端默认监听地址避免
+# 只监听 IPv6，同时不改变后端 URL、CORS origin 或发布服务地址。
+FRONTEND_BIND_HOST="${FRONTEND_BIND_HOST:-127.0.0.1}"
+FRONTEND_HEALTH_HOST="${FRONTEND_HEALTH_HOST:-127.0.0.1}"
+export FRONTEND_BIND_HOST FRONTEND_HEALTH_HOST
+
 export -n DEVELOP_ADMISSION_REDIS_PASSWORD
 source "${SCRIPT_DIR}/worker-units.sh"
 addp_check_native_cdc_secret_source || exit 1
@@ -2619,7 +2626,7 @@ for config in "${FRONTEND_CONFIGS[@]}"; do
       cd "$dir"
       addp_clear_node_service_credentials || exit 1
       # Background Vite must not read the launching terminal after this script exits.
-      npm run dev -- --host "${SERVICE_HOST:-0.0.0.0}" --port "$port" --strictPort < /dev/null > "../../logs/${name}-frontend.log" 2>&1
+      npm run dev -- --host "$FRONTEND_BIND_HOST" --port "$port" --strictPort < /dev/null > "../../logs/${name}-frontend.log" 2>&1
     ) &
 
     pid=$!
@@ -2648,7 +2655,7 @@ for config in "${FRONTEND_CONFIGS[@]}"; do
     pid=$(grep "^${name}:" "$FRONTEND_PID_FILE" | cut -d: -f2)
     require_started_process "$name" "$pid"
     WAIT_COUNT=0
-    until curl -fsS "http://localhost:${port}" > /dev/null 2>&1; do
+    until curl -fsS "http://${FRONTEND_HEALTH_HOST}:${port}" > /dev/null 2>&1; do
       require_started_process "$name" "$pid"
       sleep 1
       WAIT_COUNT=$((WAIT_COUNT + 1))
