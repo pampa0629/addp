@@ -31,7 +31,8 @@
     </section>
     <el-dialog v-model="picking" destroy-on-close :title="t('knowledge.choose')" width="min(640px, 96vw)">
       <el-form label-position="top">
-      <ResourceTreePicker v-model="draft" mode="item" :engine-filter="rustfs" :selectable-filter="selectableDocument"
+      <ResourceTreePicker v-model="draft" mode="item" :engine-filter="documentEngine" :selectable-filter="selectableDocument"
+          engine-multiple select-all-engines-by-default :show-engine-selector="false"
           :engine-label="t('knowledge.engine')" :engine-placeholder="t('knowledge.engineHint')"
           :title="t('knowledge.metadata')" :search-placeholder="t('knowledge.find')"
           :search-empty-text="t('knowledge.noSource')" :show-selection-summary="false" tree-height="300px" />
@@ -89,7 +90,7 @@
 import { computed, ref, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { FolderOpened, Search } from '@element-plus/icons-vue'
-import { ResourceTreePicker, createLatestRequestScope } from '@common-ui'
+import { ResourceTreePicker, createLatestRequestScope, isDocumentReadableStorageEngine } from '@common-ui'
 import { libraries } from '../api/libraries'
 import { documentPath, documentPathFromIds } from '../document'
 import { useAuthStore } from '../store/auth'
@@ -103,9 +104,9 @@ const draft = ref(null), selection = ref(null), picking = ref(false)
 const query = ref(''), message = ref(''), failed = ref(false), busy = ref(false)
 const hits = ref([]), pdfUrl = ref(''), textCitation = ref(''), generation = ref('')
 const documents = ref([]), documentCursor = ref(null), documentsLoading = ref(false), documentsFailed = ref(false)
-const rustfs = engine => engine.engine_type === 'rustfs'
+const documentEngine = engine => isDocumentReadableStorageEngine(engine)
 const supportedFormats = new Set(['pdf', 'text', 'markdown'])
-const selectableDocument = (node, { locator }) => locator.type === 'object' && supportedFormats.has(node.metadata?.format)
+const selectableDocument = (node, { locator }) => ['object', 'file'].includes(locator.type) && supportedFormats.has(node.metadata?.format)
 const selectionFormat = selection => selection?.resource?.format || selection?.raw?.node?.metadata?.format || 'pdf'
 function choose() {
   draft.value = null

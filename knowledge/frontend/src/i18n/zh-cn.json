@@ -63,7 +63,7 @@
     "saveFailed": "未能确认创建结果，请先刷新列表。",
     "pick": "从元数据目录选择文档",
     "choose": "选择文档",
-    "hint": "支持 Meta 已识别的 RustFS 单对象 PDF、TXT 和 Markdown 文档。检索会覆盖当前知识库中所有已生效文档，选择文档后可维护关联。",
+    "hint": "支持 Meta 已识别且当前可读取的对象或文件存储引擎上的 PDF、TXT 和 Markdown 文档。检索会覆盖当前知识库中所有已生效文档，选择文档后可维护关联。",
     "indexedDocuments": "库内文档",
     "reloadDocuments": "刷新文档",
     "loadMoreDocuments": "加载更多",

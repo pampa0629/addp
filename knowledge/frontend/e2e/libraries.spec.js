@@ -21,7 +21,33 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf') {
   const textLocator = 'addp://engine/4/path/business/manual.md?type=object&item_id=9'
   const plainTextLocator = 'addp://engine/4/path/business/manual.txt?type=object&item_id=9'
   const secondLocator = 'addp://engine/4/path/business/design.pdf?type=object&item_id=8'
+  const minioLocator = 'addp://engine/5/path/business/minio.pdf?type=object&item_id=17'
+  const nfsLocator = 'addp://engine/6/path/business/nfs.pdf?type=file&item_id=27'
   const tree = 'addp://engine/4/path/?type=root&node_id=2'
+  const minioTree = 'addp://engine/5/path/?type=bucket&node_id=5'
+  const nfsTree = 'addp://engine/6/path/?type=root&node_id=6'
+  const objectCapabilities = {
+    schema_version: 'engine.capabilities/v1', engine_family: 'object',
+    storage: {
+      catalog_model: { path_version: 'catalog.path/v1', root_term: 'bucket' },
+      catalog: { supported: true, real_time: true },
+      store: { stream_read: true, range_read: true },
+      semantics: ['bucket', 'object', 'stream_read', 'range_read']
+    }
+  }
+  const fileCapabilities = {
+    schema_version: 'engine.capabilities/v1', engine_family: 'file',
+    storage: {
+      catalog_model: { path_version: 'catalog.path/v1', root_term: 'root' },
+      catalog: { supported: true, real_time: true },
+      store: { stream_read: true, range_read: true },
+      semantics: ['root', 'file', 'stream_read', 'range_read']
+    }
+  }
+  const tabularCapabilities = {
+    schema_version: 'engine.capabilities/v1', engine_family: 'tabular',
+    storage: { catalog: { supported: true, real_time: true }, store: { stream_read: true }, semantics: ['stream_read'] }
+  }
   await page.addInitScript(value => localStorage.setItem('addp-lang', value), lang)
   await page.route('**/api/v1/**', route => {
     const req = route.request(), url = new URL(req.url()), path = url.pathname, method = req.method()
@@ -57,16 +83,28 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf') {
     if (path === '/api/v1/meta/engines') {
       if (state.engineDown) return reply({}, 500)
       return reply({ data: [
-      { id: 4, name: '业务文档', engine_type: 'rustfs', lifecycle_state: 'active', connection_status: 'online' }
+      { id: 4, name: 'RustFS 文档', engine_type: 'rustfs', lifecycle_state: 'active', connection_status: 'online', capabilities: objectCapabilities },
+      { id: 5, name: 'MinIO 文档', engine_type: 'minio', lifecycle_state: 'active', connection_status: 'online', capabilities: objectCapabilities },
+      { id: 6, name: 'NFS 文档', engine_type: 'nfs', lifecycle_state: 'active', connection_status: 'online', capabilities: fileCapabilities },
+      { id: 7, name: '离线文档', engine_type: 'rustfs', lifecycle_state: 'active', connection_status: 'offline', capabilities: objectCapabilities },
+      { id: 8, name: '业务数据库', engine_type: 'postgres', lifecycle_state: 'active', connection_status: 'online', capabilities: tabularCapabilities }
       ] })
     }
-    if (['/api/v1/meta/resource-tree/4', '/api/v1/meta/resource-tree/4/node'].includes(path)) return reply({
-      id: tree, locator: tree, label: '业务文档', type: 'root', hasChildren: true, loaded: true, children: [
+    const trees = {
+      4: { id: tree, locator: tree, label: 'RustFS 文档', type: 'root', hasChildren: true, loaded: true, children: [
         { id: locator, locator, type: 'object', label: 'manual.pdf', path: 'business/manual.pdf', metadata: { item_id: 7, format: 'pdf' }, children: [] }
         , { id: textLocator, locator: textLocator, type: 'object', label: 'manual.md', path: 'business/manual.md', metadata: { item_id: 9, format: 'markdown' }, children: [] }
         , { id: plainTextLocator, locator: plainTextLocator, type: 'object', label: 'manual.txt', path: 'business/manual.txt', metadata: { item_id: 9, format: 'text' }, children: [] }
-      ]
-    })
+      ] },
+      5: { id: minioTree, locator: minioTree, label: 'MinIO 文档', type: 'bucket', hasChildren: true, loaded: true, children: [
+        { id: minioLocator, locator: minioLocator, type: 'object', label: 'minio.pdf', path: 'business/minio.pdf', metadata: { item_id: 17, format: 'pdf' }, children: [] }
+      ] },
+      6: { id: nfsTree, locator: nfsTree, label: 'NFS 文档', type: 'root', hasChildren: true, loaded: true, children: [
+        { id: nfsLocator, locator: nfsLocator, type: 'file', label: 'nfs.pdf', path: 'business/nfs.pdf', metadata: { item_id: 27, format: 'pdf' }, children: [] }
+      ] }
+    }
+    const treeMatch = path.match(/^\/api\/v1\/meta\/resource-tree\/(4|5|6)(?:\/node)?$/)
+    if (treeMatch) return reply(trees[treeMatch[1]])
     if (method === 'POST' && [source, generation + '/refresh', textSource + '/text-link', textGeneration + '/refresh'].includes(path)) {
       linked = true
       return reply({
@@ -113,8 +151,6 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf') {
 
 async function choose(page, name = 'manual.pdf') {
   await button(page, '选择文档').click()
-  await page.getByText('请选择存储引擎').click()
-  await page.getByRole('option', { name: /业务文档/ }).click()
   await page.getByText(name, { exact: true }).first().click()
   await button(page, '选用文档').click()
 }
@@ -222,6 +258,24 @@ test('library search stays library-scoped after selecting one document', async (
   expect(state.unexpected).toEqual([])
 })
 
+test('document picker loads readable supported engine trees without a manual engine step', async ({ page }) => {
+  const state = await visit(page, [read, meta])
+  await button(page, '选择文档').click()
+  await expect(page.locator('.resource-tree-picker .el-select')).toHaveCount(0)
+  await expect(page.getByText('RustFS 文档', { exact: true })).toBeVisible()
+  await expect(page.getByText('MinIO 文档', { exact: true })).toBeVisible()
+  await expect(page.getByText('NFS 文档', { exact: true })).toBeVisible()
+  await expect(page.getByText('manual.pdf', { exact: true })).toBeVisible()
+  await page.getByText('nfs.pdf', { exact: true }).click()
+  await expect(button(page, '选用文档')).toBeEnabled()
+  expect(state.calls).toContain('GET /api/v1/meta/resource-tree/4')
+  expect(state.calls).toContain('GET /api/v1/meta/resource-tree/5')
+  expect(state.calls).toContain('GET /api/v1/meta/resource-tree/6')
+  expect(state.calls.some(call => call.includes('/api/v1/meta/resource-tree/7'))).toBe(false)
+  expect(state.calls.some(call => call.includes('/api/v1/meta/resource-tree/8'))).toBe(false)
+  expect(state.unexpected).toEqual([])
+})
+
 test('maintainer links and cites a Markdown document with line locations', async ({ page }) => {
   const state = await visit(page, [create, read, 'knowledge.library.update', meta], 'zh-cn', 'markdown')
   await button(page, '新建知识库').click()
@@ -276,9 +330,7 @@ test('engine selection fails closed when Meta engine catalog is unavailable', as
   const state = await visit(page, [read, meta])
   state.engineDown = true
   await button(page, '选择文档').click()
-  await expect(page.getByText('请选择存储引擎')).toBeVisible()
-  await page.getByText('请选择存储引擎').click()
-  await expect(page.getByRole('option')).toHaveCount(0)
+  await expect(page.locator('.resource-tree-picker .el-select')).toHaveCount(0)
   await expect(page.getByText('manual.pdf', { exact: true })).toHaveCount(0)
   expect(state.calls.filter(call => call.includes('/api/v1/meta/engines'))).toHaveLength(1)
   expect(state.calls.some(call => call.includes('/api/v1/meta/resource-tree/'))).toBe(false)
