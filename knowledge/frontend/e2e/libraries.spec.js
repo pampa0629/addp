@@ -19,6 +19,7 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf') {
   state.setLinked = value => { linked = value }
   const locator = 'addp://engine/4/path/business/manual.pdf?type=object&item_id=7'
   const textLocator = 'addp://engine/4/path/business/manual.md?type=object&item_id=9'
+  const plainTextLocator = 'addp://engine/4/path/business/manual.txt?type=object&item_id=9'
   const secondLocator = 'addp://engine/4/path/business/design.pdf?type=object&item_id=8'
   const tree = 'addp://engine/4/path/?type=root&node_id=2'
   await page.addInitScript(value => localStorage.setItem('addp-lang', value), lang)
@@ -41,6 +42,8 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf') {
       return reply({ data: linked ? [
         format === 'markdown'
           ? { engine_id: 4, item_id: 9, name: 'manual.md', locator: textLocator, format, status: 'active', generation: textRevision }
+          : format === 'text'
+            ? { engine_id: 4, item_id: 9, name: 'manual.txt', locator: plainTextLocator, format, status: 'active', generation: textRevision }
           : { engine_id: 4, item_id: 7, name: 'manual.pdf', locator, format: 'pdf', status: 'active', generation: revision },
         { engine_id: 4, item_id: 8, name: 'design.pdf', locator: secondLocator, status: 'active', generation: secondRevision }
       ] : [], page: { limit: 20, has_more: false, next_cursor: null }, service_version: 'fixture' })
@@ -61,6 +64,7 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf') {
       id: tree, locator: tree, label: '业务文档', type: 'root', hasChildren: true, loaded: true, children: [
         { id: locator, locator, type: 'object', label: 'manual.pdf', path: 'business/manual.pdf', metadata: { item_id: 7, format: 'pdf' }, children: [] }
         , { id: textLocator, locator: textLocator, type: 'object', label: 'manual.md', path: 'business/manual.md', metadata: { item_id: 9, format: 'markdown' }, children: [] }
+        , { id: plainTextLocator, locator: plainTextLocator, type: 'object', label: 'manual.txt', path: 'business/manual.txt', metadata: { item_id: 9, format: 'text' }, children: [] }
       ]
     })
     if (method === 'POST' && [source, generation + '/refresh', textSource + '/text-link', textGeneration + '/refresh'].includes(path)) {
@@ -77,6 +81,11 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf') {
     if (method === 'POST' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/search$/.test(path) && req.postDataJSON().query === 'Markdown') {
       return format === 'markdown' && linked ? reply([
         { generation: textRevision, part: 0, line_start: 1, line_end: 2, text: 'Markdown 文档中的巡检说明。', engine_id: 4, item_id: 9, format: 'markdown' }
+      ]) : reply([])
+    }
+    if (method === 'POST' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/search$/.test(path) && req.postDataJSON().query === 'Text') {
+      return format === 'text' && linked ? reply([
+        { generation: textRevision, part: 0, line_start: 1, line_end: 2, text: 'TXT 文档中的巡检说明。', engine_id: 4, item_id: 9, format: 'text' }
       ]) : reply([])
     }
     if (method === 'GET' && path.endsWith('/text-generations/' + textRevision + '/citations/0')) {
@@ -196,6 +205,31 @@ test('maintainer links and cites a Markdown document with line locations', async
   await expect(page.getByText('第 1-2 行')).toBeVisible()
   await button(page, '回看原文').click()
   await expect(page.getByRole('dialog')).toContainText('Markdown 文档中的巡检说明。')
+  await page.keyboard.press('Escape')
+  await confirm(page, '刷新索引')
+  await confirm(page, '解除关联')
+  expect(state.calls).toContain('POST ' + textSource + '/text-link')
+  expect(state.calls).toContain('GET ' + textGeneration + '/citations/0')
+  expect(state.calls).toContain('POST ' + textGeneration + '/refresh')
+  expect(state.calls).toContain('DELETE ' + textGeneration)
+  expect(state.unexpected).toEqual([])
+})
+
+test('maintainer links and cites a TXT document with line locations', async ({ page }) => {
+  const state = await visit(page, [create, read, 'knowledge.library.update', meta], 'zh-cn', 'text')
+  await button(page, '新建知识库').click()
+  await page.getByRole('dialog').getByRole('textbox').fill('TXT 手册')
+  await button(page, '创建').click()
+  await expect(page.getByRole('heading', { name: 'TXT 手册' })).toBeVisible()
+  await choose(page, 'manual.txt')
+  await confirm(page, '关联文档')
+  await expect(page.getByText(/索引已建立/)).toBeVisible()
+  await page.getByPlaceholder('输入关键词，检索当前知识库').fill('Text')
+  await button(page, '检索').click()
+  await expect(page.getByText('TXT 文档中的巡检说明。')).toBeVisible()
+  await expect(page.getByText('第 1-2 行')).toBeVisible()
+  await button(page, '回看原文').click()
+  await expect(page.getByRole('dialog')).toContainText('TXT 文档中的巡检说明。')
   await page.keyboard.press('Escape')
   await confirm(page, '刷新索引')
   await confirm(page, '解除关联')
