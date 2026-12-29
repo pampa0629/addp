@@ -76,3 +76,20 @@ test('keeps malformed business locators visible but not explorable', () => {
   assert.equal(summary.inputs[0].displayName, 'not-a-resource-locator')
   assert.equal(summary.inputs[0].explorable, false)
 })
+
+test('marks business outputs explorable for Manager data preview', () => {
+  const summary = buildExecutionLineageSummary({
+    lineage_facts: {
+      schema_version: 'addp.lineage-facts/v1',
+      outputs: [{
+        port: 'output.model',
+        locator: 'addp://engine/14/path/exports/kowloon/09-facade.glb?type=file',
+        write_mode: 'create'
+      }]
+    }
+  })
+
+  assert.equal(summary.outputs[0].explorable, true)
+  assert.equal(summary.outputs[0].platformInternal, false)
+  assert.equal(summary.outputs[0].resourceType, 'file')
+})
