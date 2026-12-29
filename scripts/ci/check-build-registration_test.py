@@ -412,6 +412,32 @@ class MonolithSiteTest(unittest.TestCase):
                                         "-o", "group.tar", "parent")
             check.assert_called_once_with("group.tar", "amd64")
 
+    def test_postgres_capability_gate_is_explicit_and_architecture_bound(self):
+        from unittest.mock import patch
+        site = self.site
+        with patch.object(site, "run") as run:
+            site.check_postgres_capabilities("repo/postgres:arm64", "arm64", ("postgis", "vector"))
+        command = run.call_args.args
+        self.assertEqual(command[:7], ("docker", "run", "--rm", "--network", "none", "--platform", "linux/arm64"))
+        self.assertEqual(command[7:10], ("--entrypoint", "sh", "repo/postgres:arm64"))
+        self.assertIn("postgis.control", command[-1])
+        self.assertIn("vector.control", command[-1])
+
+    def test_postgres_capability_gate_rejects_failed_probe(self):
+        from unittest.mock import patch
+        site = self.site
+        with patch.object(site, "run", side_effect=subprocess.CalledProcessError(1, ["docker"])), \
+                self.assertRaisesRegex(SystemExit, "PostgreSQL 镜像缺少 postgis,vector 扩展"):
+            site.check_postgres_capabilities("repo/postgres:arm64", "arm64", ("postgis", "vector"))
+
+    def test_business_postgres_requires_only_postgis(self):
+        from unittest.mock import patch
+        site = self.site
+        with patch.object(site, "run") as run:
+            site.check_postgres_capabilities("repo/business-postgres:arm64", "arm64", ("postgis",))
+        self.assertIn("postgis.control", run.call_args.args[-1])
+        self.assertNotIn("vector.control", run.call_args.args[-1])
+
     def test_installed_version_detects_wrong_package_and_drift(self):
         from unittest.mock import patch
         site = self.site

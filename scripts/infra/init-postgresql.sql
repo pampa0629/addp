@@ -12,8 +12,8 @@
 --   * manager schema: Manager 模块专用（向量嵌入表）
 
 -- ==================== PostGIS 扩展 ====================
--- PostGIS 扩展预装于 ADDP PostgreSQL 镜像中
--- ARM64: imresamu/postgis-arm64:15-3.4
+-- PostGIS 和 pgvector 扩展预装于 ADDP Infra PostgreSQL 镜像中
+-- ARM64: pampa0629/addp-postgres:15-arm64
 -- AMD64: addp-postgres-pgvector:latest（基于 postgres:15-bookworm 构建）
 CREATE EXTENSION IF NOT EXISTS postgis;
 
