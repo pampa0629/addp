@@ -167,7 +167,7 @@ class _MemoryIndex:
     async def search(self, doc, generation, query, vector):
         return list(self.documents.get(generation, ())) if query else []
 
-    async def search_library(self, tenant, library, query):
+    async def search_library(self, tenant, library, query, limit=20, offset=0):
         return []
 
     async def remove(self, generation):

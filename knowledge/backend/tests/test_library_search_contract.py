@@ -26,28 +26,41 @@ class _Result:
 class _Database:
     autocommit = True
 
-    def __init__(self, generation, document_parts):
-        self.generation = generation
-        self.document_parts = document_parts
+    def __init__(self, generation, document_parts, extra_generations=()):
+        self.generations = [(generation, document_parts)] + list(extra_generations)
         self.statements = []
 
     async def execute(self, statement, params=()):
         self.statements.append(statement)
         if statement.startswith("SELECT generation,engine,item,digest,source_format FROM pdf_generation"):
-            return _Result(rows=((self.generation, 4, 7, "a" * 64, "pdf"),))
+            return _Result(
+                rows=tuple(
+                    (generation, 4, 7 + index, "a" * 64, "pdf")
+                    for index, (generation, _) in enumerate(self.generations)
+                )
+            )
         if statement.startswith("SELECT parts FROM pdf_generation"):
-            return _Result((self.document_parts,))
+            generation = params[-1]
+            for current, parts in self.generations:
+                if current == generation:
+                    return _Result((parts,))
+            return _Result()
         if statement.startswith("SELECT 1 FROM pdf_generation"):
             return _Result((1,))
         raise AssertionError(f"unexpected SQL: {statement}")
 
 
 class _Index:
-    def __init__(self, candidates):
+    def __init__(self, candidates, pages=None):
         self.candidates = candidates
+        self.pages = pages
+        self.calls = []
 
-    async def search_library(self, tenant, library, query):
-        return list(self.candidates)
+    async def search_library(self, tenant, library, query, limit=20, offset=0):
+        self.calls.append((tenant, library, query, limit, offset))
+        if self.pages is not None:
+            return list(self.pages.get(offset, ()))
+        return list(self.candidates) if offset == 0 else []
 
 
 class _Access:
@@ -71,6 +84,18 @@ class _Access:
 
     async def require_library(self, doc, operation):
         return None
+
+
+class _SelectiveAccess(_Access):
+    def __init__(self, digest, denied_items=()):
+        super().__init__(digest)
+        self.denied_items = set(denied_items)
+
+    async def authorize_document(self, doc, allowed_formats):
+        self.calls += 1
+        if doc.item in self.denied_items:
+            raise PermissionError("source revoked")
+        return "pdf"
 
 
 def _parts():
@@ -140,6 +165,26 @@ class TestLibrarySearchContract(unittest.IsolatedAsyncioTestCase):
         hits = await Knowledge(db, None, None, "", index).search_library(access, 1, 9, "query")
 
         self.assertEqual(len(hits), 1)
+
+    async def test_revoked_page_is_skipped_and_later_authorized_page_is_loaded(self):
+        revoked = uuid4()
+        authorized = uuid4()
+        db = _Database(revoked, _parts(), ((authorized, _parts()),))
+        index = _Index(
+            [],
+            pages={
+                0: [f"{revoked.hex}_0"] + [f"stale-{index}_0" for index in range(19)],
+                20: [f"{authorized.hex}_0"],
+            },
+        )
+        access = _SelectiveAccess("a" * 64, denied_items=(7,))
+
+        hits = await Knowledge(db, None, None, "", index).search_library(access, 1, 9, "query")
+
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0].citation.generation, authorized)
+        self.assertEqual([call[-1] for call in index.calls], [0, 20])
+        self.assertEqual(sum(statement.startswith("SELECT parts FROM") for statement in db.statements), 1)
 
 
 if __name__ == "__main__":

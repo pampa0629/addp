@@ -161,7 +161,7 @@ class _MemoryIndex:
         self.documents.pop(generation, None)
         self.doc_keys.pop(generation, None)
 
-    async def search_library(self, tenant, library, query):
+    async def search_library(self, tenant, library, query, limit=20, offset=0):
         if not query:
             return []
         return [
