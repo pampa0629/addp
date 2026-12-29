@@ -18,6 +18,26 @@ func decimalMean(total *big.Int, scale int, n int64) string {
 	return r.FloatString(18)
 }
 
+// decimalText preserves the native Decimal scale at the runtime boundary.
+// DuckDB's Decimal.String trims trailing zeroes, while Iceberg result
+// validation freezes precision and scale as part of the read identity.
+func decimalText(value *big.Int, scale int) string {
+	if scale == 0 {
+		return value.String()
+	}
+	negative := value.Sign() < 0
+	digits := new(big.Int).Abs(value).String()
+	if len(digits) <= scale {
+		digits = strings.Repeat("0", scale-len(digits)+1) + digits
+	}
+	whole := digits[:len(digits)-scale]
+	fraction := digits[len(digits)-scale:]
+	if negative && value.Sign() != 0 {
+		return "-" + whole + "." + fraction
+	}
+	return whole + "." + fraction
+}
+
 func finishDecimalStats(result *QueryResult, plan *client.IcebergAggregate, bound int64) error {
 	bad := client.ErrIcebergReadChanged
 	if len(result.Fields) != len(plan.Keys)+len(plan.Measures) {
@@ -54,7 +74,7 @@ func finishDecimalStats(result *QueryResult, plan *client.IcebergAggregate, boun
 				return bad
 			}
 			if m.Op == "sum" {
-				row[m.Alias] = total.String()
+				row[m.Alias] = decimalText(total.Value, int(total.Scale))
 			} else {
 				row[m.Alias] = decimalMean(total.Value, int(total.Scale), n)
 			}
