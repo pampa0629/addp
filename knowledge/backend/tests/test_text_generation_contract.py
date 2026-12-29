@@ -1,5 +1,6 @@
 import unittest
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from uuid import UUID
 
 from addp_common.auth import AuthorizationContext
@@ -58,6 +59,8 @@ class _Database:
             return _Result(rowcount=1)
         if statement.startswith("UPDATE pdf_generation SET writer_open=false"):
             self.row["writer_open"] = False
+            return _Result(rowcount=1)
+        if statement.startswith("INSERT INTO knowledge_generation_protection"):
             return _Result(rowcount=1)
         if statement.startswith("SELECT generation,digest,source_format,profile,model_version,deployment"):
             if self.row and self.row["state"] == "active":
@@ -125,6 +128,28 @@ class _Index:
         return None
 
 
+class _ProtectedAccess(_Access):
+    def __init__(self, data=b"first line\n\nsecond line\n"):
+        super().__init__(data)
+        self.protection = SimpleNamespace(enabled=True)
+        self.protect_actions = []
+        self.last_protection_metadata = None
+
+    async def require_protected_generation(self, doc, generation):
+        return None
+
+    async def protect_parts(self, doc, parts, action, parser_version, normalization_profile):
+        self.protect_actions.append(action)
+        self.last_protection_metadata = {
+            "text_snapshot_hash": "sha256:synthetic",
+            "parser_version": parser_version,
+            "normalization_profile": normalization_profile,
+            "projection_id": "projection-1",
+            "protection_revision": "revision-1",
+        }
+        return [dict(part, text=part["text"].replace("first", "masked")) for part in parts]
+
+
 class TestTextGenerationContract(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.db = _Database()
@@ -152,6 +177,20 @@ class TestTextGenerationContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.service.search(self.access, self.doc, "first", allowed_formats=("text",)), [])
         with self.assertRaises(PermissionError):
             await self.service.open_text(self.access, hits[0].citation)
+
+    async def test_protected_text_citation_reapplies_read_projection(self):
+        self.access = _ProtectedAccess()
+        self.service = Knowledge(self.db, None, None, "", self.index)
+        await self.service.link_text(self.access, self.doc, "text")
+        hits = await self.service.search(self.access, self.doc, "first", allowed_formats=("text",))
+
+        # Simulate an old or differently-protected indexed payload.  The read
+        # path must derive the current protected citation from the source.
+        self.db.row["parts"][0]["text"] = "unprotected indexed text"
+        text, _ = await self.service.open_text(self.access, hits[0].citation)
+
+        self.assertEqual(text, "masked line")
+        self.assertEqual(self.access.protect_actions, ["index", "read"])
 
 
 class TestTextHTTPContract(unittest.TestCase):
