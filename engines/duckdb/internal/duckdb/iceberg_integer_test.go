@@ -23,6 +23,23 @@ func TestDecimalMeanExactAndNull(t *testing.T) {
 	}
 }
 
+func TestDecimalTextPreservesScale(t *testing.T) {
+	for _, tc := range []struct {
+		value *big.Int
+		scale int
+		want  string
+	}{
+		{big.NewInt(0), 2, "0.00"},
+		{big.NewInt(203), 2, "2.03"},
+		{big.NewInt(-1), 18, "-0.000000000000000001"},
+		{big.NewInt(2), 0, "2"},
+	} {
+		if got := decimalText(tc.value, tc.scale); got != tc.want {
+			t.Fatalf("decimalText(%s, %d) = %q, want %q", tc.value, tc.scale, got, tc.want)
+		}
+	}
+}
+
 func testIcebergIntegerStats(t *testing.T, ctx context.Context, dir string) {
 	if n, ok := addManifestRows(math.MaxInt64-1, 1); !ok || n != math.MaxInt64 {
 		t.Fatal("lost exact upper bound")

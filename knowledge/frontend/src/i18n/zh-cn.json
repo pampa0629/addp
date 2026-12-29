@@ -19,6 +19,7 @@
     "directories": "目录树",
     "membership": "成员编号",
     "role": "角色",
+    "role_undefined": "未定义角色",
     "role_owner": "维护者",
     "role_viewer": "查看者",
     "role_editor": "编辑者",

@@ -26,9 +26,10 @@ class _Result:
 class _Database:
     autocommit = True
 
-    def __init__(self, generation, document_parts, extra_generations=()):
+    def __init__(self, generation, document_parts, extra_generations=(), retire_on_active_check=False):
         self.generations = [(generation, document_parts)] + list(extra_generations)
         self.statements = []
+        self.retire_on_active_check = retire_on_active_check
 
     async def execute(self, statement, params=()):
         self.statements.append(statement)
@@ -46,6 +47,9 @@ class _Database:
                     return _Result((parts,))
             return _Result()
         if statement.startswith("SELECT 1 FROM pdf_generation"):
+            if self.retire_on_active_check:
+                self.retire_on_active_check = False
+                return _Result()
             return _Result((1,))
         raise AssertionError(f"unexpected SQL: {statement}")
 
@@ -98,6 +102,25 @@ class _SelectiveAccess(_Access):
         return "pdf"
 
 
+class _MembershipRevokedAccess(_Access):
+    """The library membership disappears between candidate and delivery checks."""
+
+    def __init__(self, digest):
+        super().__init__(digest)
+        self.library_checks = 0
+
+    async def require_library(self, doc, operation):
+        self.library_checks += 1
+        if self.library_checks > 1:
+            raise PermissionError("library membership revoked")
+
+    async def authorize_document(self, doc, allowed_formats):
+        # Mirror RequestAccess.authorize_document, which rechecks membership
+        # before consulting Meta for each candidate and again before delivery.
+        await self.require_library(doc, "read")
+        return await super().authorize_document(doc, allowed_formats)
+
+
 def _parts():
     return [{"text": "protected text", "location": {"page": 1, "bbox": [0, 0, 1, 1]}}]
 
@@ -138,6 +161,17 @@ class TestLibrarySearchContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hits, [])
         self.assertEqual(access.calls, 2)
         self.assertEqual(sum(statement.startswith("SELECT parts FROM") for statement in db.statements), 1)
+
+    async def test_malformed_generation_parts_are_skipped_fail_closed(self):
+        generation = uuid4()
+        db = _Database(generation, None)
+        index = _Index([f"{generation.hex}_0"])
+        access = _Access("a" * 64)
+
+        hits = await Knowledge(db, None, None, "", index).search_library(access, 1, 9, "query")
+
+        self.assertEqual(hits, [])
+        self.assertEqual(access.calls, 1)
 
     async def test_authorized_candidate_loads_parts_once(self):
         generation = uuid4()
@@ -184,6 +218,29 @@ class TestLibrarySearchContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0].citation.generation, authorized)
         self.assertEqual([call[-1] for call in index.calls], [0, 20])
+        self.assertEqual(sum(statement.startswith("SELECT parts FROM") for statement in db.statements), 1)
+
+    async def test_retired_generation_is_filtered_before_delivery(self):
+        generation = uuid4()
+        db = _Database(generation, _parts(), retire_on_active_check=True)
+        index = _Index([f"{generation.hex}_0"])
+        access = _Access("a" * 64)
+
+        hits = await Knowledge(db, None, None, "", index).search_library(access, 1, 9, "query")
+
+        self.assertEqual(hits, [])
+        self.assertEqual(sum(statement.startswith("SELECT parts FROM") for statement in db.statements), 1)
+
+    async def test_library_membership_revocation_filters_loaded_candidate_before_delivery(self):
+        generation = uuid4()
+        db = _Database(generation, _parts())
+        index = _Index([f"{generation.hex}_0"])
+        access = _MembershipRevokedAccess("a" * 64)
+
+        hits = await Knowledge(db, None, None, "", index).search_library(access, 1, 9, "query")
+
+        self.assertEqual(hits, [])
+        self.assertEqual(access.library_checks, 2)
         self.assertEqual(sum(statement.startswith("SELECT parts FROM") for statement in db.statements), 1)
 
 

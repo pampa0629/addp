@@ -86,6 +86,10 @@ class Access(Protocol):
         """Check library management independently of content access."""
         ...
 
+    async def require_protected_generation(self, doc: Document, generation: UUID) -> None:
+        """Verify the generation still matches the active Security projection."""
+        ...
+
 
 def require_user(access: Access, doc: Document):
     user = access.user
@@ -122,21 +126,29 @@ class Knowledge:
         ).fetchone()
         return Active(*row) if row else None
 
+    @staticmethod
+    def _validate_parts(parts):
+        # JSONB is written by Knowledge, but a partial migration or damaged row
+        # must never turn into an uncaught TypeError during search or citation.
+        if not isinstance(parts, list) or any(
+            not isinstance(part, dict)
+            or not isinstance(part.get("text"), str)
+            or not isinstance(part.get("location"), dict)
+            for part in parts
+        ):
+            raise ValueError("invalid generation parts")
+        return parts
+
     async def _parts(self, access, doc, active):
         # Load plaintext only after live checks, even for an existing citation.
         await self._require(
             access, doc, active.generation, active.digest, "active", active.source_format
         )
         if getattr(getattr(access, "protection", None), "enabled", False):
-            binding = await (
-                await self.db.execute(
-                    "SELECT text_snapshot_hash,parser_version,normalization_profile,projection_id,protection_revision "
-                    "FROM knowledge_generation_protection WHERE generation=%s",
-                    (active.generation,),
-                )
-            ).fetchone()
-            if not binding:
-                raise PermissionError("protected generation binding is missing")
+            verifier = getattr(access, "require_protected_generation", None)
+            if verifier is None:
+                raise PermissionError("protected generation verifier unavailable")
+            await verifier(doc, active.generation)
         row = await (
             await self.db.execute(
                 f"SELECT parts FROM pdf_generation WHERE {MATCH} AND generation=%s AND state='active'",
@@ -145,7 +157,7 @@ class Knowledge:
         ).fetchone()
         if not row:
             raise PermissionError("inactive generation")
-        return row[0]
+        return self._validate_parts(row[0])
 
     async def _current_digest(self, access, doc, operation, source_format):
         if source_format == "pdf":
@@ -415,6 +427,11 @@ class Knowledge:
                         # format. Search must not reopen every original document.
                         if await access.authorize_document(doc, (source_format,)) != source_format:
                             raise PermissionError("source format changed")
+                        if getattr(getattr(access, "protection", None), "enabled", False):
+                            verifier = getattr(access, "require_protected_generation", None)
+                            if verifier is None:
+                                raise PermissionError("protected generation verifier unavailable")
+                            await verifier(doc, generation)
                     except (PermissionError, ValueError):
                         denied.add(generation)
                         continue
@@ -427,7 +444,12 @@ class Knowledge:
                     if not row:
                         denied.add(generation)
                         continue
-                    loaded[generation] = (doc, digest, row[0], source_format)
+                    try:
+                        parts = self._validate_parts(row[0])
+                    except ValueError:
+                        denied.add(generation)
+                        continue
+                    loaded[generation] = (doc, digest, parts, source_format)
                 _, _, parts, source_format = loaded[generation]
                 part = int(part_text)
                 if part < 0 or part >= len(parts):
@@ -455,6 +477,22 @@ class Knowledge:
             try:
                 if await access.authorize_document(doc, (source_format,)) != source_format:
                     raise PermissionError("source format changed")
+                if getattr(getattr(access, "protection", None), "enabled", False):
+                    verifier = getattr(access, "require_protected_generation", None)
+                    if verifier is None:
+                        raise PermissionError("protected generation verifier unavailable")
+                    await verifier(doc, generation)
+                # A library search may span several requests to Meilisearch.
+                # Recheck the generation state immediately before delivery so
+                # an unlink or replacement that retires a generation after its
+                # parts were loaded cannot leak the old passage in this response.
+                if not await (
+                    await self.db.execute(
+                        f"SELECT 1 FROM pdf_generation WHERE {MATCH} AND generation=%s AND state=%s",
+                        (*doc.key, generation, "active"),
+                    )
+                ).fetchone():
+                    raise PermissionError("inactive generation")
             except (PermissionError, ValueError):
                 continue
             valid.add(generation)
@@ -496,6 +534,31 @@ class Knowledge:
         parts = await self._parts(access, doc, row)
         if type(citation.part) is not int or not 0 <= citation.part < len(parts):
             raise PermissionError("unknown part")
+        if getattr(getattr(access, "protection", None), "enabled", False):
+            # Indexed text is protected with the index action.  Rebuild the
+            # canonical text from the current source and apply the read action
+            # before returning a citation.  Returning stored parts here would
+            # bypass a stricter read projection or deliver stale protected
+            # text after a source/projection revision.
+            data = await access.read_for(doc, "read", (row.source_format,))
+            if sha256(data).hexdigest() != row.digest:
+                raise PermissionError("source changed")
+            raw_parts = parse_document_text(
+                data,
+                row.digest,
+                FormatFacts(row.source_format, "document", "single"),
+            )
+            protected = await access.protect_parts(
+                doc,
+                raw_parts,
+                "read",
+                TEXT_PARSER_VERSION,
+                NORMALIZATION_PROFILE,
+            )
+            await self._require(access, doc, row.generation, row.digest, "active", row.source_format)
+            if citation.part >= len(protected):
+                raise PermissionError("unknown part")
+            return protected[citation.part]["text"], protected[citation.part]["location"]
         location = parts[citation.part]["location"]
         return parts[citation.part]["text"], location
 

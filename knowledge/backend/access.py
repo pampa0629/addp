@@ -86,8 +86,8 @@ def pdf_target(doc, item):
 def text_target(doc, item):
     """Bind a TXT/Markdown target using Meta facts only.
 
-    This internal boundary is ready for a future text association route. It does
-    not change the public PDF route or make TXT/Markdown publicly linkable yet.
+    The public text-link route uses this same boundary. It keeps Meta/Common as
+    the sole format authority and does not introduce a second format registry.
     """
     return document_target(doc, item, ("text", "markdown"))
 
@@ -264,3 +264,44 @@ class RequestAccess:
             "protection_revision": projection.revision,
         }
         return [dict(part, text=value) for part, value in zip(parts, output)]
+
+    async def require_protected_generation(self, doc, generation):
+        """Reject indexed text when its Security projection is no longer active.
+
+        Search deliberately avoids reopening every source object.  The exact
+        projection revision used to publish a generation is therefore compared
+        with the current local Security projection after the change feed has
+        been synchronized.  A missing, released, expired or mismatched row is
+        fail-closed.
+        """
+        if self.protection is None or not self.protection.enabled:
+            return
+        await self.protection.sync(self.user.tenant_id)
+        fingerprint = await self.source_identity(doc)
+        binding = await (
+            await self.db.execute(
+                "SELECT projection_id,protection_revision FROM knowledge_generation_protection "
+                "WHERE generation=%s",
+                (generation,),
+            )
+        ).fetchone()
+        current = await (
+            await self.db.execute(
+                "SELECT projection_id,revision,state,expires_at FROM knowledge_protection_projection "
+                "WHERE tenant=%s AND fingerprint=%s",
+                (self.user.tenant_id, fingerprint),
+            )
+        ).fetchone()
+        if not binding or not current:
+            raise PermissionError("protected generation projection is missing")
+        projection_id, revision = binding
+        current_id, current_revision, state, expires_at = current
+        if current_id != projection_id or current_revision != revision or state != "active":
+            raise PermissionError("protected generation projection is stale")
+        if expires_at is not None:
+            if isinstance(expires_at, str):
+                expires_at = datetime.fromisoformat(expires_at)
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=UTC)
+            if expires_at <= datetime.now(UTC):
+                raise PermissionError("protected generation projection is expired")

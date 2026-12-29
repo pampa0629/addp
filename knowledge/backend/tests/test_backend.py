@@ -425,6 +425,18 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         await self.call(2, "POST", self.library + "/directories", 201, json={"name": "资料"})
         root = (await self.call(2, "GET", self.library + "/directories", 200)).json()
         self.assertEqual(len(root), 1)
+        other = (await self.call(1, "POST", BASE, 201, json={"name": "另一个知识库"})).json()
+        other_library = f"/{other['id']}"
+        # Directory ids are scoped by tenant and library. Reusing a parent
+        # from another library must fail closed instead of creating a
+        # cross-library tree edge.
+        await self.call(
+            1,
+            "POST",
+            other_library + "/directories",
+            403,
+            json={"name": "越库目录", "parent": int(root[0]["id"])},
+        )
         child = await self.call(2, "POST", self.library + "/directories", 201, json={"name": "2026", "parent": int(root[0]["id"])})
         self.assertEqual(child.json()["parent"], root[0]["id"])
         await self.call(2, "DELETE", self.library + "/directories/" + root[0]["id"], 409)

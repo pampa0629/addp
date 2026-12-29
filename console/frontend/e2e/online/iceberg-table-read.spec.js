@@ -1052,8 +1052,8 @@ test('普通用户按 DataItem Grant 读取 Iceberg，撤权后拒绝后续读�
         expect(data.columns).toEqual(['total', 'mean', 'whole_sum', 'whole_mean', 'tiny_sum', 'tiny_mean'])
         expect(data.rows_count).toBe(1)
         expect(data.fields.map(field => [field.name, field.type, field.precision ?? null, field.scale ?? null])).toEqual([
-          ['total', 'decimal', 38, 2], ['mean', 'decimal', 38, 2],
-          ['whole_sum', 'decimal', 38, 0], ['whole_mean', 'decimal', 38, 0],
+          ['total', 'decimal', 38, 2], ['mean', 'decimal', 38, 18],
+          ['whole_sum', 'decimal', 38, 0], ['whole_mean', 'decimal', 38, 18],
           ['tiny_sum', 'decimal', 38, 18], ['tiny_mean', 'decimal', 38, 18]
         ])
         if (name === 'empty') expect(data.summary.preview_rows).toEqual([{ total: null, mean: null, whole_sum: null, whole_mean: null, tiny_sum: null, tiny_mean: null }])

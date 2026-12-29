@@ -46,7 +46,18 @@ class TestBatchIngest(unittest.TestCase):
             plan.retry_failed({failed.idempotency_key: "unknown"})
 
     def test_path_rejects_traversal_and_ambiguous_segments(self):
-        for value in ("/absolute.txt", "../escape.txt", "water/../escape.txt", "water//empty.txt", "water/", "water\\report.txt", ""):
+        for value in (
+            "/absolute.txt",
+            "../escape.txt",
+            "water/../escape.txt",
+            "water//empty.txt",
+            "water/",
+            "water\\report.txt",
+            " water/report.txt",
+            "water /report.txt",
+            "water/" + "x" * 121 + ".txt",
+            "",
+        ):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 normalize_relative_path(value)
 
