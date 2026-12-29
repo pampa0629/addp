@@ -584,7 +584,7 @@ async function observeNodeGrants(page, api, duck, spark, sample, dir, checkpoint
   const direct = start('direct')
   await probe(direct, 'existing', 'science/observations', ['new-table-only'])
   transition('direct', 'seed')
-  const added = await observeNodeDirectory(page, api, sample.engine, directTables, 'science/later')
+  const added = await observeNodeDirectory(page, api, sample.engine, [sample.decimal_name, ...directTables], 'science/later')
   direct.directory = added.proof
   expect(added.first.rows).toEqual([{ station: 'direct-new' }])
   await probe(direct, 'future', 'science/later', ['direct-new'])
@@ -595,7 +595,7 @@ async function observeNodeGrants(page, api, duck, spark, sample, dir, checkpoint
   await probe(direct, 'revoked', 'science/later', null)
 
   const recursive = start('recursive')
-  const branch = await observeNodeDirectory(page, api, sample.engine, [...directTables, nested], nested)
+  const branch = await observeNodeDirectory(page, api, sample.engine, [sample.decimal_name, ...directTables, nested], nested)
   recursive.directory = branch.proof
   const cursor = branch.first.next_page_cursor
   expect(branch.first.rows).toHaveLength(20)
@@ -635,7 +635,7 @@ async function observeNodeGrants(page, api, duck, spark, sample, dir, checkpoint
   await probe(root, 'existing', 'outside/observations', ['outside-only'])
   transition('root', 'seed')
   const all = await observeNodeDirectory(page, api, sample.engine,
-    [...directTables, nested, 'outside/observations', 'outside/later'], 'outside/later')
+    [sample.decimal_name, ...directTables, nested, 'outside/observations', 'outside/later'], 'outside/later')
   root.directory = all.proof
   expect(all.first.rows).toEqual([{ station: 'engine-new' }])
   await probe(root, 'future', 'outside/later', ['engine-new'])
@@ -1014,6 +1014,7 @@ test('普通用户按 DataItem Grant 读取 Iceberg，撤权后拒绝后续读�
     writeFileSync(evidence, JSON.stringify({ commit: process.env.GITHUB_SHA, warehouse_binding: warehouseBinding, append }, null, 2))
     fixtureCommand('prepare-decimal')
     const decimal = JSON.parse(readFileSync(resolve(dir, 'decimal-case.json')))
+    sample.decimal_name = decimal.table
     const decimalResults = {}
     const decimalTabs = []
     for (const [key, engine, label, quote] of [
