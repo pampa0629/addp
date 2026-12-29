@@ -460,6 +460,22 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(reader.json()["data"][0]["generation"])
         await self.call(2, "GET", self.library + "/documents?limit=1&cursor=invalid", 400)
 
+    async def test_document_list_rechecks_library_membership_before_delivery(self):
+        await self.call(1, "POST", self.path, 201)
+        original = RequestAccess.library
+        calls = 0
+
+        async def revoke_before_delivery(access, library, write):
+            nonlocal calls
+            calls += 1
+            if calls >= 2:
+                raise PermissionError("library membership revoked")
+            return await original(access, library, write)
+
+        with patch.object(RequestAccess, "library", new=revoke_before_delivery):
+            await self.call(1, "GET", self.library + "/documents?limit=1", 403)
+        self.assertEqual(calls, 2)
+
     async def classic(self, *, source=True):
         for name in ("KNOWLEDGE_MODEL_PROFILE", "KNOWLEDGE_DIMENSIONS", "KNOWLEDGE_SERVICE_CLIENT_SECRET"):
             os.environ.pop(name)

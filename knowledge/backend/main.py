@@ -673,6 +673,10 @@ async def documents(
                 )
             ).fetchone()
             has_more = probe is not None
+    # Membership can be revoked while Meta visibility checks are in flight.
+    # Recheck the library immediately before serializing the response so a
+    # stale member cannot receive a document list gathered before revocation.
+    await access.library(library, False)
     service_version = os.getenv("ADDP_GIT_COMMIT", "dev")
     return DocumentPage(
         data=output,
