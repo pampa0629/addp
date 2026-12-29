@@ -247,6 +247,21 @@ def inspect_image(reference, platform, env):
     return image
 
 
+def verify_postgres_capabilities(reference, platform, env):
+    """Verify the Infra database image before it can enter a release."""
+    checks = " && ".join(
+        f"test -r /usr/share/postgresql/15/extension/{name}.control"
+        for name in ("postgis", "vector")
+    )
+    try:
+        execute(["docker", "run", "--rm", "--network", "none", "--platform", platform,
+                 "--entrypoint", "sh", reference, "-ec", checks], env)
+    except subprocess.CalledProcessError as error:
+        raise ValueError(
+            f"Infra PostgreSQL 镜像缺少 PostGIS 或 pgvector 扩展: {reference}"
+        ) from error
+
+
 def owned_image(project, service, definition, env, registrations):
     if project == "infra":
         if service == "kafka-connect":
@@ -372,6 +387,8 @@ def prepare(version, registry):
                         inspect_image(source, platform, env)
                     except (subprocess.CalledProcessError, ValueError):
                         execute(["docker", "pull", "--platform", platform, source], env)
+                if project == "infra" and service == "postgres":
+                    verify_postgres_capabilities(source, platform, env)
                 published[source] = publish_image(source, target, platform, env)
             projects[project][service] = published[source]
     sources = prepare_metric_sources(env, platform, registry, version)
@@ -436,6 +453,10 @@ def verify(filename, inherited):
         for service, definition in actual.items():
             if definition["image"] != manifest["image_ids"][expected[service]] or definition.get("build") or definition.get("pull_policy") != "never":
                 raise ValueError(f"Compose image is not frozen: {project}/{service}")
+    if manifest["selection"]["ADDP_INFRA_DATABASE_PROVIDER"] == "postgres":
+        postgres = manifest["projects"].get("infra", {}).get("postgres")
+        if postgres:
+            verify_postgres_capabilities(postgres, manifest["platform"], inherited)
     print(f"Verified release {manifest['version']} ({manifest['platform']}), "
           f"{sum(map(len, manifest['projects'].values()))} selected services", file=sys.stderr)
     return filename

@@ -1242,6 +1242,21 @@ class ReleaseVerificationTest(unittest.TestCase):
         inspect.assert_called_once()
         execute.assert_not_called()
 
+    def test_postgres_capability_probe_is_platform_bound(self):
+        env = {}
+        with patch.object(release, "execute") as execute:
+            release.verify_postgres_capabilities(REFERENCE, "linux/arm64", env)
+        execute.assert_called_once_with(
+            ["docker", "run", "--rm", "--network", "none", "--platform", "linux/arm64",
+             "--entrypoint", "sh", REFERENCE, "-ec",
+             "test -r /usr/share/postgresql/15/extension/postgis.control && "
+             "test -r /usr/share/postgresql/15/extension/vector.control"], env)
+
+    def test_postgres_capability_probe_rejects_missing_extension(self):
+        with patch.object(release, "execute", side_effect=subprocess.CalledProcessError(1, ["docker"])), \
+                self.assertRaisesRegex(ValueError, "缺少 PostGIS 或 pgvector"):
+            release.verify_postgres_capabilities(REFERENCE, "linux/amd64", {})
+
     def test_missing_manifest_stops_before_docker(self):
         self.filename.unlink()
         with patch.object(release, "native_platform") as engine:

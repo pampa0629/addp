@@ -38,7 +38,8 @@ bash scripts/infra/up.sh
 ```
 
 **说明**:
-- 默认使用 Docker Hub 远程镜像 `pampa0629/addp-postgres:15-arm64`
+- Infra 默认使用 Docker Hub 远程镜像 `pampa0629/addp-postgres:15-arm64`，其中必须同时提供 PostGIS 和 pgvector
+- Business 使用独立的 PostgreSQL 选路，ARM64 镜像为 `imresamu/postgis-arm64:15-3.4`，只要求 PostGIS
 - 新环境自动拉取，无需任何配置
 - 首次启动会下载镜像（约 2.7GB），后续秒级启动
 

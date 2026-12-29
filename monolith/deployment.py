@@ -275,13 +275,31 @@ def build_settings(arch, *, business=False):
     return {"REGISTRY": registry, "IMAGE_TAG": version, "POSTGRES_IMAGE": postgres}
 
 
-def save_images(path, refs, arch):
+def check_postgres_capabilities(ref, arch, capabilities):
+    """Fail closed before exporting a PostgreSQL image without its contract."""
+    if not capabilities:
+        return
+    platform = "linux/" + arch
+    checks = " && ".join(
+        f"test -r /usr/share/postgresql/15/extension/{name}.control"
+        for name in capabilities
+    )
+    try:
+        run("docker", "run", "--rm", "--network", "none", "--platform", platform,
+            "--entrypoint", "sh", ref, "-ec", checks)
+    except subprocess.CalledProcessError:
+        require(False, f"PostgreSQL 镜像缺少 {','.join(capabilities)} 扩展: {ref}")
+
+
+def save_images(path, refs, arch, postgres_capabilities=()):
     # Export by immutable parent ID. A platform-filtered save of an OCI index
     # imports its child manifest, so the installed stack must pin that child ID.
     platform = "linux/" + arch
     parents = {}
     images = {}
     for name, ref in refs.items():
+        if name == "postgres":
+            check_postgres_capabilities(ref, arch, postgres_capabilities)
         check_backend_entrypoint(name, ref.split("@")[-1])
         parent = output("docker", "image", "inspect", "--format", "{{.Id}}", ref.split("@")[-1])
         if parent not in parents:
@@ -318,7 +336,8 @@ def package(env):
             refs["nginx"] = web_image(services, Path(staging), arch)
         images = {}
         for group, names in image_groups(refs).items():
-            images.update(save_images(root / f"images-{group}.tar", {key: refs[key] for key in names}, arch))
+            images.update(save_images(root / f"images-{group}.tar", {key: refs[key] for key in names}, arch,
+                                      ("postgis", "vector") if group == "core" else ()))
         (root / "images.json").write_text(json.dumps(images, indent=2))
         (root / "site-version.json").write_text(json.dumps({
             "version": build["IMAGE_TAG"], "platform": "linux/" + arch,
@@ -383,7 +402,8 @@ def package_extension(name, env, target=None):
             (root / item).chmod(0o644)
         build = build_settings(arch, business=name == "business")
         services = extension_template(name, root, {**env, **build})
-        images = save_images(root / "images.tar", {k: svc["image"] for k, svc in services.items()}, arch)
+        images = save_images(root / "images.tar", {k: svc["image"] for k, svc in services.items()}, arch,
+                             ("postgis",) if name == "business" else ())
         (root / "images.json").write_text(json.dumps(images, indent=2))
         (root / "SHA256SUMS").write_text("".join(
             f"{digest(root / item)}  {item}\n" for item in (*inputs, "images.json", "images.tar")))
