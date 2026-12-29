@@ -130,6 +130,8 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.lose_maintenance = False
         self.revoke_on_search = False
         self.fail_parse = False
+        self.revoke_meta_after = False
+        self.meta_item_requests = 0
         self.tokens = {f"Bearer addp_at_{secrets.token_hex(16)}": i for i in (1, 2)}
         self.service_token = "addp_at_" + secrets.token_hex(16)
         self.enterContext(
@@ -339,6 +341,9 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             )
         if host == "meta.invalid" and path.startswith("/api/v1/meta/items/"):
             item_id = int(path.rsplit("/", 1)[-1])
+            self.meta_item_requests += 1
+            if self.revoke_meta_after and self.meta_item_requests > 1:
+                return httpx.Response(403)
             if item_id in (7, 8):
                 return httpx.Response(200, json=item(item_id))
             return httpx.Response(404)
@@ -459,6 +464,15 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         reader = await self.call(2, "GET", self.library + "/documents?limit=1", 200)
         self.assertIsNone(reader.json()["data"][0]["generation"])
         await self.call(2, "GET", self.library + "/documents?limit=1&cursor=invalid", 400)
+
+    async def test_document_list_drops_meta_revocation_before_delivery(self):
+        await self.call(1, "POST", self.path, 201)
+        self.meta_item_requests = 0
+        self.revoke_meta_after = True
+        page = await self.call(1, "GET", self.library + "/documents?limit=1", 200)
+        self.assertEqual(page.json()["data"], [])
+        self.assertGreaterEqual(self.meta_item_requests, 2)
+        self.assertEqual(self.reads, 1)
 
     async def test_document_list_rechecks_library_membership_before_delivery(self):
         await self.call(1, "POST", self.path, 201)

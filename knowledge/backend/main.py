@@ -677,6 +677,27 @@ async def documents(
     # Recheck the library immediately before serializing the response so a
     # stale member cannot receive a document list gathered before revocation.
     await access.library(library, False)
+    # Meta visibility can change independently of the library membership.
+    # Revalidate every candidate before delivery and drop items that are no
+    # longer visible or no longer satisfy the canonical format contract.
+    visible: list[DocumentSummary] = []
+    async with MetaClient(access.settings.meta_url, user_token=access._token) as final_meta:
+        for candidate in output:
+            try:
+                metadata = await final_meta.get(f"/api/v1/meta/items/{candidate.item_id}")
+                target = document_target(
+                    Document(access.user.tenant_id, library, candidate.engine_id, candidate.item_id),
+                    metadata,
+                    ("pdf", "text", "markdown"),
+                )
+                if target["format"] != candidate.format or target["locator"] != candidate.locator:
+                    continue
+            except (PermissionError, httpx.HTTPStatusError) as exc:
+                if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code not in (403, 404):
+                    raise
+                continue
+            visible.append(candidate)
+    output = visible
     service_version = os.getenv("ADDP_GIT_COMMIT", "dev")
     return DocumentPage(
         data=output,
