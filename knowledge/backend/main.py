@@ -835,26 +835,31 @@ async def review_join(library: ID, membership: ID, body: JoinDecision, ctx: Curr
     await access.library(library, True)
     await access.require_permission("iam.tenant_membership.read")
     await access.require_reader_target(membership)
-    row = await (
+    # Lock the pending request and commit the member/status changes together.
+    # Without one transaction, concurrent approvals or a rejected request can
+    # leave a member row and request status out of sync.
+    async with access.db.transaction():
+        row = await (
+            await access.db.execute(
+                """SELECT status FROM library_join_request
+                   WHERE tenant=%s AND library=%s AND membership=%s
+                   FOR UPDATE""",
+                (access.user.tenant_id, library, membership),
+            )
+        ).fetchone()
+        if row is None or row[0] != "pending":
+            raise PermissionError
+        if body.status == "approved":
+            await access.db.execute(
+                """INSERT INTO library_member(tenant,library,membership,role)
+                   VALUES (%s,%s,%s,'viewer') ON CONFLICT DO NOTHING""",
+                (access.user.tenant_id, library, membership),
+            )
         await access.db.execute(
-            """SELECT status FROM library_join_request
+            """UPDATE library_join_request SET status=%s,decided_at=now()
                WHERE tenant=%s AND library=%s AND membership=%s""",
-            (access.user.tenant_id, library, membership),
+            (body.status, access.user.tenant_id, library, membership),
         )
-    ).fetchone()
-    if row is None or row[0] != "pending":
-        raise PermissionError
-    if body.status == "approved":
-        await access.db.execute(
-            """INSERT INTO library_member(tenant,library,membership,role)
-               VALUES (%s,%s,%s,'viewer') ON CONFLICT DO NOTHING""",
-            (access.user.tenant_id, library, membership),
-        )
-    await access.db.execute(
-        """UPDATE library_join_request SET status=%s,decided_at=now()
-           WHERE tenant=%s AND library=%s AND membership=%s""",
-        (body.status, access.user.tenant_id, library, membership),
-    )
     return JoinRequest(membership=str(membership), status=body.status)
 
 
