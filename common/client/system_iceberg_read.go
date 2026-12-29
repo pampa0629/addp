@@ -353,15 +353,16 @@ func (f IcebergFilterGroup) validTerms() bool {
 	}
 	kind := f.Field.Type
 	numeric := kind == datatype.FieldTypeInt || kind == datatype.FieldTypeBigInt
-	if !numeric && kind != datatype.FieldTypeBool && kind != datatype.FieldTypeString {
-		return false
-	}
 	var lower, upper bool
 	for _, term := range f.Terms {
 		switch term.Op {
 		case "is_null", "not_null":
+			// NULL checks do not coerce a value and are valid for every frozen native field, including Decimal.
 			return len(f.Terms) == 1 && term.Value == nil
 		case "eq", "ne":
+			if !numeric && kind != datatype.FieldTypeBool && kind != datatype.FieldTypeString {
+				return false
+			}
 			if len(f.Terms) != 1 {
 				return false
 			}
