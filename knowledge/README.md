@@ -1,17 +1,27 @@
 # Knowledge 知识库
 
-公开入库首版处理已由 Meta 扫描的 RustFS 单对象 PDF、TXT 和 Markdown。一个请求处理一个库中的一份文档。原件留在 Business，Knowledge 保存关联、生效版本和分块，Meilisearch 保存派生文本，启用 Inference 后还可保存向量。**分块可能覆盖全文**，数据库、搜索索引、备份和模型输入都需要按来源敏感度管理。Knowledge 复用 Common/Meta 的 canonical format 事实，不从文件名或 MIME 值推断格式。
+公开入库首版处理已由 Meta 扫描的 RustFS/MinIO 对象和 NFS 文件中的 PDF、TXT、Markdown。一个请求处理一个库中的一份文档。原件留在 Business，Knowledge 保存关联、生效版本和分块，Meilisearch 保存派生文本，启用 Inference 后还可保存向量。**分块可能覆盖全文**，数据库、搜索索引、备份和模型输入都需要按来源敏感度管理。Knowledge 复用 Common/Meta 的 canonical format 事实，不从文件名或 MIME 值推断格式。
 
 本目录提供独立 FastAPI 应用、[OpenAPI](backend/openapi.json)、[WeKnora 版本与定制记录](weknora/README.md)和[隔离验证](pilot/README.md)。[前端](frontend/)已登记到 Console、开发启动及 Compose 静态镜像。本机开发可按需启动后端并通过 System 注册到 Gateway。支持按关键词检索单份文档和知识库内全部有效文档，不需要模型。TXT 与 Markdown 已开放基于 Meta DataItem 的关联、行号检索和文本引用回看，Knowledge 仍不上传或复制 Business 原件。
 
 ## 工作区
+
+## 公开来源支持矩阵
+
+| 来源适配器 | Meta 数据项类型 | PDF、TXT、Markdown | 读取边界 |
+| --- | --- | --- | --- |
+| RustFS/MinIO 对象存储 | `object` | 支持 | 通过 Manager 或 System `source-stream`，由现有对象 Provider、当前用户权限和 Security 投影共同复核 |
+| NFS 文件存储（受控本地文件路径） | `file` | 支持 | 通过 Manager 或 System `source-stream`，由现有 NFS Provider 和当前用户权限复核；Knowledge 不接触挂载凭据 |
+| FTP、HDFS、S3 及其他可读插件 | `file` 或 `object` | 暂不在公开支持矩阵 | 底层插件可能具备内容读取能力，但仍需单独的 Knowledge 格式、授权和撤权契约验证，不能由插件注册自动推导支持 |
+
+本地文件不作为 Knowledge 自己注册的引擎。只有部署侧将其纳入现有受控 NFS/file 读取适配器，并由 Meta 生成 `item_type=file` 的正式事实时，才能按上表处理。Knowledge 不复制存储引擎注册表、连接信息或业务凭据。
 
 Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge/libraries`。开发入口 `-knowledge` 准备公共依赖并启动前端，首选端口 5193，以本次端口分配为准。界面通过同源 `/api/v1` 请求，未部署后端时会提示不可用，不切换到演示数据。
 
 完整 Compose 发布包含 `knowledge-frontend`。按模块发布时，在 `system-meta-gateway` 范围的 `ADDP_DEPLOYMENT_MODULES` 中选择 `knowledge` 只增加这个静态前端，不启动 Knowledge 后端或初始化其数据库。
 
 - 租户内具有使用或创建权限的账号可进入。仅有创建权限时不请求库列表。有使用权限时可分页查看本人创建或已经加入的库。
-- 选库后，先显示已经关联且当前仍通过 Meta 目录可见性核验的文档和索引状态。列表只返回安全定位信息，不读取原件、索引分块、Meilisearch 或 Inference。使用 Meta 目录选择 RustFS 上已扫描的单对象 PDF。知道文档已有索引时可直接检索，命中后按页回看。具备维护权限时显示维护操作，后端还会检查本人是否为该库维护者。
+- 选库后，先显示已经关联且当前仍通过 Meta 目录可见性核验的文档和索引状态。列表只返回安全定位信息，不读取原件、索引分块、Meilisearch 或 Inference。使用 Meta 目录选择公开来源矩阵中的 `object` 或 `file` 单文档 PDF、TXT、Markdown。知道文档已有索引时可直接检索，命中后按页回看。具备维护权限时显示维护操作，后端还会检查本人是否为该库维护者。
 - 关联成功或检索命中后才能获得版本编号，进而刷新或解除关联。切库、刷新列表、重新选择文档会清除页面暂存的版本、片段及引用。未命中且无当前版本时，暂不能从界面维护旧索引。
 - 运行 `make test-knowledge-frontend` 验证页面、权限和构建。浏览器测试使用隔离端口和模拟接口，不读取业务存储，也不验证真实 PDF 的渲染。
 
@@ -23,7 +33,7 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 | --- | --- |
 | GET 前缀本身 | 按编号降序返回本人创建和已加入的库。传 `page` 和 `page_size`，默认第 1 页、20 条，上限 100 条。返回 `data`、`total`、`page`、`page_size` 和 `total_pages`，每个库仅含字符串 id 和名称 name。 |
 | POST 前缀本身 | `{"name":"水利资料"}`，返回库编号和名称。记录返回的 id。 |
-| GET `/{library}/documents` | 列出当前库中已关联、非 retired 且同时通过当前 Meta 目录可见性核验的单对象 PDF、TXT 或 Markdown。传 `limit`，默认 20、上限 100；可传不透明 `cursor` 续查。返回文档名称、来源定位、引擎与数据项编号、canonical format、索引状态和分页信息。仅实际维护者获得 generation，普通成员不会得到版本编号。此接口不读取原件、索引分块、Meilisearch 或 Inference。 |
+| GET `/{library}/documents` | 列出当前库中已关联、非 retired 且同时通过当前 Meta 目录可见性核验的单文档 PDF、TXT 或 Markdown。来源可以是 `object`（RustFS/MinIO）或 `file`（NFS/受控本地文件路径）。传 `limit`，默认 20、上限 100；可传不透明 `cursor` 续查。返回文档名称、来源定位、引擎与数据项编号、canonical format、索引状态和分页信息。仅实际维护者获得 generation，普通成员不会得到版本编号。此接口不读取原件、索引分块、Meilisearch 或 Inference。 |
 | PUT、DELETE `/{library}/readers/{membership}` | 加入、移除使用者。使用 System 当前租户成员关系编号。 |
 | POST D | 关联并构建 PDF，返回 generation UUID。保存该值用于刷新和解绑。 |
 | POST `/{library}/engines/{engine}/items/{item}/text-link` | 关联 Meta 已识别的 TXT 或 Markdown 数据项，返回 generation UUID。 |
@@ -39,7 +49,7 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 
 建库、使用和维护分别需要 `knowledge.library.create`、`knowledge.library.read`、`knowledge.library.update`。建库者当前成员关系是唯一维护者，使用者必须是建库者或显式加入的成员。添加成员还要有 `iam.tenant_membership.read`，且 System 返回同租户有效普通用户。列库需要使用权限，成员移除后不再列出该库。首版无维护权转移。未给既有角色默认授予三项权限。
 
-[RequestAccess](backend/access.py) 通过 System 核验用户及当前权限。使用当前 PDF 通道时，原用户需要 Meta 的 `meta.catalog.read`、Manager 的 `manager.data_item.read` 和 `manager.content.read`，还须有实际源内容权。Meta 提供结构与定位，Manager 的 storage-stream 核实当前 System 授权、Security 保护投影和确切主对象。Knowledge 不持有业务存储密钥，不直接读取 Security 内部表。缺少依据或受保护时停止。
+[RequestAccess](backend/access.py) 通过 System 核验用户及当前权限。使用当前 PDF、TXT 或 Markdown 通道时，原用户需要 Meta 的 `meta.catalog.read`、Manager 的 `manager.data_item.read` 和 `manager.content.read`，还须有实际源内容权。Meta 提供结构、`item_type` 与定位，Manager 的 storage-stream 或 System 的 source-stream 核实当前 System 授权、Security 保护投影和确切主对象或文件。Knowledge 不持有业务存储密钥，不直接读取 Security 内部表。缺少依据或受保护时停止。
 
 ## 独立安装条件
 

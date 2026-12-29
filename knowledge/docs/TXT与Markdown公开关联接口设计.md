@@ -48,7 +48,7 @@ TXT 和 Markdown 复用 `document_ingest.parse_document_text`、`DocumentVersion
 
 | 字段 | 要求 |
 | --- | --- |
-| `item_type` | `object` |
+| `item_type` | `object` 或 `file`（分别对应对象存储和受控文件存储） |
 | `data_type` | `document` |
 | `layout` | `single` |
 | `format` | `text` 或 `markdown` |

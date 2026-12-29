@@ -8,6 +8,7 @@ from source import InternalSourceReader, ManagerSourceReader
 
 PDF = b"%PDF-1.7\nsynthetic"
 LOCATOR = "addp://engine/4/path/bucket/doc.pdf?type=object&item_id=7"
+FILE_LOCATOR = "addp://engine/9/path/docs/doc.pdf?type=file&item_id=8"
 
 
 class TestSourceReaders(unittest.IsolatedAsyncioTestCase):
@@ -138,11 +139,10 @@ class TestSourceReaders(unittest.IsolatedAsyncioTestCase):
                         token="addp_at_user", locator=LOCATOR, storage_ref=storage_ref, source_format=source_format
                     )
 
-    async def test_manager_reader_keeps_engine_guard(self):
+    async def test_manager_reader_uses_manager_storage_stream(self):
         def remote(request):
-            if request.url.path == "/api/v1/manager/engines":
-                return httpx.Response(200, json={"data": [{"id": 4, "engine_type": "rustfs"}]})
             self.assertEqual(request.url.path, "/api/v1/manager/storage-stream")
+            self.assertEqual(request.url.params["locator"], LOCATOR)
             return httpx.Response(200, headers={"content-length": str(len(PDF))}, content=PDF)
 
         with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", new=httpx.MockTransport(remote).handle_async_request):
@@ -151,16 +151,19 @@ class TestSourceReaders(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(result, PDF)
 
-    async def test_manager_reader_rejects_non_rustfs_engine_before_stream(self):
+    async def test_manager_reader_reuses_storage_stream_for_object_and_file_engines(self):
         paths = []
 
         def remote(request):
             paths.append(request.url.path)
-            return httpx.Response(200, json={"data": [{"id": 4, "engine_type": "postgresql"}]})
+            self.assertEqual(request.url.path, "/api/v1/manager/storage-stream")
+            return httpx.Response(200, headers={"content-length": str(len(PDF))}, content=PDF)
 
         with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", new=httpx.MockTransport(remote).handle_async_request):
-            with self.assertRaises(PermissionError):
-                await ManagerSourceReader("https://manager.invalid").read(
-                    token="addp_at_user", locator=LOCATOR, storage_ref="bucket/doc.pdf", source_format="pdf"
-                )
-        self.assertEqual(paths, ["/api/v1/manager/engines"])
+            for locator, storage_ref in ((LOCATOR, "bucket/doc.pdf"), (FILE_LOCATOR, "docs/doc.pdf")):
+                with self.subTest(locator=locator):
+                    result = await ManagerSourceReader("https://manager.invalid").read(
+                        token="addp_at_user", locator=locator, storage_ref=storage_ref, source_format="pdf"
+                    )
+                    self.assertEqual(result, PDF)
+        self.assertEqual(paths, ["/api/v1/manager/storage-stream"] * 2)

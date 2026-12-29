@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from typing import Protocol
 
 import httpx
-from addp_common.client.manager import ManagerClient
 from addp_common.httptrace.client import trace_transport
 
 MAX_BYTES = 8 * 1024 * 1024
@@ -25,21 +24,16 @@ class SourceReader(Protocol):
 class ManagerSourceReader:
     """现有 Manager storage-stream 的适配器。
 
-    该类保留现有 Manager 的引擎复核和用户绑定流读取语义。Knowledge 访问层不再
-    直接依赖 Manager 客户端，Manager 缺席时可替换成其他 SourceReader。
+    Manager 的 storage-stream 是受控读取的唯一适配入口。它从 locator 解析当前
+    Meta DataItem，复核租户、来源权限、保护状态和实际存储 Provider，并在打开
+    内容前再次核验。Knowledge 不复制引擎注册表、连接信息或存储凭据，也不按
+    ``engine_type`` 做本地白名单，从而复用 MinIO/RustFS object、NFS file 等
+    已注册且具备内容读取能力的存储引擎。
     """
 
     base_url: str
 
     async def read(self, *, token: str, locator: str, storage_ref: str, source_format: str) -> bytes:
-        async with ManagerClient(self.base_url, user_token=token) as manager:
-            engines = (await manager.get_engines())["data"]
-            # locator 已由 Meta 生成并由调用方绑定到当前 DataItem。Manager 仍负责
-            # 引擎类型和当前源权限的最终复核。
-            engine_id = _locator_engine_id(locator)
-            matches = [e for e in engines if type(e.get("id")) is int and e["id"] == engine_id]
-            if len(matches) != 1 or matches[0].get("engine_type") != "rustfs":
-                raise PermissionError
         return await _read_stream(self.base_url, token, locator, storage_ref, source_format)
 
 
@@ -62,16 +56,6 @@ class UnavailableSourceReader:
     async def read(self, *, token: str, locator: str, storage_ref: str, source_format: str) -> bytes:
         raise RuntimeError("No protected document source configured")
 
-
-def _locator_engine_id(locator: str) -> int:
-    prefix = "addp://engine/"
-    if not locator.startswith(prefix):
-        raise PermissionError
-    rest = locator[len(prefix) :]
-    value = rest.split("/", 1)[0]
-    if not value.isdigit() or int(value) <= 0:
-        raise PermissionError
-    return int(value)
 
 
 async def _read_stream(

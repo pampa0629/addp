@@ -90,7 +90,7 @@ class TestSource(unittest.TestCase):
             {"engine_id": 9},
             {"tenant_id": 2},
             {"tenant_id": True},
-            {"item_type": "file"},
+            {"item_type": "table"},
             {"full_name": "bucket/../sibling"},
             {"attributes": {"item": {"layout": "multi", "format": "pdf"}}},
         ]:
