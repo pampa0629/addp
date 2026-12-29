@@ -22,6 +22,20 @@ on:
       - main
     tags:
       - "v*"
+    # Documentation and fast-feedback-only changes are already validated by
+    # their own checks. Tag pushes still run the release path.
+    paths-ignore:
+      - '**/*.md'
+      - '**/*.mdx'
+      - 'README*'
+      - 'CLAUDE.md'
+      - 'docs/**'
+      - '.github/workflows/pr-fast-feedback.yml'
+      - 'scripts/ci/run-fast-pr-gate.py'
+      - 'scripts/ci/run-fast-pr-gate_test.py'
+      - '.github/workflows/cancel-closed-pr-runs.yml'
+      - 'scripts/ci/cancel-closed-pr-runs.py'
+      - 'scripts/ci/cancel-closed-pr-runs_test.py'
   schedule:
     - cron: "17 17 * * *"
   workflow_dispatch:
