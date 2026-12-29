@@ -126,6 +126,19 @@ class Knowledge:
         ).fetchone()
         return Active(*row) if row else None
 
+    @staticmethod
+    def _validate_parts(parts):
+        # JSONB is written by Knowledge, but a partial migration or damaged row
+        # must never turn into an uncaught TypeError during search or citation.
+        if not isinstance(parts, list) or any(
+            not isinstance(part, dict)
+            or not isinstance(part.get("text"), str)
+            or not isinstance(part.get("location"), dict)
+            for part in parts
+        ):
+            raise ValueError("invalid generation parts")
+        return parts
+
     async def _parts(self, access, doc, active):
         # Load plaintext only after live checks, even for an existing citation.
         await self._require(
@@ -144,7 +157,7 @@ class Knowledge:
         ).fetchone()
         if not row:
             raise PermissionError("inactive generation")
-        return row[0]
+        return self._validate_parts(row[0])
 
     async def _current_digest(self, access, doc, operation, source_format):
         if source_format == "pdf":
@@ -431,7 +444,12 @@ class Knowledge:
                     if not row:
                         denied.add(generation)
                         continue
-                    loaded[generation] = (doc, digest, row[0], source_format)
+                    try:
+                        parts = self._validate_parts(row[0])
+                    except ValueError:
+                        denied.add(generation)
+                        continue
+                    loaded[generation] = (doc, digest, parts, source_format)
                 _, _, parts, source_format = loaded[generation]
                 part = int(part_text)
                 if part < 0 or part >= len(parts):
