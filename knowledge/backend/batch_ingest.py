@@ -98,8 +98,17 @@ def normalize_relative_path(value: str) -> tuple[str, ...]:
     if value.startswith("/") or value.endswith("/") or "\\" in value:
         raise ValueError("relative path must use POSIX file segments")
     parts = tuple(value.split("/"))
-    if any(not part or part in {".", ".."} for part in parts):
-        raise ValueError("relative path contains an invalid segment")
+    # DirectoryInput stores the same names in library_directory. Reject values
+    # that would be trimmed or rejected by that contract instead of planning a
+    # path which cannot be persisted without silently changing the source path.
+    if any(
+        not part
+        or part in {".", ".."}
+        or part != part.strip()
+        or len(part) > 120
+        for part in parts
+    ):
+        raise ValueError("relative path contains an invalid directory segment")
     return parts
 
 
