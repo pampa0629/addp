@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 import building_model
-from scene_polygons import read_polygons
+from scene_polygons import read_lines, read_polygons
 
 
 def build_scene(path: Path, options: dict):
@@ -18,8 +18,16 @@ def build_scene(path: Path, options: dict):
         raise ValueError("thickness_m must be a finite positive number")
     if type(minimum) not in (int, float) or not np.isfinite(minimum) or minimum < 0:
         raise ValueError("min_area_m2 must be a finite nonnegative number")
-    features, frame, local, areas = read_polygons(path)
-    frame.update(layer="Roads", thickness_m=float(thickness), appearance="procedural")
+    try:
+        features, frame, local, areas = read_polygons(path)
+        geometry_source = "polygon"
+    except ValueError as error:
+        if "Expected Polygon, MultiPolygon geometry" not in str(error):
+            raise
+        features, frame, local, areas = read_lines(path)
+        geometry_source = "line_buffer"
+    frame.update(layer="Roads", thickness_m=float(thickness), appearance="procedural",
+                 geometry_source=geometry_source)
     doc = dict(asset=dict(version="2.0", generator="ADDP Model3D road_model"), scene=0,
                scenes=[dict(nodes=[], extras=frame)], nodes=[], meshes=[], accessors=[], bufferViews=[])
     binary = bytearray()

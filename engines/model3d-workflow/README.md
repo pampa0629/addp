@@ -38,19 +38,19 @@ DTM 须为北向上、PixelIsArea、与底图同一 WGS84 UTM 投影的单波段
 
 ## 树木实例建模
 
-`tree_model` 仅用于 workflow。输入为 GeoJSON 树冠候选面，输出带程序化树干和树冠的定位 GLB。`height_strategy` 可选 `fixed`、`attribute` 和 `crown_heuristic`。`attribute` 配合 `height_field` 读取上游高度估计结果，指定后每个要素须有有效树高。`fixed` 使用 `height_m`（默认 6 米），`crown_heuristic` 根据树冠面积和检测分数逐株生成有界的低置信度示意高度，并在节点中记录 `height_source`。缺少置信度时写入 `height_confidence=low`。树干半径 `trunk_radius_m` 默认为 0.12 米，分段数 `segments` 为 6 至 16，默认 8。树冠按输入面面积计算等效半径，沿最小外接矩形的长轴定向，长短轴比例上限为 2.25。树干、分枝和叶色用于示意，单幅正射影像无法确定树种和真实枝叶分布。
+`tree_model` 仅用于 workflow。输入为 GeoJSON 树冠候选面，或带 `radius_m` 属性的树木点，输出带程序化树干和树冠的定位 GLB。点输入按半径缓冲为树冠面，并保留每株高度和置信度元数据。`height_strategy` 可选 `fixed`、`attribute` 和 `crown_heuristic`。`attribute` 配合 `height_field` 读取上游高度估计结果，指定后每个要素须有有效树高。`fixed` 使用 `height_m`（默认 6 米），`crown_heuristic` 根据树冠面积和检测分数逐株生成有界的低置信度示意高度，并在节点中记录 `height_source`。缺少置信度时写入 `height_confidence=low`。树干半径 `trunk_radius_m` 默认为 0.12 米，分段数 `segments` 为 6 至 16，默认 8。树冠按输入面面积计算等效半径，沿最小外接矩形的长轴定向，长短轴比例上限为 2.25。树干、分枝和叶色用于示意，单幅正射影像无法确定树种和真实枝叶分布。
 
 树冠由闭合内层和三层错开的枝叶面片组成。每棵树的树干底环用于贴地，五条分枝和枝叶均位于地面以上。树木共享三角形索引、纹理坐标和一张[原创枝叶贴图](assets/foliage.png)。贴图由参数化叶簇生成，随引擎私有部署，导出时内嵌一次。模型包属于 Infra 私有运行时资产，任务不接受外部贴图路径或 URL。
 
 ## 道路实体建模
 
-`road_model` 仅用于 workflow。输入为 GeoJSON 道路面，输出薄实体道路 GLB，场景层标记为 `Roads`。`thickness_m` 默认 0.08 米。树木和道路均支持按 `min_area_m2` 过滤，以新建方式输出挂载文件，可在 Develop 选择源文件并由 Orchestrator 绑定 `source_resource.locator`。道路应在 `scene_compose` 中先于车辆加入，有 Aerial 时，车辆逐轮采样地面与道路顶面，取两者中较高者。相对高程道路、建筑和树木整体抬高 4 厘米避免与平面底图重叠，已贴地车辆不重复抬高。道路实体适用于平面底图，不沿起伏地形变形。算子只生成几何和素色材质，不把道路识别、路网匹配或外部数据自动写入结果。
+`road_model` 仅用于 workflow。输入为 GeoJSON 道路面，或带 `width_m` 属性的道路线，输出薄实体道路 GLB，场景层标记为 `Roads`。线输入按道路宽度缓冲为道路面。`thickness_m` 默认 0.08 米。树木和道路均支持按 `min_area_m2` 过滤，以新建方式输出挂载文件，可在 Develop 选择源文件并由 Orchestrator 绑定 `source_resource.locator`。道路应在 `scene_compose` 中先于车辆加入，有 Aerial 时，车辆逐轮采样地面与道路顶面，取两者中较高者。相对高程道路、建筑和树木整体抬高 4 厘米避免与平面底图重叠，已贴地车辆不重复抬高。道路实体适用于平面底图，不沿起伏地形变形。算子只生成几何和素色材质，不把道路识别、路网匹配或外部数据自动写入结果。
 
 ## 车辆实例建模
 
 `vehicle_model` 仅用于 workflow。在 Develop 的 Model3D 画布选择「三维建模 → 车辆 → 车辆实例建模」，选择单个 GeoJSON、挂载目录与新的 GLB 文件名。保存的输入可由 Orchestrator 按次绑定 `source_resource.locator`。读授权、目标授权、新建及 Meta 补扫同[建筑轮廓建模](#建筑轮廓建模)。输入可来自 [AI Workflow 旋转框检测](../../docs/spec/workflow/智能计算工作流.md#旋转框处理)，本算子不执行检测或筛除低分候选。
 
-- 输入沿用建筑面的投影和规模限制，每辆车必须是无孔、四个凸角、具有长轴的二维 Polygon。属性 `label` 取 `small-vehicle` 或 `large-vehicle`，`score` 为 0 至 1 的数值。空集合、非车辆和非法框均拒绝整批发布。可传字符串或整数 `id`。可选的 `color` 分类 white、silver、dark、green 限定示意色系，其他情况按位置稳定配色。
+- 输入沿用建筑面的投影和规模限制，每辆车必须是无孔、四个凸角、具有长轴的二维 Polygon。属性 `label` 取 `small-vehicle` 或 `large-vehicle`，也可用 `name` 提供“小型车辆”或“大型车辆”并由算子转换。`score` 为 0 至 1 的数值。空集合、非车辆和非法框均拒绝整批发布。可传字符串或整数 `id`。可选的 `color` 分类 white、silver、dark、green 限定示意色系，其他情况按位置稳定配色。
 - `vehicle_style` 默认 auto。用投影后最小外接矩形量取长宽。大车长达 8 米选客车 coach，其余选商务车 shuttle。小车长达 5.6 米优先选旅行车 estate，否则宽达 2.2 米选 SUV utility，其余按长度小于 4.7 米选轿跑 sport，其他选轿车 saloon。也可指定上述任一车型用于全部要素。按车模含后视镜的占地等比缩放，最多放大至 1.1 倍。
 - 输出位于局部零高程，使用与建筑相同的轴向与定位约定。合场景时应按各自的 `crs` 和 `origin_m` 对齐。节点记录原始 `feature_index`、类别、分数、框长宽、`axis_deg`（投影东向逆时针，模 180 度）、`visual_style`、`visual_paint`。不使用像素角代替地面方位。车头未知，`heading_known=false`。车型、漆色、车牌标记和高度仅作示意。结果 `conversion` 含 `vehicle_count`、`style_counts` 和定位信息。
 

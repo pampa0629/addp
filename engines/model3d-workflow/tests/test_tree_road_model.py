@@ -32,6 +32,21 @@ def test_tree_model_publishes_procedural_scene(tmp_path):
     assert facts["conversion"]["layer"] == "TreeCandidates"
 
 
+def test_tree_model_buffers_points_using_radius_and_height_attributes(tmp_path):
+    source = tmp_path / "trees.geojson"
+    source.write_text(json.dumps({
+        "type": "FeatureCollection",
+        "crs": {"type": "name", "properties": {"name": "EPSG:32650"}},
+        "features": [{"type": "Feature", "properties": {"radius_m": 2.0, "height_m": 7.5},
+                      "geometry": {"type": "Point", "coordinates": [350000, 2770000]}}],
+    }))
+    target = tmp_path / "trees.glb"
+    facts = invoke_operator("tree_model", {"access_plan": plan(source, target),
+                                            "options": {"height_strategy": "attribute", "height_field": "height_m"}})
+    assert facts["conversion"]["tree_count"] == 1
+    assert facts["conversion"]["geometry_source"] == "point_buffer"
+
+
 def test_road_model_publishes_thin_road_scene(tmp_path):
     source = tmp_path / "roads.geojson"
     target = tmp_path / "roads.glb"
@@ -40,6 +55,20 @@ def test_road_model_publishes_thin_road_scene(tmp_path):
     assert target.is_file()
     assert facts["conversion"]["road_count"] == 1
     assert facts["conversion"]["layer"] == "Roads"
+
+
+def test_road_model_buffers_lines_using_width_attribute(tmp_path):
+    source = tmp_path / "roads.geojson"
+    source.write_text(json.dumps({
+        "type": "FeatureCollection",
+        "crs": {"type": "name", "properties": {"name": "EPSG:32650"}},
+        "features": [{"type": "Feature", "properties": {"width_m": 4.0},
+                      "geometry": {"type": "LineString", "coordinates": [[350000, 2770000], [350010, 2770000]]}}],
+    }))
+    target = tmp_path / "roads.glb"
+    facts = invoke_operator("road_model", {"access_plan": plan(source, target)})
+    assert facts["conversion"]["road_count"] == 1
+    assert facts["conversion"]["geometry_source"] == "line_buffer"
 
 
 def test_tree_surfaces_face_outwards():
