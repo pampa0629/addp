@@ -82,11 +82,16 @@ func (m *AccessLoggerMiddleware) Handler() gin.HandlerFunc {
 // responseWriter 自定义 ResponseWriter 用于捕获状态码
 type responseWriter struct {
 	gin.ResponseWriter
-	statusCode int
-	context    *gin.Context
+	statusCode  int
+	wroteHeader bool
+	context     *gin.Context
 }
 
 func (w *responseWriter) WriteHeader(code int) {
+	if w.wroteHeader {
+		return
+	}
+	w.wroteHeader = true
 	w.statusCode = code
 	if serviceID := w.Header().Get("X-ADDP-Service-ID"); serviceID != "" && w.context != nil {
 		w.context.Set("external_service_id", serviceID)
@@ -98,7 +103,7 @@ func (w *responseWriter) WriteHeader(code int) {
 }
 
 func (w *responseWriter) Write(data []byte) (int, error) {
-	if !w.Written() {
+	if !w.wroteHeader {
 		w.WriteHeader(http.StatusOK)
 	}
 	return w.ResponseWriter.Write(data)
