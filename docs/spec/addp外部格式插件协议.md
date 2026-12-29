@@ -110,6 +110,8 @@ Runtime 宿主负责 Engine 侧协议、发现、身份和健康检查，交付�
 
 采用宿主转发方式时，部署侧用 `GEOPYTHON_FORMAT_PLUGINS_FILE` 向 GeoPython 提供只读 JSON 数组，每项包含上述四个登记字段，以及部署操作员指定的 `endpoint`。该 endpoint 可以指向独立容器，也可以指向受控 Runtime 中已经提供的兼容服务。Owner 向 GeoPython 的 `/api/formats/{format_id}/{manifest_digest}/{operation}` 提交请求。GeoPython 沿用调用服务的租户凭据向 System 解析当前绑定，核对本次启动登记的引擎 ID 与部署版本，再向 endpoint 发送字节。
 
+GeoPython 内置的首个测井实现可通过 `GEOPYTHON_WELL_LOG_LAS_MANIFEST_DIGEST` 启用。该变量必须填写 System 已核准发布的实际 manifest digest，宿主随后在同一进程内调用 `geology.well-log-las` reader。设置 `GEOPYTHON_WELL_LOG_LAS_ENDPOINT` 后也可以把同一发布切换到兼容的 HTTP reader。它与 `GEOPYTHON_FORMAT_PLUGINS_FILE` 互斥，后者仍用于多个或独立部署的 reader。未填写 digest 时不报告插件，保持格式在 System 中可见但不可用。
+
 同一宿主可代理多个插件，以下路径均相对于宿主为本次调用绑定的插件。HTTP 端点的服务鉴权由宿主承担。首期采用无状态读请求，每个操作接收经授权的输入字节；这使普通单文件样例可以独立部署验证。后续引入有状态缓存前需验证租户隔离、撤权与清理。
 
 | 操作 | 请求 | 成功响应 |

@@ -1,0 +1,11 @@
+{
+  "protocol": "addp.format.table/v1",
+  "descriptor": {
+    "id": "geology.well-log-las",
+    "version": "1.0.0",
+    "format": "well_log_las",
+    "data_type": "table",
+    "layouts": ["single"],
+    "identification": {"extensions": [".las"]}
+  }
+}
