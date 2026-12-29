@@ -69,7 +69,9 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf') {
     })
     if (method === 'POST' && [source, generation + '/refresh', textSource + '/text-link', textGeneration + '/refresh'].includes(path)) {
       linked = true
-      return reply({ generation: format === 'markdown' ? textRevision : revision })
+      return reply({
+        generation: ['text', 'markdown'].includes(format) ? textRevision : revision
+      })
     }
     if (method === 'POST' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/search$/.test(path) && req.postDataJSON().query === '巡检') {
       if (!linked && path.includes('/9007199254740993/')) return reply([])
@@ -90,7 +92,8 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf') {
     }
     if (method === 'GET' && path.endsWith('/text-generations/' + textRevision + '/citations/0')) {
       if (state.denied) return reply({}, 403)
-      return reply({ generation: textRevision, part: 0, line_start: 1, line_end: 2, text: 'Markdown 文档中的巡检说明。' })
+      const citationText = format === 'text' ? 'TXT 文档中的巡检说明。' : 'Markdown 文档中的巡检说明。'
+      return reply({ generation: textRevision, part: 0, line_start: 1, line_end: 2, text: citationText })
     }
     if (method === 'GET' && path.endsWith('/citations/0')) {
       if (state.denied) return reply({}, 403)
@@ -185,6 +188,20 @@ test('library search covers all active documents without selecting one', async (
   await expect(page.getByText(/设计阶段应保留巡检/)).toBeVisible()
   await expect(page.locator('small.hit-source', { hasText: 'manual.pdf' })).toBeVisible()
   await expect(page.locator('small.hit-source', { hasText: 'design.pdf' })).toBeVisible()
+  expect(state.calls).toContain('POST /api/v1/knowledge/libraries/2/search')
+  expect(state.calls.some(call => call.includes('/engines/4/items/'))).toBe(false)
+  expect(state.unexpected).toEqual([])
+})
+
+test('library search stays library-scoped after selecting one document', async ({ page }) => {
+  const state = await visit(page, [read, meta])
+  state.setLinked(true)
+  await expect(page.getByRole('button', { name: 'manual.pdf' })).toBeVisible()
+  await page.getByRole('button', { name: 'manual.pdf' }).click()
+  await page.getByPlaceholder('输入关键词，检索当前知识库').fill('巡检')
+  await button(page, '检索').click()
+  await expect(page.getByText(/汛期应增加巡检/)).toBeVisible()
+  await expect(page.getByText(/设计阶段应保留巡检/)).toBeVisible()
   expect(state.calls).toContain('POST /api/v1/knowledge/libraries/2/search')
   expect(state.calls.some(call => call.includes('/engines/4/items/'))).toBe(false)
   expect(state.unexpected).toEqual([])
