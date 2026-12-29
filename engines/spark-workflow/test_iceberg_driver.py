@@ -137,3 +137,17 @@ class IcebergDriverTest(unittest.TestCase):
             self.columns.return_value = schema
             with self.assertRaises(ValueError):
                 _projection(self.metadata, self.lease)
+
+    def test_decimal_null_filter_is_safe_but_value_comparison_is_not(self):
+        frame, column = Mock(), Mock()
+        decimal = dict(self.station, type='decimal', decimal={'precision': 19, 'scale': 2})
+        null_filter = dict(self.lease, filter={'groups': [dict(field=decimal, terms=[dict(op='is_null')])]})
+        with patch('pyspark.sql.functions.lit'):
+            _filtered_frame(frame, self.metadata, null_filter, column)
+        column.return_value.isNull.assert_called_once_with()
+        frame.filter.assert_called_once()
+        frame.reset_mock(); column.reset_mock()
+        bad = dict(self.lease, filter={'groups': [dict(field=decimal, terms=[dict(op='eq', value=dict(type='decimal', text='0'))])]})
+        with self.assertRaises(ValueError):
+            _filtered_frame(frame, self.metadata, bad, column)
+        frame.filter.assert_not_called()
