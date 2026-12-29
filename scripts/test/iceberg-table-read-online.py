@@ -1410,15 +1410,23 @@ def main():
     elif mode in {"before-filter", "before-conjunction", "before-aggregate-all", "before-aggregate-and", "before-aggregate-empty", "before-group-single", "before-group-multi", "before-group-empty"}:
         spark = import_module("scripts.test.spark-online-evidence")
         master = spark.application_snapshot("http://127.0.0.1:18080")
-        previous = {"before-filter": "spark-baseline.json", "before-conjunction": "spark-before-node.json",
-                    "before-aggregate-all": "spark-before-conjunction.json",
-                    "before-aggregate-and": "spark-before-aggregate-all.json",
-                    "before-aggregate-empty": "spark-before-aggregate-and.json",
-                    "before-group-single": "spark-before-aggregate-empty.json",
-                    "before-group-multi": "spark-before-group-single.json",
-                    "before-group-empty": "spark-before-group-multi.json"}[mode]
-        app = spark.completed_application(master, read(previous)["apps"], "ADDP Iceberg table read")
-        write(f"spark-{mode}.json", {"id": app["id"], "apps": sorted(spark.application_ids(master))})
+        if mode == "before-filter":
+            # Decimal SUM/AVG runs execute several Spark applications before the
+            # first filter. Capture the complete current set as the filter
+            # baseline instead of treating all those applications as one query.
+            # Keep the append writer id for the final receipt.
+            baseline = read("spark-baseline.json")
+            write("spark-before-filter.json", {"id": baseline["id"], "apps": sorted(spark.application_ids(master))})
+        else:
+            previous = {"before-conjunction": "spark-before-node.json",
+                        "before-aggregate-all": "spark-before-conjunction.json",
+                        "before-aggregate-and": "spark-before-aggregate-all.json",
+                        "before-aggregate-empty": "spark-before-aggregate-and.json",
+                        "before-group-single": "spark-before-aggregate-empty.json",
+                        "before-group-multi": "spark-before-group-single.json",
+                        "before-group-empty": "spark-before-group-multi.json"}[mode]
+            app = spark.completed_application(master, read(previous)["apps"], "ADDP Iceberg table read")
+            write(f"spark-{mode}.json", {"id": app["id"], "apps": sorted(spark.application_ids(master))})
     elif mode == "revoke":
         write("table-revocation.json", revoke_read_only("grant.json", TABLE_METADATA_GRANT, read("case.json")["item_fingerprint"]))
         private("metadata-only-active").touch()
