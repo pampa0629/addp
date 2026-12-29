@@ -50,6 +50,12 @@ describe('dataExplorerRoute', () => {
     })
   })
 
+  it('repairs a nested locator identity split by the outer query parser', () => {
+    const nested = 'addp://engine/14/path/format-samples/netcdf/nc4-int64.nc?type=file'
+    expect(resolveDataExplorerRouteState({ locator: nested, item_id: '44752' }).locator)
+      .toBe(`${nested}&item_id=44752`)
+  })
+
   it('removes a tab and unknown query when no resource is selected', () => {
     expect(resolveDataExplorerRouteState({ tab: 'profile', legacy: 'old' })).toEqual({
       locator: '',
