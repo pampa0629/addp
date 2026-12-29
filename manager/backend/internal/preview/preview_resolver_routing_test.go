@@ -175,6 +175,28 @@ func TestProviderNamesForMetaRoutesTopicToEventStreamProvider(t *testing.T) {
 	}
 }
 
+func TestExternalRuntimeFormatRoutesFileToRuntimeTableProvider(t *testing.T) {
+	attrs := map[string]interface{}{
+		"item": map[string]interface{}{
+			"data_type": "table",
+			"format":    "well_log_las",
+			"layout":    "single",
+			"format_plugin": map[string]interface{}{
+				"id":      "geology.well-log-las",
+				"version": "1.0.0",
+			},
+		},
+	}
+	req := &PreviewResolverRequest{ItemType: "file", Metadata: &commonModels.MetaNode{Attributes: attrs}}
+	providerReq := &PreviewRequest{ItemType: "file", Table: "well-log-las-validation.las", Engine: &models.Engine{EngineType: "nfs"}, Attributes: attrs}
+	if got := formatTypeFromMetaAttributes(attrs); got != "well_log_las" {
+		t.Fatalf("format = %q, want external format identity", got)
+	}
+	if got := providerNamesForMeta(req, providerReq); !reflect.DeepEqual(got, []string{"builtin:file-table"}) {
+		t.Fatalf("provider names = %v, want runtime file table", got)
+	}
+}
+
 func TestPreviewFromURIWithBasicItemDoesNotSubmitDeepScanRun(t *testing.T) {
 	registerPreviewRoutingModelPlugin(t, plugin.TabularCatalogModel(plugin.EngineCatalogTermSchema))
 	scanRunCalled := false

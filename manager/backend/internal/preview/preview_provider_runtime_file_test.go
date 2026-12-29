@@ -82,3 +82,16 @@ func TestFeatherPreviewUsesItsOwnVersionAndRetainsBigIntegers(t *testing.T) {
 		t.Fatal("unbound Feather version accepted", err)
 	}
 }
+
+func TestRuntimeTableSourceVersionFallsBackToContentHashForExternalFormat(t *testing.T) {
+	attrs := map[string]interface{}{
+		"item": map[string]interface{}{
+			"format":        "well_log_las",
+			"format_plugin": map[string]interface{}{"id": "geology.well-log-las"},
+		},
+		"storage": map[string]interface{}{"content_hash": "sha256-las"},
+	}
+	if got := runtimeTableSourceVersion(attrs, format.FormatType("well_log_las")); got != "sha256-las" {
+		t.Fatalf("source version = %q, want content hash", got)
+	}
+}
