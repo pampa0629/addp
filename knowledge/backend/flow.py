@@ -8,9 +8,12 @@ from uuid import UUID, uuid4
 
 from addp_common.auth import AuthorizationContext
 from addp_common.client.inference import EmbeddingInput, InferenceClient
+from document_ingest import parse_document_text
+from format_facts import FormatFacts
 from psycopg.types.json import Jsonb
 
 PARSER_VERSION = "knowledge-pdf-reader/v1"
+TEXT_PARSER_VERSION = "knowledge-text-parser/v1"
 NORMALIZATION_PROFILE = "weknora-canonical-text/v1"
 
 
@@ -37,16 +40,18 @@ class Citation:
 class Hit:
     citation: Citation
     text: str
-    page: int
+    page: int | None
     # Some PDF readers can identify the source page and quote but cannot
     # provide a text rectangle. Preserve that native page-only citation
     # instead of fabricating a full-page rectangle.
     bbox: tuple[float, ...] | None
+    location: dict
 
 
 class Active(NamedTuple):
     generation: UUID
     digest: str
+    source_format: str
     profile: str
     version: int | None
     deployment: str | None
@@ -63,8 +68,14 @@ class Access(Protocol):
         """Recheck action, current content grant and protection, or raise PermissionError."""
         ...
 
+    async def current_digest_for(self, doc: Document, operation: Literal["index", "read"], allowed_formats) -> str:
+        ...
+
     async def read(self, doc: Document, operation="read") -> bytes:
         """Check current user at storage access and return only the exact PDF."""
+        ...
+
+    async def read_for(self, doc: Document, operation, allowed_formats) -> bytes:
         ...
 
     async def require_unlink(self, doc: Document) -> None:
@@ -100,7 +111,7 @@ class Knowledge:
     async def _active(self, doc):
         row = await (
             await self.db.execute(
-                f"SELECT generation,digest,profile,model_version,deployment FROM pdf_generation "
+                f"SELECT generation,digest,source_format,profile,model_version,deployment FROM pdf_generation "
                 f"WHERE {MATCH} AND state='active'",
                 doc.key,
             )
@@ -109,7 +120,9 @@ class Knowledge:
 
     async def _parts(self, access, doc, active):
         # Load plaintext only after live checks, even for an existing citation.
-        await self._require(access, doc, active.generation, active.digest, "active")
+        await self._require(
+            access, doc, active.generation, active.digest, "active", active.source_format
+        )
         if getattr(getattr(access, "protection", None), "enabled", False):
             binding = await (
                 await self.db.execute(
@@ -130,9 +143,14 @@ class Knowledge:
             raise PermissionError("inactive generation")
         return row[0]
 
-    async def _require(self, access, doc, generation, digest, state):
+    async def _current_digest(self, access, doc, operation, source_format):
+        if source_format == "pdf":
+            return await access.current_digest(doc, operation)
+        return await access.current_digest_for(doc, operation, (source_format,))
+
+    async def _require(self, access, doc, generation, digest, state, source_format="pdf"):
         action = "index" if state == "building" else "read"
-        if await access.current_digest(doc, action) != digest:
+        if await self._current_digest(access, doc, action, source_format) != digest:
             raise PermissionError("source changed")
         if not await (
             await self.db.execute(
@@ -162,9 +180,15 @@ class Knowledge:
             raise ValueError("inconsistent embeddings")
         return response
 
-    async def link(self, access: Access, doc: Document, *, replacing: UUID | None = None) -> UUID:
+    async def _link(
+        self, access: Access, doc: Document, source_format: str, *, replacing: UUID | None = None
+    ) -> UUID:
         require_user(access, doc)
-        digest = await access.current_digest(doc, "index")
+        digest = (
+            await access.current_digest(doc, "index")
+            if source_format == "pdf"
+            else await access.current_digest_for(doc, "index", (source_format,))
+        )
         generation = uuid4()
         async with self.db.transaction():
             if replacing is not None:
@@ -176,41 +200,62 @@ class Knowledge:
                 if old.rowcount != 1:
                     raise PermissionError("stale replacement")
             await self.db.execute(
-                "INSERT INTO pdf_generation (tenant,library,engine,item,generation,digest,state,profile) "
-                "VALUES (%s,%s,%s,%s,%s,%s,'building',%s)",
-                (*doc.key, generation, digest, self.profile),
+                "INSERT INTO pdf_generation (tenant,library,engine,item,generation,digest,source_format,state,profile) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,'building',%s)",
+                (*doc.key, generation, digest, source_format, self.profile if source_format == "pdf" else ""),
             )
 
         async def check():
-            await self._require(access, doc, generation, digest, "building")
+            await self._require(access, doc, generation, digest, "building", source_format)
 
         try:
-            parts = await self.parser(check, lambda: access.read(doc, "index"), digest)
+            if source_format == "pdf":
+                parts = await self.parser(check, lambda: access.read(doc, "index"), digest)
+            else:
+                parts = parse_document_text(
+                    await access.read_for(doc, "index", (source_format,)),
+                    digest,
+                    FormatFacts(source_format, "document", "single"),
+                )
+                await check()
             if hasattr(access, "protect_parts"):
-                parts = await access.protect_parts(doc, parts, "index", PARSER_VERSION, NORMALIZATION_PROFILE)
+                parts = await access.protect_parts(
+                    doc,
+                    parts,
+                    "index",
+                    PARSER_VERSION if source_format == "pdf" else TEXT_PARSER_VERSION,
+                    NORMALIZATION_PROFILE,
+                )
             if not parts:
                 raise ValueError("empty document")
             for part in parts:
                 loc = part["location"]
-                bbox = loc.get("bbox")
-                if (
-                    not part["text"].strip()
-                    or loc["type"] != "pdf"
-                    or loc["source_hash"] != digest
-                    or type(loc["page"]) is not int
-                    or loc["page"] < 1
-                    or (
-                        bbox is not None
-                        and (
-                            len(bbox) != 4
-                            or not 0 <= bbox[0] < bbox[2] <= 1
-                            or not 0 <= bbox[1] < bbox[3] <= 1
+                if not part["text"].strip() or loc["type"] != source_format or loc["source_hash"] != digest:
+                    raise ValueError("unbound document citation")
+                if source_format == "pdf":
+                    bbox = loc.get("bbox")
+                    if (
+                        type(loc["page"]) is not int
+                        or loc["page"] < 1
+                        or (
+                            bbox is not None
+                            and (
+                                len(bbox) != 4
+                                or not 0 <= bbox[0] < bbox[2] <= 1
+                                or not 0 <= bbox[1] < bbox[3] <= 1
+                            )
                         )
-                    )
+                    ):
+                        raise ValueError("unbound PDF citation")
+                elif (
+                    type(loc.get("line_start")) is not int
+                    or type(loc.get("line_end")) is not int
+                    or loc["line_start"] < 1
+                    or loc["line_end"] < loc["line_start"]
                 ):
-                    raise ValueError("unbound PDF citation")
+                    raise ValueError("unbound text citation")
             model = None
-            if self.inference is not None:
+            if self.inference is not None and source_format == "pdf":
                 await check()
                 model = await self._vectors(doc, [p["text"] for p in parts], check)
             await check()
@@ -257,15 +302,31 @@ class Knowledge:
             )
         return generation
 
-    async def search(self, access: Access, doc: Document, query: str) -> list[Hit]:
+    async def link(self, access: Access, doc: Document, *, replacing: UUID | None = None) -> UUID:
+        return await self._link(access, doc, "pdf", replacing=replacing)
+
+    async def link_text(
+        self, access: Access, doc: Document, source_format: str, *, replacing: UUID | None = None
+    ) -> UUID:
+        if source_format not in ("text", "markdown"):
+            raise PermissionError("unsupported text format")
+        if hasattr(access, "text_format") and await access.text_format(doc) != source_format:
+            raise PermissionError("source format changed")
+        return await self._link(access, doc, source_format, replacing=replacing)
+
+    async def search(
+        self, access: Access, doc: Document, query: str, allowed_formats=("pdf",)
+    ) -> list[Hit]:
         require_user(access, doc)
         await access.require_library(doc, "read")
         row = await self._active(doc)
         if not row:
             return []
-        generation, digest, profile, version, deployment = row
+        generation, digest, source_format, profile, version, deployment = row
+        if source_format not in allowed_formats:
+            return []
         try:
-            await self._require(access, doc, generation, digest, "active")
+            await self._require(access, doc, generation, digest, "active", source_format)
         except PermissionError:
             return []
         # Text is available in both index formats. Never mix incompatible embedding spaces.
@@ -274,12 +335,14 @@ class Knowledge:
             if profile != self.profile:
                 raise ValueError("reindex after profile change")
             model = await self._vectors(
-                doc, [query], lambda: self._require(access, doc, generation, digest, "active")
+                doc, [query], lambda: self._require(
+                    access, doc, generation, digest, "active", source_format
+                )
             )
             if (model.profile_version, model.deployment_id) != (version, deployment):
                 raise ValueError("reindex after model change")
             vector = model.vectors[0]
-            await self._require(access, doc, generation, digest, "active")
+            await self._require(access, doc, generation, digest, "active", source_format)
         ids = await self.index.search(doc, generation, query, vector)
         # No candidates need plaintext. Keep the final source and generation check even on a miss.
         parts = await self._parts(access, doc, row) if ids else ()
@@ -295,11 +358,12 @@ class Knowledge:
                 Hit(
                     Citation(doc, generation, i),
                     part["text"],
-                    loc["page"],
+                    loc.get("page"),
                     tuple(loc["bbox"]) if loc.get("bbox") is not None else None,
+                    loc,
                 )
             )
-        await self._require(access, doc, generation, digest, "active")
+        await self._require(access, doc, generation, digest, "active", source_format)
         return hits
 
     async def search_library(self, access: Access, tenant: int, library: int, query: str) -> list[Hit]:
@@ -311,31 +375,31 @@ class Knowledge:
         # candidate generation.
         rows = await (
             await self.db.execute(
-                "SELECT generation,engine,item,digest FROM pdf_generation "
+                "SELECT generation,engine,item,digest,source_format FROM pdf_generation "
                 "WHERE tenant=%s AND library=%s AND state='active'",
                 (tenant, library),
             )
         ).fetchall()
         active = {
-            generation.hex: (Document(tenant, library, engine, item), digest, generation)
-            for generation, engine, item, digest in rows
+            generation.hex: (Document(tenant, library, engine, item), digest, generation, source_format)
+            for generation, engine, item, digest, source_format in rows
         }
         ids = await self.index.search_library(tenant, library, query)
         hits = []
-        loaded: dict[UUID, tuple[Document, str, object]] = {}
+        loaded: dict[UUID, tuple[Document, str, object, str]] = {}
         denied: set[UUID] = set()
         for candidate in ids:
             generation_hex, separator, part_text = candidate.rpartition("_")
             if not separator or not part_text.isdigit() or generation_hex not in active:
                 continue
-            doc, digest, generation = active[generation_hex]
+            doc, digest, generation, source_format = active[generation_hex]
             if generation in denied:
                 continue
             if generation not in loaded:
                 try:
                     # This check performs the request-bound library, source and
                     # protection revalidation before any plaintext is fetched.
-                    await self._require(access, doc, generation, digest, "active")
+                    await self._require(access, doc, generation, digest, "active", source_format)
                 except (PermissionError, ValueError):
                     denied.add(generation)
                     continue
@@ -348,8 +412,8 @@ class Knowledge:
                 if not row:
                     denied.add(generation)
                     continue
-                loaded[generation] = (doc, digest, row[0])
-            _, _, parts = loaded[generation]
+                loaded[generation] = (doc, digest, row[0], source_format)
+            _, _, parts, source_format = loaded[generation]
             part = int(part_text)
             if part < 0 or part >= len(parts):
                 continue
@@ -358,8 +422,9 @@ class Knowledge:
                 Hit(
                     Citation(doc, generation, part),
                     parts[part]["text"],
-                    loc["page"],
+                    loc.get("page"),
                     tuple(loc["bbox"]) if loc.get("bbox") is not None else None,
+                    loc,
                 )
             )
 
@@ -367,9 +432,9 @@ class Knowledge:
         # can be withdrawn after the initial parts load, so stale plaintext is
         # filtered from the response even though it was held only in memory.
         valid = set()
-        for generation, (doc, digest, _) in loaded.items():
+        for generation, (doc, digest, _, source_format) in loaded.items():
             try:
-                await self._require(access, doc, generation, digest, "active")
+                await self._require(access, doc, generation, digest, "active", source_format)
             except (PermissionError, ValueError):
                 continue
             valid.add(generation)
@@ -380,7 +445,7 @@ class Knowledge:
         require_user(access, doc)
         await access.require_library(doc, "read")
         row = await self._active(doc)
-        if not row or row.generation != citation.generation:
+        if not row or row.generation != citation.generation or row.source_format != "pdf":
             raise PermissionError("inactive citation")
         parts = await self._parts(access, doc, row)
         if type(citation.part) is not int or not 0 <= citation.part < len(parts):
@@ -388,16 +453,31 @@ class Knowledge:
         data = await access.read(doc)
         if sha256(data).hexdigest() != row.digest:
             raise PermissionError("source changed")
-        await self._require(access, doc, row.generation, row.digest, "active")
+        await self._require(access, doc, row.generation, row.digest, "active", row.source_format)
         if getattr(access, "protection", None) is not None and access.protection.enabled:
             raw_parts = await self.parser(
-                lambda: self._require(access, doc, row.generation, row.digest, "active"),
+                lambda: self._require(
+                    access, doc, row.generation, row.digest, "active", row.source_format
+                ),
                 lambda: access.read(doc, "read"),
                 row.digest,
             )
             protected = await access.protect_parts(doc, raw_parts, "read", PARSER_VERSION, NORMALIZATION_PROFILE)
             return "\n\n".join(part["text"] for part in protected).encode("utf-8"), {"type": "protected-text", **parts[citation.part]["location"]}
         return data, parts[citation.part]["location"]
+
+    async def open_text(self, access: Access, citation: Citation):
+        doc = citation.document
+        require_user(access, doc)
+        await access.require_library(doc, "read")
+        row = await self._active(doc)
+        if not row or row.generation != citation.generation or row.source_format not in ("text", "markdown"):
+            raise PermissionError("inactive citation")
+        parts = await self._parts(access, doc, row)
+        if type(citation.part) is not int or not 0 <= citation.part < len(parts):
+            raise PermissionError("unknown part")
+        location = parts[citation.part]["location"]
+        return parts[citation.part]["text"], location
 
     async def unlink(self, access: Access, doc: Document, generation: UUID):
         require_user(access, doc)

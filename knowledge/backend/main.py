@@ -14,7 +14,7 @@ from uuid import UUID
 
 import httpx
 import psycopg
-from access import RequestAccess, authenticate, pdf_target
+from access import RequestAccess, authenticate, document_target, pdf_target, text_target
 from addp_common import live_response
 from addp_common.client.inference import InferenceClient, InferenceError
 from addp_common.client.meta import MetaClient
@@ -282,6 +282,7 @@ class DocumentSummary(BaseModel):
     item_id: int
     name: str
     locator: str
+    format: str = "pdf"
     status: str
     generation: UUID | None = None
 
@@ -309,7 +310,7 @@ class Revision(BaseModel):
 class Passage(Revision):
     part: int
     text: str
-    page: int
+    page: int | None = None
     # A reader may provide a page and quote without a text rectangle. Preserve
     # that page-only citation so the client can still open the source page.
     bbox: tuple[float, float, float, float] | None = None
@@ -318,6 +319,16 @@ class Passage(Revision):
 class LibraryPassage(Passage):
     engine_id: int
     item_id: int
+    format: str = "pdf"
+    line_start: int | None = None
+    line_end: int | None = None
+
+
+class TextPassage(Revision):
+    part: int
+    text: str
+    line_start: int
+    line_end: int
 
 
 @dataclass
@@ -573,8 +584,8 @@ async def delete_directory(library: ID, directory: ID, ctx: Current) -> Response
     openapi_extra=policy(KNOWLEDGE_LIBRARY_READ, "meta.catalog.read"),
     summary="列出库内文档 | List library documents",
     description=(
-        "仅返回当前库中同时通过 Meta 目录可见性核验的 PDF 关联，正文和索引分块不会被读取。 | "
-        "Return only PDF links visible through the current Meta catalog authorization. "
+        "仅返回当前库中同时通过 Meta 目录可见性核验的文档关联，正文和索引分块不会被读取。 | "
+        "Return links visible through the current Meta catalog authorization. "
         "Original bytes and indexed passages are never read."
     ),
 )
@@ -621,7 +632,11 @@ async def documents(
                 examined += 1
                 try:
                     metadata = await meta.get(f"/api/v1/meta/items/{item}")
-                    target = pdf_target(Document(access.user.tenant_id, library, engine, item), metadata)
+                    target = document_target(
+                        Document(access.user.tenant_id, library, engine, item),
+                        metadata,
+                        ("pdf", "text", "markdown"),
+                    )
                 except (PermissionError, httpx.HTTPStatusError) as exc:
                     if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code not in (403, 404):
                         raise
@@ -632,6 +647,7 @@ async def documents(
                         item_id=item,
                         name=target["storage_ref"].rsplit("/", 1)[-1],
                         locator=target["locator"],
+                        format=target["format"],
                         status=state,
                         generation=generation if owner == access.user.tenant_membership_id else None,
                     )
@@ -878,6 +894,36 @@ async def link(library: ID, engine: ID, item: ID, ctx: Current) -> Revision:
     return await build(ctx, document(ctx, library, engine, item))
 
 
+async def build_text(ctx, doc, source_format: str, replacing=None):
+    await ctx.access.require_library(doc, "index")
+    try:
+        return Revision(
+            generation=await ctx.service.link_text(
+                ctx.access, doc, source_format, replacing=replacing
+            )
+        )
+    finally:
+        await cleanup(ctx, doc)
+
+
+@api.post(
+    "/{library}/engines/{engine}/items/{item}/text-link",
+    status_code=201,
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE),
+    summary="关联 TXT 或 Markdown | Link TXT or Markdown",
+    description=(
+        "关联已由 Meta 识别的 TXT 或 Markdown 数据项。 | "
+        "Link a TXT or Markdown item already identified by Meta."
+    ),
+)
+async def link_text(library: ID, engine: ID, item: ID, ctx: Current) -> Revision:
+    doc = document(ctx, library, engine, item)
+    async with MetaClient(ctx.access.settings.meta_url, user_token=ctx.access._token) as meta:
+        metadata = await meta.get(f"/api/v1/meta/items/{item}")
+    target = text_target(doc, metadata)
+    return await build_text(ctx, doc, target["format"])
+
+
 @api.post(
     source + "/generations/{generation}/refresh",
     openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE),
@@ -886,6 +932,22 @@ async def link(library: ID, engine: ID, item: ID, ctx: Current) -> Revision:
 )
 async def refresh(library: ID, engine: ID, item: ID, generation: UUID, ctx: Current) -> Revision:
     return await build(ctx, document(ctx, library, engine, item), replacing=generation)
+
+
+@api.post(
+    "/{library}/engines/{engine}/items/{item}/text-generations/{generation}/refresh",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE),
+    summary="刷新文本版本 | Refresh a text generation",
+    description="使用当前 TXT 或 Markdown 来源替换指定版本。 | Replace a text generation from the current source.",
+)
+async def refresh_text(
+    library: ID, engine: ID, item: ID, generation: UUID, ctx: Current
+) -> Revision:
+    doc = document(ctx, library, engine, item)
+    async with MetaClient(ctx.access.settings.meta_url, user_token=ctx.access._token) as meta:
+        metadata = await meta.get(f"/api/v1/meta/items/{item}")
+    target = text_target(doc, metadata)
+    return await build_text(ctx, doc, target["format"], replacing=generation)
 
 
 @api.post(
@@ -898,6 +960,31 @@ async def search(library: ID, engine: ID, item: ID, body: Query, ctx: Current) -
     hits = await ctx.service.search(ctx.access, document(ctx, library, engine, item), body.query)
     return [
         Passage(generation=h.citation.generation, part=h.citation.part, text=h.text, page=h.page, bbox=h.bbox)
+        for h in hits
+    ]
+
+
+@api.post(
+    "/{library}/engines/{engine}/items/{item}/text-search",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
+    summary="检索 TXT 或 Markdown | Search TXT or Markdown",
+    description="返回文本片段和行号定位。 | Return text passages with line locations.",
+)
+async def search_text(library: ID, engine: ID, item: ID, body: Query, ctx: Current) -> list[TextPassage]:
+    hits = await ctx.service.search(
+        ctx.access,
+        document(ctx, library, engine, item),
+        body.query,
+        allowed_formats=("text", "markdown"),
+    )
+    return [
+        TextPassage(
+            generation=h.citation.generation,
+            part=h.citation.part,
+            text=h.text,
+            line_start=h.location["line_start"],
+            line_end=h.location["line_end"],
+        )
         for h in hits
     ]
 
@@ -920,6 +1007,9 @@ async def search_library(library: ID, body: Query, ctx: Current) -> list[Library
             bbox=h.bbox,
             engine_id=h.citation.document.engine,
             item_id=h.citation.document.item,
+            format=h.location.get("type", "pdf"),
+            line_start=h.location.get("line_start"),
+            line_end=h.location.get("line_end"),
         )
         for h in hits
     ]
@@ -946,6 +1036,27 @@ async def open_citation(
     )
 
 
+@api.get(
+    "/{library}/engines/{engine}/items/{item}/text-generations/{generation}/citations/{part}",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
+    summary="回看文本引用 | Open a text citation",
+    description="重新核验来源权限后返回受保护文本片段和行号。 | Reauthorize and return a protected text passage with line locations.",
+)
+async def open_text_citation(
+    library: ID, engine: ID, item: ID, generation: UUID, part: Annotated[int, Field(ge=0)], ctx: Current
+) -> TextPassage:
+    text, location = await ctx.service.open_text(
+        ctx.access, Citation(document(ctx, library, engine, item), generation, part)
+    )
+    return TextPassage(
+        generation=generation,
+        part=part,
+        text=text,
+        line_start=location["line_start"],
+        line_end=location["line_end"],
+    )
+
+
 @api.delete(
     source + "/generations/{generation}",
     status_code=204,
@@ -954,6 +1065,20 @@ async def open_citation(
     description="撤出指定版本，保留业务原件。 | Withdraw this version and keep the Business object.",
 )
 async def unlink(library: ID, engine: ID, item: ID, generation: UUID, ctx: Current) -> Response:
+    doc = document(ctx, library, engine, item)
+    await ctx.service.unlink(ctx.access, doc, generation)
+    await cleanup(ctx, doc)
+    return Response(status_code=204)
+
+
+@api.delete(
+    "/{library}/engines/{engine}/items/{item}/text-generations/{generation}",
+    status_code=204,
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE),
+    summary="解除文本关联 | Unlink a text generation",
+    description="撤出 TXT 或 Markdown 版本并清理索引。 | Withdraw a TXT or Markdown generation and clear its index.",
+)
+async def unlink_text(library: ID, engine: ID, item: ID, generation: UUID, ctx: Current) -> Response:
     doc = document(ctx, library, engine, item)
     await ctx.service.unlink(ctx.access, doc, generation)
     await cleanup(ctx, doc)

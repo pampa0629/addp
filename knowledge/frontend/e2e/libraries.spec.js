@@ -2,18 +2,22 @@ import { test, expect } from '@playwright/test'
 
 const root = '/api/v1/knowledge/libraries'
 const source = root + '/9007199254740993/engines/4/items/7'
+const textSource = root + '/9007199254740993/engines/4/items/9'
 const revision = '748b7c09-a521-4412-b21a-b3ecd4822f24'
 const secondRevision = '1f7b2c3d-4e5f-4678-9abc-def012345678'
+const textRevision = '2f7b2c3d-4e5f-4678-9abc-def012345678'
 const generation = source + '/generations/' + revision
+const textGeneration = textSource + '/text-generations/' + textRevision
 const read = 'knowledge.library.read', create = 'knowledge.library.create', meta = 'meta.catalog.read'
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 
-async function visit(page, permissions, lang = 'zh-cn') {
+async function visit(page, permissions, lang = 'zh-cn', format = 'pdf') {
   const state = { unexpected: [], calls: [], denied: false, down: false, engineDown: false }
   const context = { type: 'tenant', tenant_id: '3', tenant_membership_id: '23' }
   const rows = [{ id: '2', name: '水利工程档案' }]
   let linked = false
   const locator = 'addp://engine/4/path/business/manual.pdf?type=object&item_id=7'
+  const textLocator = 'addp://engine/4/path/business/manual.md?type=object&item_id=9'
   const secondLocator = 'addp://engine/4/path/business/design.pdf?type=object&item_id=8'
   const tree = 'addp://engine/4/path/?type=root&node_id=2'
   await page.addInitScript(value => localStorage.setItem('addp-lang', value), lang)
@@ -34,7 +38,9 @@ async function visit(page, permissions, lang = 'zh-cn') {
     }
     if (method === 'GET' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/documents$/.test(path)) {
       return reply({ data: linked ? [
-        { engine_id: 4, item_id: 7, name: 'manual.pdf', locator, status: 'active', generation: revision },
+        format === 'markdown'
+          ? { engine_id: 4, item_id: 9, name: 'manual.md', locator: textLocator, format, status: 'active', generation: textRevision }
+          : { engine_id: 4, item_id: 7, name: 'manual.pdf', locator, format: 'pdf', status: 'active', generation: revision },
         { engine_id: 4, item_id: 8, name: 'design.pdf', locator: secondLocator, status: 'active', generation: secondRevision }
       ] : [], page: { limit: 20, has_more: false, next_cursor: null }, service_version: 'fixture' })
     }
@@ -53,11 +59,12 @@ async function visit(page, permissions, lang = 'zh-cn') {
     if (['/api/v1/meta/resource-tree/4', '/api/v1/meta/resource-tree/4/node'].includes(path)) return reply({
       id: tree, locator: tree, label: '业务文档', type: 'root', hasChildren: true, loaded: true, children: [
         { id: locator, locator, type: 'object', label: 'manual.pdf', path: 'business/manual.pdf', metadata: { item_id: 7, format: 'pdf' }, children: [] }
+        , { id: textLocator, locator: textLocator, type: 'object', label: 'manual.md', path: 'business/manual.md', metadata: { item_id: 9, format: 'markdown' }, children: [] }
       ]
     })
-    if (method === 'POST' && [source, generation + '/refresh'].includes(path)) {
+    if (method === 'POST' && [source, generation + '/refresh', textSource + '/text-link', textGeneration + '/refresh'].includes(path)) {
       linked = true
-      return reply({ generation: revision })
+      return reply({ generation: format === 'markdown' ? textRevision : revision })
     }
     if (method === 'POST' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/search$/.test(path) && req.postDataJSON().query === '巡检') {
       if (!linked && path.includes('/9007199254740993/')) return reply([])
@@ -66,11 +73,20 @@ async function visit(page, permissions, lang = 'zh-cn') {
         { generation: secondRevision, part: 0, page: 3, text: '设计阶段应保留巡检记录和风险处置说明。', engine_id: 4, item_id: 8 }
       ])
     }
+    if (method === 'POST' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/search$/.test(path) && req.postDataJSON().query === 'Markdown') {
+      return format === 'markdown' && linked ? reply([
+        { generation: textRevision, part: 0, line_start: 1, line_end: 2, text: 'Markdown 文档中的巡检说明。', engine_id: 4, item_id: 9, format: 'markdown' }
+      ]) : reply([])
+    }
+    if (method === 'GET' && path.endsWith('/text-generations/' + textRevision + '/citations/0')) {
+      if (state.denied) return reply({}, 403)
+      return reply({ generation: textRevision, part: 0, line_start: 1, line_end: 2, text: 'Markdown 文档中的巡检说明。' })
+    }
     if (method === 'GET' && path.endsWith('/citations/0')) {
       if (state.denied) return reply({}, 403)
       return route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4\n%%EOF' })
     }
-    if (method === 'DELETE' && path === generation) {
+    if (method === 'DELETE' && [generation, textGeneration].includes(path)) {
       linked = false
       return route.fulfill({ status: 204 })
     }
@@ -81,11 +97,11 @@ async function visit(page, permissions, lang = 'zh-cn') {
   return state
 }
 
-async function choose(page) {
+async function choose(page, name = 'manual.pdf') {
   await button(page, '选择文档').click()
   await page.getByText('请选择存储引擎').click()
   await page.getByRole('option', { name: /业务文档/ }).click()
-  await page.getByText('manual.pdf', { exact: true }).first().click()
+  await page.getByText(name, { exact: true }).first().click()
   await button(page, '选用文档').click()
 }
 
@@ -145,6 +161,31 @@ test('reader cannot index and a denied citation discards prior passages', async 
   await button(page, '回看原文').first().click()
   await expect(page.getByText(/操作未获授权/)).toBeVisible()
   await expect(page.locator('article, iframe')).toHaveCount(0)
+  expect(state.unexpected).toEqual([])
+})
+
+test('maintainer links and cites a Markdown document with line locations', async ({ page }) => {
+  const state = await visit(page, [create, read, 'knowledge.library.update', meta], 'zh-cn', 'markdown')
+  await button(page, '新建知识库').click()
+  await page.getByRole('dialog').getByRole('textbox').fill('Markdown 手册')
+  await button(page, '创建').click()
+  await expect(page.getByRole('heading', { name: 'Markdown 手册' })).toBeVisible()
+  await choose(page, 'manual.md')
+  await confirm(page, '关联文档')
+  await expect(page.getByText(/索引已建立/)).toBeVisible()
+  await page.getByPlaceholder('输入关键词，检索当前知识库').fill('Markdown')
+  await button(page, '检索').click()
+  await expect(page.getByText('Markdown 文档中的巡检说明。')).toBeVisible()
+  await expect(page.getByText('第 1-2 行')).toBeVisible()
+  await button(page, '回看原文').click()
+  await expect(page.getByRole('dialog')).toContainText('Markdown 文档中的巡检说明。')
+  await page.keyboard.press('Escape')
+  await confirm(page, '刷新索引')
+  await confirm(page, '解除关联')
+  expect(state.calls).toContain('POST ' + textSource + '/text-link')
+  expect(state.calls).toContain('GET ' + textGeneration + '/citations/0')
+  expect(state.calls).toContain('POST ' + textGeneration + '/refresh')
+  expect(state.calls).toContain('DELETE ' + textGeneration)
   expect(state.unexpected).toEqual([])
 })
 

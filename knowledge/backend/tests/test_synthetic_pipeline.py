@@ -47,11 +47,12 @@ class _MemoryDatabase:
 
     async def execute(self, statement, params=()):
         if statement.startswith("INSERT INTO pdf_generation"):
-            tenant, library, engine, item, generation, digest, profile = params
+            tenant, library, engine, item, generation, digest, source_format, profile = params
             self.rows[generation] = {
                 "key": (tenant, library, engine, item),
                 "generation": generation,
                 "digest": digest,
+                "source_format": source_format,
                 "profile": profile,
                 "model_version": None,
                 "deployment": None,
@@ -83,12 +84,15 @@ class _MemoryDatabase:
             if row["state"] == "building":
                 row["state"] = "retired"
             return _Result(rowcount=1)
-        if statement.startswith("SELECT generation,digest,profile,model_version,deployment"):
+        if statement.startswith("SELECT generation,digest,source_format,profile,model_version,deployment"):
             key = params
             for row in self.rows.values():
                 if row["key"] == key and row["state"] == "active":
                     return _Result(
-                        (row["generation"], row["digest"], row["profile"], row["model_version"], row["deployment"])
+                        (
+                            row["generation"], row["digest"], row["source_format"], row["profile"],
+                            row["model_version"], row["deployment"]
+                        )
                     )
             return _Result()
         if statement.startswith("SELECT parts FROM pdf_generation"):
@@ -105,11 +109,11 @@ class _MemoryDatabase:
             if row and row["key"] == key and row["state"] == state:
                 return _Result((1,))
             return _Result()
-        if statement.startswith("SELECT generation,engine,item,digest FROM pdf_generation"):
+        if statement.startswith("SELECT generation,engine,item,digest,source_format FROM pdf_generation"):
             tenant, library = params
             return _Result(
                 rows=tuple(
-                    (row["generation"], row["key"][2], row["key"][3], row["digest"])
+                    (row["generation"], row["key"][2], row["key"][3], row["digest"], row["source_format"])
                     for row in self.rows.values()
                     if row["key"][:2] == (tenant, library) and row["state"] == "active"
                 )

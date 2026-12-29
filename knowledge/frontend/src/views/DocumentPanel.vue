@@ -31,7 +31,7 @@
     </section>
     <el-dialog v-model="picking" destroy-on-close :title="t('knowledge.choose')" width="min(640px, 96vw)">
       <el-form label-position="top">
-        <ResourceTreePicker v-model="draft" mode="item" :engine-filter="rustfs" :selectable-filter="pdf"
+      <ResourceTreePicker v-model="draft" mode="item" :engine-filter="rustfs" :selectable-filter="selectableDocument"
           :engine-label="t('knowledge.engine')" :engine-placeholder="t('knowledge.engineHint')"
           :title="t('knowledge.metadata')" :search-placeholder="t('knowledge.find')"
           :search-empty-text="t('knowledge.noSource')" :show-selection-summary="false" tree-height="300px" />
@@ -59,7 +59,7 @@
     <article v-for="hit in hits" :key="hit.engine_id + ':' + hit.item_id + ':' + hit.generation + ':' + hit.part">
       <div class="row">
         <div>
-          <el-tag>{{ t('knowledge.page', { page: hit.page }) }}</el-tag>
+          <el-tag>{{ hit.page != null ? t('knowledge.page', { page: hit.page }) : t('knowledge.lines', { start: hit.line_start, end: hit.line_end }) }}</el-tag>
           <small class="hit-source">{{ hitSource(hit) }}</small>
         </div>
         <el-button type="primary" link :disabled="busy" @click="open(hit)">{{ t('knowledge.citation') }}</el-button>
@@ -77,6 +77,10 @@
     <el-dialog :model-value="!!pdfUrl" :title="t('knowledge.citation')" width="min(960px, 96vw)"
                destroy-on-close @close="closePdf">
       <iframe v-if="pdfUrl" :src="pdfUrl" :title="t('knowledge.citation')" />
+    </el-dialog>
+    <el-dialog :model-value="!!textCitation" :title="t('knowledge.citation')" width="min(760px, 96vw)"
+               destroy-on-close @close="textCitation = ''">
+      <p class="citation-text">{{ textCitation }}</p>
     </el-dialog>
   </div>
 </template>
@@ -97,10 +101,12 @@ const canEdit = computed(() => auth.hasPermission('knowledge.library.update'))
 const scope = createLatestRequestScope(), documentsScope = createLatestRequestScope()
 const draft = ref(null), selection = ref(null), picking = ref(false)
 const query = ref(''), message = ref(''), failed = ref(false), busy = ref(false)
-const hits = ref([]), pdfUrl = ref(''), generation = ref('')
+const hits = ref([]), pdfUrl = ref(''), textCitation = ref(''), generation = ref('')
 const documents = ref([]), documentCursor = ref(null), documentsLoading = ref(false), documentsFailed = ref(false)
 const rustfs = engine => engine.engine_type === 'rustfs'
-const pdf = (node, { locator }) => locator.type === 'object' && node.metadata?.format === 'pdf'
+const supportedFormats = new Set(['pdf', 'text', 'markdown'])
+const selectableDocument = (node, { locator }) => locator.type === 'object' && supportedFormats.has(node.metadata?.format)
+const selectionFormat = selection => selection?.resource?.format || selection?.raw?.node?.metadata?.format || 'pdf'
 function choose() {
   draft.value = null
   picking.value = true
@@ -109,6 +115,7 @@ function select() {
   if (!draft.value) return
   scope.invalidate()
   closePdf()
+  textCitation.value = ''
   selection.value = draft.value
   query.value = message.value = generation.value = ''
   hits.value = []
@@ -117,9 +124,11 @@ function select() {
 function selectListed(document) {
   scope.invalidate()
   closePdf()
+  textCitation.value = ''
   selection.value = {
     identity: { locator: document.locator },
-    display: { label: document.name, engine_name: t('knowledge.engineNumber', { id: document.engine_id }), path: document.name }
+    display: { label: document.name, engine_name: t('knowledge.engineNumber', { id: document.engine_id }), path: document.name },
+    resource: { format: document.format || 'pdf' }
   }
   query.value = message.value = ''
   generation.value = document.generation || ''
@@ -146,6 +155,10 @@ function closePdf() {
   if (pdfUrl.value) URL.revokeObjectURL(pdfUrl.value.split('#')[0])
   pdfUrl.value = ''
 }
+function closeCitation() {
+  closePdf()
+  textCitation.value = ''
+}
 async function run(action, work) {
   if (!selection.value || busy.value) return
   const path = documentPath(props.library, selection.value.identity.locator)
@@ -162,12 +175,14 @@ async function execute(action, path, work, onSuccess) {
   busy.value = true
   message.value = ''
   failed.value = false
-  closePdf()
+  closeCitation()
   if (action !== 'citation') hits.value = []
   try {
     const result = await scope.request(options => work(path, options))
     if (!scope.current(ticket)) return
-    if (action === 'citation') {
+    if (action === 'citation' && result.kind === 'text') {
+      textCitation.value = result.text
+    } else if (action === 'citation') {
       if (result.blob.type !== 'application/pdf') throw new Error('invalid_pdf')
       pdfUrl.value = URL.createObjectURL(result.blob) + '#page=' + result.page
     } else if (action === 'search') {
@@ -192,9 +207,12 @@ async function confirm() {
   pending.value = ''
   if (!action || !canEdit.value) return
   await run(action, (path, options) => {
-    const revision = path + '/generations/' + encodeURIComponent(generation.value)
+    const text = ['text', 'markdown'].includes(selectionFormat(selection.value))
+    const collection = text ? '/text-generations/' : '/generations/'
+    const revision = path + collection + encodeURIComponent(generation.value)
     if (action === 'unlink') return libraries.delete(revision, options)
-    return libraries.post(action === 'link' ? path : revision + '/refresh', null, { ...options, timeout: 120000 })
+    const target = action === 'link' && text ? path + '/text-link' : action === 'link' ? path : revision + '/refresh'
+    return libraries.post(target, null, { ...options, timeout: 120000 })
   })
 }
 function search() {
@@ -203,6 +221,12 @@ function search() {
 }
 function open(hit) {
   const path = documentPathFromIds(props.library, hit.engine_id, hit.item_id)
+  if (['text', 'markdown'].includes(hit.format)) {
+    return execute('citation', path, async (path, options) => {
+      const result = await libraries.get(path + '/text-generations/' + encodeURIComponent(hit.generation) + '/citations/' + hit.part, options)
+      return { kind: 'text', text: result.text }
+    })
+  }
   return execute('citation', path, async (path, options) => ({
     blob: await libraries.get(path + '/generations/' + encodeURIComponent(hit.generation) + '/citations/' + hit.part,
       { ...options, responseType: 'blob' }),
@@ -217,12 +241,13 @@ onMounted(() => loadDocuments(true))
 watch(() => props.library, () => {
   scope.invalidate()
   closePdf()
+  textCitation.value = ''
   selection.value = null
   generation.value = ''
   hits.value = []
   loadDocuments(true)
 })
-onBeforeUnmount(() => { scope.dispose(); documentsScope.dispose(); closePdf() })
+onBeforeUnmount(() => { scope.dispose(); documentsScope.dispose(); closeCitation() })
 </script>
 <style scoped>
 .panel { border-top: 1px solid var(--addp-border-color); margin-top: 18px; padding-top: 20px; }

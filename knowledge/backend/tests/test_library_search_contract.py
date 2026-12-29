@@ -33,8 +33,8 @@ class _Database:
 
     async def execute(self, statement, params=()):
         self.statements.append(statement)
-        if statement.startswith("SELECT generation,engine,item,digest FROM pdf_generation"):
-            return _Result(rows=((self.generation, 4, 7, "a" * 64),))
+        if statement.startswith("SELECT generation,engine,item,digest,source_format FROM pdf_generation"):
+            return _Result(rows=((self.generation, 4, 7, "a" * 64, "pdf"),))
         if statement.startswith("SELECT parts FROM pdf_generation"):
             return _Result((self.document_parts,))
         if statement.startswith("SELECT 1 FROM pdf_generation"):
