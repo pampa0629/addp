@@ -43,12 +43,19 @@ class _Access:
         self.protection = SimpleNamespace(enabled=True)
         self.protection_calls = []
         self.read_calls = 0
+        self.revoked = False
 
     async def current_digest(self, doc, operation):
         return self.digest
 
     async def require_library(self, doc, operation):
         return None
+
+    async def authorize_document(self, doc, allowed_formats):
+        self.authorize_formats = tuple(allowed_formats)
+        if self.revoked:
+            raise PermissionError("source revoked")
+        return "pdf"
 
     async def require_protected_generation(self, doc, generation):
         self.protection_calls.append(generation)
@@ -77,6 +84,9 @@ class TestProtectedPdfCitationContract(unittest.IsolatedAsyncioTestCase):
         async def parse(check, read, digest):
             await check()
             self.assertEqual(await read(), data)
+            # The reader protocol may request the snapshot more than once.
+            # Knowledge must serve the already-authorized bytes each time.
+            self.assertEqual(await read(), data)
             self.assertEqual(digest, sha256(data).hexdigest())
             return parts
 
@@ -87,7 +97,24 @@ class TestProtectedPdfCitationContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(content, b"protected-1")
         self.assertEqual(location, {"type": "protected-text", "page": 2, "source_hash": "a" * 64})
         self.assertEqual(access.protection_calls, [generation])
-        self.assertEqual(access.read_calls, 2)
+        self.assertEqual(access.read_calls, 1)
+
+    async def test_open_rechecks_meta_and_generation_before_delivery(self):
+        data = b"%PDF-1.4\nfirst\n"
+        generation = uuid4()
+        parts = [{"text": "first", "location": {"type": "pdf", "page": 1, "source_hash": "a" * 64}}]
+        access = _Access(data)
+
+        async def parse(check, read, digest):
+            await check()
+            self.assertEqual(await read(), data)
+            access.revoked = True
+            return parts
+
+        service = Knowledge(_Database(generation, parts, access.digest), parse, None, "", object())
+        with self.assertRaises(PermissionError):
+            await service.open(access, Citation(Document(1, 2, 4, 7), generation, 0))
+        self.assertEqual(access.read_calls, 1)
 
     async def test_open_rejects_protection_output_without_requested_part(self):
         data = b"%PDF-1.4\nfirst\n"
