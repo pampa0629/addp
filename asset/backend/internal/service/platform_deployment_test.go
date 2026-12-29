@@ -92,6 +92,17 @@ func TestInstalledAssetCategories(t *testing.T) {
 			t.Fatal(err)
 		}
 		check("/data-apps/" + resourceID)
+		tileResourceID := "53"
+		if err := db.Model(&models.Authorization{}).Where("application_id=?", app.ID).Updates(map[string]any{
+			"target_module": "service", "target_resource_type": "tile_service", "target_resource_id": tileResourceID,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		check("/module-ui/onemap/")
+		accessStatus, err := apps.ConsumerStatus(77, 12, asset.ID)
+		if err != nil || accessStatus.Status != models.AuthorizationStatusEffective || accessStatus.OpenPath != "/module-ui/onemap/" || accessStatus.TargetResourceType != "tile_service" || accessStatus.TargetResourceID != tileResourceID {
+			t.Fatalf("tile consumer status: %+v err=%v", accessStatus, err)
+		}
 		ratings := NewRatingService(db)
 		t.Run("RatingCreateOnce", func(t *testing.T) {
 			first, err := ratings.Create(77, 12, asset.ID, &RatingWriteReq{Score: 4, Tags: []string{"content"}})

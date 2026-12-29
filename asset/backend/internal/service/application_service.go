@@ -53,18 +53,24 @@ type ApplicationListParams struct {
 // ApplicationWithAuth 带资产名称和关联授权信息的申请记录（列表/详情展示用）
 type ApplicationWithAuth struct {
 	models.Application
-	AssetName     string     `json:"asset_name"`
-	AssetTypeCode string     `json:"asset_type_code"`
-	AuthID        *int64     `json:"auth_id,omitempty"`
-	AuthStatus    *string    `json:"auth_status,omitempty"`
-	AuthExpiresAt *time.Time `json:"auth_expires_at,omitempty"`
-	AuthRevokedAt *time.Time `json:"auth_revoked_at,omitempty"`
-	OpenPath      string     `json:"open_path,omitempty"`
+	AssetName          string     `json:"asset_name"`
+	AssetTypeCode      string     `json:"asset_type_code"`
+	AuthID             *int64     `json:"auth_id,omitempty"`
+	AuthStatus         *string    `json:"auth_status,omitempty"`
+	AuthExpiresAt      *time.Time `json:"auth_expires_at,omitempty"`
+	AuthRevokedAt      *time.Time `json:"auth_revoked_at,omitempty"`
+	OpenPath           string     `json:"open_path,omitempty"`
+	TargetModule       string     `json:"target_module,omitempty"`
+	TargetResourceType string     `json:"target_resource_type,omitempty"`
+	TargetResourceID   string     `json:"target_resource_id,omitempty"`
 }
 
 type ConsumerAccessStatus struct {
-	Status   string `json:"status" enums:"none,pending,fulfilling,effective,revoking"`
-	OpenPath string `json:"open_path,omitempty"`
+	Status             string `json:"status" enums:"none,pending,fulfilling,effective,revoking"`
+	OpenPath           string `json:"open_path,omitempty"`
+	TargetModule       string `json:"target_module,omitempty"`
+	TargetResourceType string `json:"target_resource_type,omitempty"`
+	TargetResourceID   string `json:"target_resource_id,omitempty"`
 }
 
 // ============================================================
@@ -173,16 +179,18 @@ func (s *ApplicationService) ConsumerStatus(tenantID uint, applicantID, assetID 
 		switch authorization.Status {
 		case models.AuthorizationStatusEffective:
 			if authorization.ExpiresAt == nil || authorization.ExpiresAt.After(time.Now()) {
-				result := &ConsumerAccessStatus{Status: models.AuthorizationStatusEffective}
+				result := &ConsumerAccessStatus{Status: models.AuthorizationStatusEffective, TargetModule: authorization.TargetModule, TargetResourceType: authorization.TargetResourceType, TargetResourceID: authorization.TargetResourceID}
 				if authorization.TargetModule == "workbench" && authorization.TargetResourceType == "data_application" {
 					result.OpenPath = "/data-apps/" + authorization.TargetResourceID
+				} else if authorization.TargetModule == "service" && authorization.TargetResourceType == "tile_service" {
+					result.OpenPath = "/module-ui/onemap/"
 				}
 				return result, nil
 			}
 		case models.AuthorizationStatusPending:
-			return &ConsumerAccessStatus{Status: "fulfilling"}, nil
+			return &ConsumerAccessStatus{Status: "fulfilling", TargetModule: authorization.TargetModule, TargetResourceType: authorization.TargetResourceType, TargetResourceID: authorization.TargetResourceID}, nil
 		case models.AuthorizationStatusRevocationPending:
-			return &ConsumerAccessStatus{Status: "revoking"}, nil
+			return &ConsumerAccessStatus{Status: "revoking", TargetModule: authorization.TargetModule, TargetResourceType: authorization.TargetResourceType, TargetResourceID: authorization.TargetResourceID}, nil
 		}
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
@@ -223,8 +231,13 @@ func (s *ApplicationService) applicationsWithAuth() *gorm.DB {
 			auth.status AS auth_status,
 			auth.expires_at AS auth_expires_at,
 			auth.revoked_at AS auth_revoked_at,
-			CASE WHEN auth.status = 'effective' AND auth.target_module = 'workbench' AND auth.target_resource_type = 'data_application'
-			     THEN CONCAT('/data-apps/', auth.target_resource_id) ELSE '' END AS open_path`).
+			CASE
+			     WHEN auth.status = 'effective' AND auth.target_module = 'workbench' AND auth.target_resource_type = 'data_application'
+			       THEN CONCAT('/data-apps/', auth.target_resource_id)
+			     WHEN auth.status = 'effective' AND auth.target_module = 'service' AND auth.target_resource_type = 'tile_service'
+			       THEN '/module-ui/onemap/'
+			     ELSE '' END AS open_path,
+			auth.target_module, auth.target_resource_type, auth.target_resource_id`).
 		Joins("LEFT JOIN asset.assets a ON a.id = app.asset_id").
 		Joins("LEFT JOIN asset.type_definitions td ON td.id = a.type_id").
 		Joins("LEFT JOIN asset.authorizations auth ON auth.application_id = app.id")

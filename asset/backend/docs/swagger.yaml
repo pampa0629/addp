@@ -195,6 +195,12 @@ definitions:
         - effective
         - revoking
         type: string
+      target_module:
+        type: string
+      target_resource_id:
+        type: string
+      target_resource_type:
+        type: string
     type: object
   github_com_addp_asset_internal_service.CreateAssetCategoryRequest:
     properties:

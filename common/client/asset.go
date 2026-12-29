@@ -86,7 +86,18 @@ type AssetSummary struct {
 type AssetDetail struct {
 	AssetSummary
 	Components []AssetComponent `json:"components"`
+	Offerings  []AssetOffering  `json:"offerings"`
 	ExtFields  json.RawMessage  `json:"ext_fields"`
+}
+
+type AssetOffering struct {
+	OfferingKey         string `json:"offering_key"`
+	ProviderModule      string `json:"provider_module"`
+	ResourceType        string `json:"resource_type"`
+	ResourceIdentity    string `json:"resource_identity"`
+	ResourceVersion     string `json:"resource_version"`
+	ContractFingerprint string `json:"contract_fingerprint"`
+	Status              string `json:"status"`
 }
 
 type AssetComponent struct {
@@ -123,27 +134,33 @@ type AssetStatsResponse struct {
 }
 
 type ApplicationRequest struct {
-	ID            int64             `json:"id"`
-	TenantID      int64             `json:"tenant_id"`
-	AssetID       int64             `json:"asset_id"`
-	AssetName     string            `json:"asset_name"`
-	ApplicantID   int64             `json:"applicant_id"`
-	Reason        string            `json:"reason"`
-	DurationDay   int               `json:"duration_day"`
-	Status        ApplicationStatus `json:"status"`
-	ReviewNote    string            `json:"review_note"`
-	CreatedAt     string            `json:"created_at"`
-	UpdatedAt     string            `json:"updated_at"`
-	AuthID        *int64            `json:"auth_id,omitempty"`
-	AuthStatus    string            `json:"auth_status,omitempty"`
-	AuthExpiresAt string            `json:"auth_expires_at,omitempty"`
-	AuthRevokedAt string            `json:"auth_revoked_at,omitempty"`
-	OpenPath      string            `json:"open_path,omitempty"`
+	ID                 int64             `json:"id"`
+	TenantID           int64             `json:"tenant_id"`
+	AssetID            int64             `json:"asset_id"`
+	AssetName          string            `json:"asset_name"`
+	ApplicantID        int64             `json:"applicant_id"`
+	Reason             string            `json:"reason"`
+	DurationDay        int               `json:"duration_day"`
+	Status             ApplicationStatus `json:"status"`
+	ReviewNote         string            `json:"review_note"`
+	CreatedAt          string            `json:"created_at"`
+	UpdatedAt          string            `json:"updated_at"`
+	AuthID             *int64            `json:"auth_id,omitempty"`
+	AuthStatus         string            `json:"auth_status,omitempty"`
+	AuthExpiresAt      string            `json:"auth_expires_at,omitempty"`
+	AuthRevokedAt      string            `json:"auth_revoked_at,omitempty"`
+	OpenPath           string            `json:"open_path,omitempty"`
+	TargetModule       string            `json:"target_module,omitempty"`
+	TargetResourceType string            `json:"target_resource_type,omitempty"`
+	TargetResourceID   string            `json:"target_resource_id,omitempty"`
 }
 
 type AssetConsumerAccessStatus struct {
-	Status   string `json:"status"`
-	OpenPath string `json:"open_path,omitempty"`
+	Status             string `json:"status"`
+	OpenPath           string `json:"open_path,omitempty"`
+	TargetModule       string `json:"target_module,omitempty"`
+	TargetResourceType string `json:"target_resource_type,omitempty"`
+	TargetResourceID   string `json:"target_resource_id,omitempty"`
 }
 
 type CreateApplicationRequest struct {
