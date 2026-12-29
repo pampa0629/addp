@@ -57,6 +57,12 @@ class _Access:
         self.calls = 0
         self.fail_after = fail_after
 
+    async def authorize_document(self, doc, allowed_formats):
+        self.calls += 1
+        if self.fail_after is not None and self.calls > self.fail_after:
+            raise PermissionError("source revoked")
+        return "pdf"
+
     async def current_digest(self, doc, operation):
         self.calls += 1
         if self.fail_after is not None and self.calls > self.fail_after:
@@ -120,6 +126,20 @@ class TestLibrarySearchContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hits[0].text, "protected text")
         self.assertEqual(access.calls, 2)
         self.assertEqual(sum(statement.startswith("SELECT parts FROM") for statement in db.statements), 1)
+
+    async def test_library_search_does_not_reopen_original_source(self):
+        generation = uuid4()
+        db = _Database(generation, _parts())
+        index = _Index([f"{generation.hex}_0"])
+        access = _Access("a" * 64)
+
+        async def unexpected_source_read(*args, **kwargs):
+            raise AssertionError("library search must use Meta authorization without source reads")
+
+        access.current_digest = unexpected_source_read
+        hits = await Knowledge(db, None, None, "", index).search_library(access, 1, 9, "query")
+
+        self.assertEqual(len(hits), 1)
 
 
 if __name__ == "__main__":

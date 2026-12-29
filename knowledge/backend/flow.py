@@ -64,6 +64,10 @@ class Access(Protocol):
 
     async def require_library(self, doc: Document, operation: Literal["index", "read"]) -> None: ...
 
+    async def authorize_document(self, doc: Document, allowed_formats) -> str:
+        """Recheck Meta catalog visibility without reading source bytes."""
+        ...
+
     async def current_digest(self, doc: Document, operation: Literal["index", "read"]) -> str:
         """Recheck action, current content grant and protection, or raise PermissionError."""
         ...
@@ -397,9 +401,10 @@ class Knowledge:
                 continue
             if generation not in loaded:
                 try:
-                    # This check performs the request-bound library, source and
-                    # protection revalidation before any plaintext is fetched.
-                    await self._require(access, doc, generation, digest, "active", source_format)
+                    # Meta rechecks the current catalog grant and canonical
+                    # format. Search must not reopen every original document.
+                    if await access.authorize_document(doc, (source_format,)) != source_format:
+                        raise PermissionError("source format changed")
                 except (PermissionError, ValueError):
                     denied.add(generation)
                     continue
@@ -428,13 +433,14 @@ class Knowledge:
                 )
             )
 
-        # Recheck every generation immediately before delivery. A source grant
-        # can be withdrawn after the initial parts load, so stale plaintext is
-        # filtered from the response even though it was held only in memory.
+        # Recheck every generation immediately before delivery. Meta remains the
+        # source of current catalog visibility, while source bytes are not read
+        # again for every candidate.
         valid = set()
         for generation, (doc, digest, _, source_format) in loaded.items():
             try:
-                await self._require(access, doc, generation, digest, "active", source_format)
+                if await access.authorize_document(doc, (source_format,)) != source_format:
+                    raise PermissionError("source format changed")
             except (PermissionError, ValueError):
                 continue
             valid.add(generation)
