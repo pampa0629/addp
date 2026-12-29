@@ -61,13 +61,13 @@ def context(member, tenant, permissions, organization=None):
     }
 
 
-def item(item_id=7):
+def item(item_id=7, item_type="object"):
     path = PATH if item_id == 7 else PATH_2
     return {
         "id": item_id,
         "tenant_id": 1,
         "engine_id": 4,
-        "item_type": "object",
+        "item_type": item_type,
         "full_name": path,
         "attributes": {
             "schema_version": 1,
@@ -324,9 +324,11 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         if (host, path) == ("system.invalid", "/api/v1/system/knowledge/source-stream"):
             item_id = int(request.url.params["item_id"])
             paths = {7: PATH, 8: PATH_2}
+            item_types = {7: "object", 8: "file"}
             data = {7: self.data, 8: b"%PDF-1.4\nSaturday"}[item_id]
             self.assertEqual(request.url.params["storage_ref"], paths[item_id])
             self.assertIn("addp://engine/4/path/", request.url.params["locator"])
+            self.assertIn(f"type={item_types[item_id]}&item_id={item_id}", request.url.params["locator"])
             self.assertIn(f"item_id={item_id}", request.url.params["locator"])
             if self.unavailable:
                 return httpx.Response(503)
@@ -345,7 +347,7 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             if self.revoke_meta_after and self.meta_item_requests > 1:
                 return httpx.Response(403)
             if item_id in (7, 8):
-                return httpx.Response(200, json=item(item_id))
+                return httpx.Response(200, json=item(item_id, "file" if item_id == 8 else "object"))
             return httpx.Response(404)
         if (host, path) == ("manager.invalid", "/api/v1/manager/engines"):
             self.manager_requests += 1
@@ -601,6 +603,23 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
 
         await self.call(1, "DELETE", self.library + "/readers/2", 204)
         await self.call(2, "POST", self.library + "/search", 403, json={"query": "day"})
+
+    async def test_file_storage_uses_library_and_source_permissions(self):
+        file_path = self.library + "/engines/4/items/8"
+        link = await self.call(1, "POST", file_path, 201)
+        generation = file_path + "/generations/" + link.json()["generation"]
+
+        await self.call(1, "PUT", self.library + "/readers/2", 204)
+        self.allowed.add(2)
+        hits = (await self.call(2, "POST", self.library + "/search", 200, json={"query": "Saturday"})).json()
+        self.assertEqual(
+            {(hit["engine_id"], hit["item_id"], hit["text"]) for hit in hits},
+            {(4, 8, "Saturday")},
+        )
+        self.assertEqual((await self.call(2, "GET", generation + "/citations/0", 200)).content, b"%PDF-1.4\nSaturday")
+
+        self.allowed.remove(2)
+        await self.call(2, "GET", generation + "/citations/0", 403)
 
     async def test_empty_candidates_skip_plaintext_and_recheck_source(self):
         await self.classic()
