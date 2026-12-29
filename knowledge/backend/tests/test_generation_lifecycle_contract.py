@@ -179,6 +179,7 @@ class _Access:
     def __init__(self, reader):
         self.reader = reader
         self.digest = hashlib.sha256(PDF).hexdigest()
+        self.read_calls = 0
         self.user = AuthorizationContext(principal_id=11, tenant_id=1, tenant_membership_id=21)
 
     async def require_library(self, doc, operation):
@@ -188,6 +189,7 @@ class _Access:
         return self.digest
 
     async def read(self, doc, operation="read"):
+        self.read_calls += 1
         return await self.reader.read(
             token="synthetic-user", locator=LOCATOR, storage_ref=STORAGE_REF, source_format="pdf"
         )
@@ -240,6 +242,31 @@ class TestGenerationLifecycleContract(unittest.IsolatedAsyncioTestCase):
             "handle_async_request",
             new=httpx.MockTransport(remote).handle_async_request,
         )
+
+    async def test_parser_reuses_one_authorized_source_snapshot(self):
+        index = _MemoryIndex(self.db)
+
+        async def parser(check, read, digest):
+            await check()
+            first = await read()
+            second = await read()
+            self.assertEqual(first, second)
+            self.assertEqual(hashlib.sha256(first).hexdigest(), digest)
+            return [
+                {
+                    "text": "single source snapshot",
+                    "location": {
+                        "type": "pdf",
+                        "page": 1,
+                        "bbox": [0, 0, 1, 1],
+                        "source_hash": digest,
+                    },
+                }
+            ]
+
+        with self._reader_transport():
+            await Knowledge(self.db, parser, None, "", index).link(self.access, self.doc)
+        self.assertEqual(self.access.read_calls, 1)
 
     async def test_failed_generation_is_retained_and_retry_publishes_new_active_generation(self):
         index = _MemoryIndex(self.db)

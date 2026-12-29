@@ -268,11 +268,16 @@ class Knowledge:
         self, access: Access, doc: Document, source_format: str, *, replacing: UUID | None = None
     ) -> UUID:
         require_user(access, doc)
-        digest = (
-            await access.current_digest(doc, "index")
+        # Read one authorized source snapshot for this association.  The
+        # parser may request the payload repeatedly, but those requests must
+        # reuse the same bytes.  Boundary checks below still revalidate the
+        # current source digest and generation before publication.
+        source_data = (
+            await access.read(doc, "index")
             if source_format == "pdf"
-            else await access.current_digest_for(doc, "index", (source_format,))
+            else await access.read_for(doc, "index", (source_format,))
         )
+        digest = sha256(source_data).hexdigest()
         generation = uuid4()
         async with self.db.transaction():
             if replacing is not None:
@@ -293,11 +298,14 @@ class Knowledge:
             await self._require(access, doc, generation, digest, "building", source_format)
 
         try:
+            async def read_authorized_source():
+                return source_data
+
             if source_format == "pdf":
-                parts = await self.parser(check, lambda: access.read(doc, "index"), digest)
+                parts = await self.parser(check, read_authorized_source, digest)
             else:
                 parts = parse_document_text(
-                    await access.read_for(doc, "index", (source_format,)),
+                    source_data,
                     digest,
                     FormatFacts(source_format, "document", "single"),
                 )
