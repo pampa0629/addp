@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-async function browserTabs(t) {
+async function browserTabs(t, { delayRotationBroadcastMs = 0, delayTokenResponseMs = 0 } = {}) {
   const channels = new Set()
+  const storage = new Map()
   let lock = Promise.resolve()
   const browserWindow = new EventTarget()
   browserWindow.self = browserWindow
@@ -12,13 +13,27 @@ async function browserTabs(t) {
     addEventListener(_name, listener) { this.listener = listener }
     postMessage(message) {
       for (const other of channels) {
-        if (other !== this) queueMicrotask(() => other.listener?.({ data: message }))
+        if (other === this) continue
+        const deliver = () => other.listener?.({ data: message })
+        if (message.type === 'token') {
+          const delay = message.requestId ? delayTokenResponseMs : delayRotationBroadcastMs
+          if (delay > 0) {
+            setTimeout(deliver, delay)
+            continue
+          }
+        }
+        queueMicrotask(deliver)
       }
     }
     close() { channels.delete(this) }
   }
   const globals = {
     window: browserWindow, document: {}, BroadcastChannel: Channel,
+    localStorage: {
+      getItem(key) { return storage.has(key) ? storage.get(key) : null },
+      setItem(key, value) { storage.set(key, String(value)) },
+      removeItem(key) { storage.delete(key) }
+    },
     navigator: { locks: { request(_name, _options, callback) {
       const pending = lock.then(callback)
       lock = pending.catch(() => {})
@@ -87,6 +102,25 @@ test('concurrent forced refreshes share one rotation and all tabs receive its re
   assert.deepEqual(await requests, ['server-replacement', 'server-replacement'])
   assert.equal(refreshes, 1)
   assert.equal(stale.getAccessToken(), 'server-replacement')
+})
+
+test('forced refresh accepts a completed peer rotation when its broadcast is delayed', async t => {
+  const tabs = await browserTabs(t, { delayRotationBroadcastMs: 300, delayTokenResponseMs: 100 })
+  const expiry = Date.now() + 1_200_000
+  let refreshes = 0
+  const refresh = async () => {
+    refreshes++
+    return { access_token: 'server-replacement', expires_in: 900 }
+  }
+  const first = await tabs.tab('old-token', expiry, refresh)
+  const second = await tabs.tab('old-token', expiry, refresh)
+  const requests = Promise.all([
+    first.session.refreshAccessToken({ force: true }),
+    second.session.refreshAccessToken({ force: true })
+  ])
+
+  assert.deepEqual(await requests, ['server-replacement', 'server-replacement'])
+  assert.equal(refreshes, 1)
 })
 
 test('a bootstrap peer reply cannot replace an unrelated active tab token', async t => {

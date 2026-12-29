@@ -11,5 +11,5 @@ async function isolatedSession(t) {
   t.after(() => { session.dispose(); for (const [key, descriptor] of descriptors) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key] } })
   return session
 }
-test('initialization without a peer uses a bounded single wait before refresh', async t => { const session = await isolatedSession(t); const started = performance.now(); assert.equal(await session.initialize(), 'server-token'); assert.ok(performance.now() - started < 140) })
-test('forced refresh without a rotated peer uses a bounded single wait before refresh', async t => { const session = await isolatedSession(t); session.acceptToken('old-token', 900); const started = performance.now(); assert.equal(await session.refreshAccessToken({ force: true }), 'server-token'); assert.ok(performance.now() - started < 90) })
+test('initialization without a peer uses a bounded single wait before refresh', async t => { const session = await isolatedSession(t); const started = performance.now(); assert.equal(await session.initialize(), 'server-token'); assert.ok(performance.now() - started < 340) })
+test('forced refresh without a rotated peer uses a bounded single wait before refresh', async t => { const session = await isolatedSession(t); session.acceptToken('old-token', 900); const started = performance.now(); assert.equal(await session.refreshAccessToken({ force: true }), 'server-token'); assert.ok(performance.now() - started < 290) })
