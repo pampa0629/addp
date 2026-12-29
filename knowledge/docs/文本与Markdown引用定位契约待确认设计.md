@@ -11,7 +11,7 @@ Knowledge 当前已经有 TXT、Markdown 的安全解析器，但公开入库链
 当前代码的职责边界如下。
 
 1. `SourceReader` 已能校验 PDF、TXT、Markdown 的响应长度和编码；允许的格式由 Meta canonical format 显式传入，`storage_ref` 后缀不承担格式识别职责。
-2. `RequestAccess.pdf_target` 仍要求 Meta 数据项是单对象 PDF，并生成 PDF 专用来源目标。
+2. `RequestAccess.pdf_target` 仍要求 Meta 数据项是单文档 PDF，并生成与 `item_type=object` 或 `item_type=file` 对应的来源目标。
 3. `Knowledge.link` 使用 PDF reader 回调，入库前要求每个分块包含 `page`。Reader 提供文字矩形时校验四元 `bbox`，只返回页码时保留 page-only 定位。
 4. `Hit`、`Passage` 和 `LibraryPassage` 都要求 `page`，`bbox` 可为空以表达 Reader 没有文字矩形的原生结果。
 5. `text_parser.parse_text` 生成的是 `line_start` 和 `line_end`，并没有 PDF 页码和坐标。

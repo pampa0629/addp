@@ -54,24 +54,27 @@ def document_target(doc, item, allowed_formats):
             type(item.get(k)) is not int or item[k] != v
             for k, v in (("id", doc.item), ("engine_id", doc.engine), ("tenant_id", doc.tenant))
         )
-        or item.get("item_type") != "object"
+        or item.get("item_type") not in {"object", "file"}
     ):
         raise PermissionError
+    item_type = item["item_type"]
     facts = FormatFacts.from_meta_item(item)
     facts.require_single_document()
     if facts.format not in allowed_formats:
         raise PermissionError
     path = item.get("full_name")
+    segments = path.split("/") if isinstance(path, str) else ()
     if (
         not isinstance(path, str)
         or path.strip() != path
-        or "/" not in path
-        or any(p in ("", ".", "..") for p in path.split("/"))
+        or not segments
+        or (item_type == "object" and len(segments) < 2)
+        or any(p in ("", ".", "..") for p in segments)
         or "\\" in path
         or not path.isprintable()
     ):
         raise PermissionError
-    locator = f"addp://engine/{doc.engine}/path/{quote(path, safe='/')}?type=object&item_id={doc.item}"
+    locator = f"addp://engine/{doc.engine}/path/{quote(path, safe='/')}?type={item_type}&item_id={doc.item}"
     return {"locator": locator, "storage_ref": path, "format": facts.format}
 
 

@@ -7,12 +7,12 @@ from flow import Document
 PATH = "水利/库区 #1.pdf"
 
 
-def item(format_name="pdf", full_name=PATH):
+def item(format_name="pdf", full_name=PATH, item_type="object"):
     return {
         "id": 7,
         "tenant_id": 1,
         "engine_id": 4,
-        "item_type": "object",
+        "item_type": item_type,
         "full_name": full_name,
         "attributes": {
             "schema_version": 1,
@@ -52,6 +52,29 @@ class TestSourceTarget(unittest.TestCase):
     def test_pdf_target_keeps_existing_shape(self):
         target = pdf_target(Document(1, 5, 4, 7), item())
         self.assertEqual(set(target), {"locator", "storage_ref"})
+
+    def test_file_target_keeps_meta_file_locator_for_nfs(self):
+        target = pdf_target(Document(1, 5, 4, 7), item(full_name="docs/manual.pdf", item_type="file"))
+        self.assertEqual(target["storage_ref"], "docs/manual.pdf")
+        self.assertEqual(
+            target["locator"],
+            "addp://engine/4/path/docs/manual.pdf?type=file&item_id=7",
+        )
+
+    def test_file_target_accepts_a_relative_root_file(self):
+        target = pdf_target(Document(1, 5, 4, 7), item(full_name="manual.pdf", item_type="file"))
+        self.assertEqual(target["locator"], "addp://engine/4/path/manual.pdf?type=file&item_id=7")
+        self.assertEqual(target["storage_ref"], "manual.pdf")
+
+    def test_object_target_requires_bucket_and_object_segments(self):
+        with self.assertRaises(PermissionError):
+            pdf_target(Document(1, 5, 4, 7), item(full_name="manual.pdf", item_type="object"))
+
+    def test_target_rejects_non_storage_item_types(self):
+        doc = Document(1, 5, 4, 7)
+        for item_type in ("table", "directory", "", None):
+            with self.subTest(item_type=item_type), self.assertRaises(PermissionError):
+                pdf_target(doc, item(item_type=item_type))
 
 
 if __name__ == "__main__":

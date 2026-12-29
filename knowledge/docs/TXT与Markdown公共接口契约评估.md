@@ -10,19 +10,19 @@
 
 ## 1. 首批能力范围
 
-首批文本能力限定为关联已经存在于 Business、并且已经由 Meta 识别的单对象 DataItem。Knowledge 复用以下既有事实和能力。
+首批文本能力限定为关联已经存在于 Business、并且已经由 Meta 识别的单文档 DataItem。来源可以是公开支持矩阵中的对象或文件适配器。Knowledge 复用以下既有事实和能力。
 
 | 事项 | 首批契约 |
 | --- | --- |
 | 原件归属 | Business 保存唯一原件，Knowledge 不上传和复制原件 |
 | 格式事实 | 使用 Meta canonical `format=text` 或 `format=markdown`、`data_type=document`、`layout=single` |
-| 原件读取 | 通过 System `knowledge/source-stream` 和现有 SourceReader，按当前用户 Bearer 和 locator 读取 |
+| 原件读取 | 通过 System `knowledge/source-stream` 和现有 SourceReader，按当前用户 Bearer、`object`/`file` locator 读取 |
 | 解析能力 | 使用 Common/Meta reader 和 Knowledge 已有 `parse_document_version` 内部适配 |
 | 索引 | 复用现有 Meilisearch、generation、撤权和清理流程 |
 | 推理 | Inference 存在时按既有能力发现接入，缺席时继续使用关键词检索 |
 | 预览 | Manager 作为可选入口，Knowledge 不依赖 Manager 存在 |
 
-文件名、MIME、`storage_ref` 后缀和上传目录不能成为 Knowledge 自己的格式判断来源。Meta facts 不完整、来源版本不明、结构不满足单对象要求时，关联操作拒绝。
+文件名、MIME、`storage_ref` 后缀和上传目录不能成为 Knowledge 自己的格式判断来源。Meta facts 不完整、来源版本不明、结构不满足单文档要求时，关联操作拒绝。
 
 ## 2. 推荐的路由适配
 

@@ -36,6 +36,21 @@ export function isContentStorageEngine(engine) {
   return hasDeclaredStorageCapability(engine) && ['file', 'object'].includes(engineCapabilityFamily(engine))
 }
 
+// Document association needs a visible catalog and a whole-content stream.
+// Keep this decision on the shared capability contract so consumers do not
+// maintain a separate engine-type allowlist.
+export function isDocumentReadableStorageEngine(engine) {
+  const capabilities = parseEngineCapabilities(engine)
+  const storage = capabilities?.storage
+  const semantics = Array.isArray(storage?.semantics)
+    ? storage.semantics.map(value => String(value || '').trim().toLowerCase())
+    : []
+  return isContentStorageEngine(engine) &&
+    hasLiveEngineCatalogCapability(engine) &&
+    storage?.store?.stream_read === true &&
+    semantics.includes('stream_read')
+}
+
 export function supportsQueryLanguage(engine, language) {
   const query = parseEngineCapabilities(engine)?.compute?.query
   const normalizedLanguage = String(language || '').trim().toLowerCase()

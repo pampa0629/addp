@@ -5,6 +5,7 @@ import {
   engineCapabilityFamily,
   hasDeclaredStorageCapability,
   hasLiveEngineCatalogCapability,
+  isDocumentReadableStorageEngine,
   isContentStorageEngine,
   isNativeTableStorageEngine,
   parseEngineCapabilities,
@@ -59,5 +60,34 @@ test('metadata scanning follows native catalog capability rather than engine nam
   assert.equal(hasLiveEngineCatalogCapability({ engine_type: 'postgresql', registration_group: 'tabular', capabilities: { compute: {} } }), false)
   for (const storage of [null, {}, { catalog_model: {}, catalog: { supported: true } }, { catalog_model: {}, catalog: { supported: false, real_time: true } }]) {
     assert.equal(hasLiveEngineCatalogCapability({ capabilities: { storage } }), false)
+  }
+})
+
+test('document-readable storage follows catalog, stream, and semantics capabilities', () => {
+  const objectStorage = {
+    engine_type: 'rustfs',
+    capabilities: {
+      schema_version: 'engine.capabilities/v1',
+      engine_family: 'object',
+      storage: {
+        catalog_model: { path_version: 'catalog.path/v1', root_term: 'bucket' },
+        catalog: { supported: true, real_time: true },
+        store: { stream_read: true },
+        semantics: ['bucket', 'object', 'stream_read']
+      }
+    }
+  }
+  assert.equal(isDocumentReadableStorageEngine(objectStorage), true)
+  assert.equal(isDocumentReadableStorageEngine({ ...objectStorage, engine_type: 'postgresql', capabilities: {
+    ...objectStorage.capabilities, engine_family: 'tabular'
+  } }), false)
+  for (const storage of [
+    { ...objectStorage.capabilities.storage, store: { stream_read: false } },
+    { ...objectStorage.capabilities.storage, semantics: ['bucket', 'object'] },
+    { ...objectStorage.capabilities.storage, catalog: { supported: true, real_time: false } }
+  ]) {
+    assert.equal(isDocumentReadableStorageEngine({ ...objectStorage, capabilities: {
+      ...objectStorage.capabilities, storage
+    } }), false)
   }
 })
