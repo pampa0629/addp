@@ -15,6 +15,12 @@ SPEC.loader.exec_module(MODULE)
 
 
 class CancelClosedPrRunsTest(unittest.TestCase):
+    def test_cleanup_workflow_uses_hourly_sweep_with_manual_override(self):
+        workflow = (SCRIPT.parents[2] / ".github/workflows/cancel-closed-pr-runs.yml").read_text(encoding="utf-8")
+        self.assertIn('    - cron: "0 * * * *"', workflow)
+        self.assertIn("  workflow_dispatch:\n", workflow)
+        self.assertNotIn('    - cron: "*/15 * * * *"', workflow)
+
     def test_selects_only_active_runs_for_same_pr(self):
         pages = [{"workflow_runs": [
             {"id": 10, "status": "queued", "pull_requests": [{"number": 42}]},
