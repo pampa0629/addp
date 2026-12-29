@@ -1827,6 +1827,35 @@ else:
 
 
 class NightlyWorkflowRegistrationTest(unittest.TestCase):
+    def test_main_push_ignores_documentation_and_fast_only_changes(self) -> None:
+        workflows = SCRIPT.parents[2] / ".github/workflows"
+        expected = {
+            "platform-ci.yml",
+            "release-and-t2-gates.yml",
+        }
+        ignored = (
+            "**/*.md",
+            "**/*.mdx",
+            "README*",
+            "CLAUDE.md",
+            "docs/**",
+            ".github/workflows/pr-fast-feedback.yml",
+            "scripts/ci/run-fast-pr-gate.py",
+            "scripts/ci/run-fast-pr-gate_test.py",
+            ".github/workflows/cancel-closed-pr-runs.yml",
+            "scripts/ci/cancel-closed-pr-runs.py",
+            "scripts/ci/cancel-closed-pr-runs_test.py",
+        )
+        for workflow_name in expected:
+            with self.subTest(workflow=workflow_name):
+                source = (workflows / workflow_name).read_text(encoding="utf-8")
+                match = re.search(r"(?ms)^  push:\n(?P<body>.*?)(?=^  schedule:|\Z)", source)
+                self.assertIsNotNone(match)
+                body = match.group("body")
+                self.assertIn("    paths-ignore:\n", body)
+                for path in ignored:
+                    self.assertIn(f"      - '{path}'\n", body)
+
     def test_ordinary_main_workflows_share_one_nightly_window(self) -> None:
         workflows = SCRIPT.parents[2] / ".github/workflows"
         expected = {
