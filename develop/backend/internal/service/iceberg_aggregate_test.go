@@ -321,3 +321,17 @@ func TestIcebergAggregateRejectsMixedNumericCapabilities(t *testing.T) {
 		t.Fatalf("mixed Decimal/integer capabilities accepted: got=%+v err=%v", got, err)
 	}
 }
+
+func TestDecimalAggregateDoesNotUseOutputRowsAsSourceCount(t *testing.T) {
+	ops := map[string]aggregateValue{
+		"sum": {text: "2.03", scale: 2, kind: datatype.FieldTypeDecimal},
+		"avg": {text: "1.015000000000000000", scale: 18, kind: datatype.FieldTypeDecimal},
+	}
+	if !validDecimalStats(ops, aggregateValue{n: 1}, true) {
+		t.Fatal("aggregate output row count was treated as source count")
+	}
+	ops["sum"] = aggregateValue{text: "2.030", scale: 2, kind: datatype.FieldTypeDecimal}
+	if validDecimalStats(ops, aggregateValue{n: 1}, true) {
+		t.Fatal("non-canonical Decimal SUM accepted")
+	}
+}

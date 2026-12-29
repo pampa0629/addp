@@ -272,16 +272,26 @@ func validAggregateRow(plan *client.IcebergAggregate, row map[string]any) bool {
 
 func validDecimalStats(ops map[string]aggregateValue, rows aggregateValue, hasRows bool) bool {
 	count, counted := ops["count_value"]
-	if !counted && hasRows {
-		count = rows
-		counted = true
-	}
-	if !counted || count.n <= 0 {
-		return true
-	}
 	sum, hasSum := ops["sum"]
 	avg, hasAvg := ops["avg"]
 	if !hasSum && !hasAvg {
+		return true
+	}
+	// rows is the number of aggregate output rows. It is not the number of
+	// source rows, so it cannot be used to prove SUM/AVG when the query did not
+	// request COUNT. Keep the canonical representation checks below, and only
+	// cross-check the mean when the selected COUNT value supplies the divisor.
+	if !counted || count.n <= 0 {
+		if hasSum {
+			if _, ok := decimalCoefficient(sum.text, sum.scale); !ok {
+				return false
+			}
+		}
+		if hasAvg {
+			if _, ok := decimalCoefficient(avg.text, 18); !ok {
+				return false
+			}
+		}
 		return true
 	}
 	if hasSum {
