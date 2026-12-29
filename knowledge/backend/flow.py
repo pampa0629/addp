@@ -464,6 +464,17 @@ class Knowledge:
                     if verifier is None:
                         raise PermissionError("protected generation verifier unavailable")
                     await verifier(doc, generation)
+                # A library search may span several requests to Meilisearch.
+                # Recheck the generation state immediately before delivery so
+                # an unlink or replacement that retires a generation after its
+                # parts were loaded cannot leak the old passage in this response.
+                if not await (
+                    await self.db.execute(
+                        f"SELECT 1 FROM pdf_generation WHERE {MATCH} AND generation=%s AND state=%s",
+                        (*doc.key, generation, "active"),
+                    )
+                ).fetchone():
+                    raise PermissionError("inactive generation")
             except (PermissionError, ValueError):
                 continue
             valid.add(generation)

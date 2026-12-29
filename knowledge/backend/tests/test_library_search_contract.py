@@ -26,9 +26,10 @@ class _Result:
 class _Database:
     autocommit = True
 
-    def __init__(self, generation, document_parts, extra_generations=()):
+    def __init__(self, generation, document_parts, extra_generations=(), retire_on_active_check=False):
         self.generations = [(generation, document_parts)] + list(extra_generations)
         self.statements = []
+        self.retire_on_active_check = retire_on_active_check
 
     async def execute(self, statement, params=()):
         self.statements.append(statement)
@@ -46,6 +47,9 @@ class _Database:
                     return _Result((parts,))
             return _Result()
         if statement.startswith("SELECT 1 FROM pdf_generation"):
+            if self.retire_on_active_check:
+                self.retire_on_active_check = False
+                return _Result()
             return _Result((1,))
         raise AssertionError(f"unexpected SQL: {statement}")
 
@@ -184,6 +188,17 @@ class TestLibrarySearchContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0].citation.generation, authorized)
         self.assertEqual([call[-1] for call in index.calls], [0, 20])
+        self.assertEqual(sum(statement.startswith("SELECT parts FROM") for statement in db.statements), 1)
+
+    async def test_retired_generation_is_filtered_before_delivery(self):
+        generation = uuid4()
+        db = _Database(generation, _parts(), retire_on_active_check=True)
+        index = _Index([f"{generation.hex}_0"])
+        access = _Access("a" * 64)
+
+        hits = await Knowledge(db, None, None, "", index).search_library(access, 1, 9, "query")
+
+        self.assertEqual(hits, [])
         self.assertEqual(sum(statement.startswith("SELECT parts FROM") for statement in db.statements), 1)
 
 
