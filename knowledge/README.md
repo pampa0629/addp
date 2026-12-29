@@ -12,9 +12,9 @@
 | --- | --- | --- | --- |
 | RustFS/MinIO 对象存储 | `object` | 支持 | 通过 Manager 或 System `source-stream`，由现有对象 Provider、当前用户权限和 Security 投影共同复核 |
 | NFS 文件存储（受控本地文件路径） | `file` | 支持 | 通过 Manager 或 System `source-stream`，由现有 NFS Provider 和当前用户权限复核；Knowledge 不接触挂载凭据 |
-| FTP、HDFS、S3 及其他可读插件 | `file` 或 `object` | 暂不在公开支持矩阵 | 底层插件可能具备内容读取能力，但仍需单独的 Knowledge 格式、授权和撤权契约验证，不能由插件注册自动推导支持 |
+| 其他声明文档读取能力的 `file`/`object` 插件 | `file` 或 `object` | 按 Common 能力和当前来源授权决定 | 选择器只列出同时声明 catalog、`stream_read` 和实时目录能力的实例；每个数据项仍须通过 System/Manager 的当前来源授权，不能由插件注册自动推导内容可读性 |
 
-本地文件不作为 Knowledge 自己注册的引擎。只有部署侧将其纳入现有受控 NFS/file 读取适配器，并由 Meta 生成 `item_type=file` 的正式事实时，才能按上表处理。Knowledge 不复制存储引擎注册表、连接信息或业务凭据。
+本地文件不作为 Knowledge 自己注册的引擎。只有部署侧将其纳入现有受控 file 读取适配器，并由 Meta 生成 `item_type=file` 的正式事实时，才能按上表处理。Knowledge 不复制存储引擎注册表、连接信息或业务凭据。当前已验证的公开组合是 RustFS/MinIO object 与 NFS file，其他插件仍以其现有来源授权和格式事实为准。
 
 Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge/libraries`。开发入口 `-knowledge` 准备公共依赖并启动前端，首选端口 5193，以本次端口分配为准。界面通过同源 `/api/v1` 请求，未部署后端时会提示不可用，不切换到演示数据。
 
