@@ -62,12 +62,6 @@ def inventory_metrics(work, layout, hosts):
     seed = max((int(r.start) for r in audit if r.kind == "INSERT" and r.affected == "100"
                 and r.code == "0" and r.host == hosts[0]), default=0)
     updates = [r for r in audit if int(r.start) > seed and r.kind == "UPDATE"]
-    claim.require(seed and len(updates) == len({r.trace for r in updates}) == 4
-                  and len({r.sql for r in updates}) == 1 and len({r.tx for r in updates}) == 2
-                  and all(r.code == "0" and r.affected == "800" and int(r.tx) > 0
-                          and r.rpc.isdecimal() and r.retries.isdecimal() and int(r.elapsed) > 0 for r in updates),
-                  "missing or ambiguous disjoint inventory audit")
-    log = (work / "meta-inventory-locks.log").read_text()
     try:
         size = int(os.environ.get("ADDP_TEST_CATALOG_FEED_SIZE", "1601"))
     except ValueError as exc:
@@ -75,6 +69,14 @@ def inventory_metrics(work, layout, hosts):
     if size not in (401, 1601, 3201):
         raise AssertionError(f"unsupported ADDP_TEST_CATALOG_FEED_SIZE: {size}")
     expected_batches = (size + 799) // 800
+    expected_affected = [min(800, size - offset) for offset in range(0, size, 800)]
+    claim.require(seed and len(updates) == len({r.trace for r in updates}) == expected_batches * 2
+                  and len({r.sql for r in updates}) == 1 and len({r.tx for r in updates}) == 2
+                  and sorted(int(r.affected) for r in updates) == expected_affected * 2
+                  and all(r.code == "0" and int(r.tx) > 0
+                          and r.rpc.isdecimal() and r.retries.isdecimal() and int(r.elapsed) > 0 for r in updates),
+                  "missing or ambiguous disjoint inventory audit")
+    log = (work / "meta-inventory-locks.log").read_text()
     scan = json.loads((work / "meta-scan.json").read_text())
     report = dict(sha=scan["sha"], layout=layout, reader=hosts[2], update_sql_id=updates[0].sql, writers=[])
     for side, ip in enumerate(hosts[:2]):
