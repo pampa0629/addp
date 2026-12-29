@@ -778,28 +778,48 @@ async def request_join(library: ID, ctx: Current) -> JoinRequest:
     access = ctx.access
     await access.library_exists(library)
     membership = access.user.tenant_membership_id
-    already_member = await (
-        await access.db.execute(
-            """
-            SELECT 1
-            FROM library l
-            LEFT JOIN library_member m
-              ON m.tenant=l.tenant AND m.library=l.id AND m.membership=%s
-            WHERE l.tenant=%s AND l.id=%s
-              AND (l.owner_membership=%s OR m.membership=%s)
-            """,
-            (membership, access.user.tenant_id, library, membership, membership),
+    # Serialize request submission with owner review on the library row.  A
+    # stale request must not reset an approval that has already added the
+    # member, and membership/request checks must commit as one decision.
+    async with access.db.transaction():
+        library_row = await (
+            await access.db.execute(
+                "SELECT owner_membership FROM library WHERE tenant=%s AND id=%s FOR UPDATE",
+                (access.user.tenant_id, library),
+            )
+        ).fetchone()
+        if library_row is None or library_row[0] == membership:
+            raise PermissionError
+        member = await (
+            await access.db.execute(
+                "SELECT 1 FROM library_member WHERE tenant=%s AND library=%s AND membership=%s",
+                (access.user.tenant_id, library, membership),
+            )
+        ).fetchone()
+        if member:
+            raise PermissionError
+        request_row = await (
+            await access.db.execute(
+                """SELECT status FROM library_join_request
+                   WHERE tenant=%s AND library=%s AND membership=%s
+                   FOR UPDATE""",
+                (access.user.tenant_id, library, membership),
+            )
+        ).fetchone()
+        # An approved request is never downgraded.  A consistent approval has
+        # a member row and is already rejected above; this branch also keeps a
+        # damaged legacy row from being silently rewritten.
+        if request_row is not None and request_row[0] == "approved":
+            raise PermissionError
+        result = await access.db.execute(
+            """INSERT INTO library_join_request(tenant,library,membership)
+               VALUES (%s,%s,%s) ON CONFLICT (tenant,library,membership) DO UPDATE
+               SET status='pending', requested_at=now(), decided_at=NULL
+               RETURNING status""",
+            (access.user.tenant_id, library, membership),
         )
-    ).fetchone()
-    if already_member:
-        raise PermissionError
-    await access.db.execute(
-        """INSERT INTO library_join_request(tenant,library,membership)
-           VALUES (%s,%s,%s) ON CONFLICT (tenant,library,membership) DO UPDATE
-           SET status='pending', requested_at=now(), decided_at=NULL""",
-        (access.user.tenant_id, library, membership),
-    )
-    return JoinRequest(membership=str(membership), status="pending")
+        status = (await result.fetchone())[0]
+    return JoinRequest(membership=str(membership), status=status)
 
 
 @api.get(
@@ -839,6 +859,14 @@ async def review_join(library: ID, membership: ID, body: JoinDecision, ctx: Curr
     # Without one transaction, concurrent approvals or a rejected request can
     # leave a member row and request status out of sync.
     async with access.db.transaction():
+        library_row = await (
+            await access.db.execute(
+                "SELECT 1 FROM library WHERE tenant=%s AND id=%s FOR UPDATE",
+                (access.user.tenant_id, library),
+            )
+        ).fetchone()
+        if library_row is None:
+            raise PermissionError
         row = await (
             await access.db.execute(
                 """SELECT status FROM library_join_request
