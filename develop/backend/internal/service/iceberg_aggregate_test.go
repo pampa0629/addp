@@ -299,3 +299,25 @@ func TestIntegerStatsFreezeRestoreAndRequireReceipt(t *testing.T) {
 		})
 	}
 }
+
+func TestIcebergDecimalAggregateSelectsDecimalCapability(t *testing.T) {
+	fields := []datatype.IcebergReadField{
+		{TableUUID: "tbl", FieldID: 1, Name: "amount", Type: datatype.FieldTypeDecimal, Decimal: datatype.IcebergDecimal{Precision: 19, Scale: 2}},
+	}
+	stmt := &icebergStatement{measures: []icebergMeasure{{op: "sum", name: "amount", alias: "total"}, {op: "avg", name: "amount", alias: "mean"}}}
+	got, err := stmt.bindAggregate("tbl", fields)
+	if err != nil || got.DecimalStats != client.IcebergDecimalStatsV1 || got.IntegerStats != "" {
+		t.Fatalf("Decimal capability not selected: got=%+v err=%v", got, err)
+	}
+}
+
+func TestIcebergAggregateRejectsMixedNumericCapabilities(t *testing.T) {
+	fields := []datatype.IcebergReadField{
+		{TableUUID: "tbl", FieldID: 1, Name: "amount", Type: datatype.FieldTypeDecimal, Decimal: datatype.IcebergDecimal{Precision: 19, Scale: 2}},
+		{TableUUID: "tbl", FieldID: 2, Name: "count", Type: datatype.FieldTypeBigInt},
+	}
+	stmt := &icebergStatement{measures: []icebergMeasure{{op: "sum", name: "amount", alias: "total"}, {op: "sum", name: "count", alias: "count_total"}}}
+	if got, err := stmt.bindAggregate("tbl", fields); got != nil || err == nil {
+		t.Fatalf("mixed Decimal/integer capabilities accepted: got=%+v err=%v", got, err)
+	}
+}
