@@ -129,6 +129,14 @@ def _filtered_frame(frame, metadata, lease, column):
 
 
 def _comparisons(col, kind, terms, lit):
+    # NULL predicates do not coerce a value and remain valid for frozen
+    # Decimal fields. Value comparisons keep the primitive-only contract.
+    if len(terms) == 1 and terms[0].get('op') in ('is_null', 'not_null'):
+        term = terms[0]
+        if set(term) != {'op'}:
+            raise ValueError('invalid null predicate')
+        yield term['op'], col.isNull() if term['op'] == 'is_null' else col.isNotNull()
+        return
     if kind not in ('string', 'int', 'bigint', 'bool'):
         raise ValueError('unsupported Iceberg filter type')
     ops = {'eq': operator.eq, 'ne': operator.ne, 'lt': operator.lt, 'le': operator.le,
