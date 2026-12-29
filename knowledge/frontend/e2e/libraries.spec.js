@@ -23,9 +23,15 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf') {
   const secondLocator = 'addp://engine/4/path/business/design.pdf?type=object&item_id=8'
   const minioLocator = 'addp://engine/5/path/business/minio.pdf?type=object&item_id=17'
   const nfsLocator = 'addp://engine/6/path/business/nfs.pdf?type=file&item_id=27'
+  const s3Locator = 'addp://engine/9/path/business/s3.pdf?type=object&item_id=37'
+  const hdfsLocator = 'addp://engine/10/path/business/hdfs.pdf?type=file&item_id=47'
+  const ftpLocator = 'addp://engine/11/path/business/ftp.pdf?type=file&item_id=57'
   const tree = 'addp://engine/4/path/?type=root&node_id=2'
   const minioTree = 'addp://engine/5/path/?type=bucket&node_id=5'
   const nfsTree = 'addp://engine/6/path/?type=root&node_id=6'
+  const s3Tree = 'addp://engine/9/path/?type=bucket&node_id=9'
+  const hdfsTree = 'addp://engine/10/path/?type=root&node_id=10'
+  const ftpTree = 'addp://engine/11/path/?type=root&node_id=11'
   const objectCapabilities = {
     schema_version: 'engine.capabilities/v1', engine_family: 'object',
     storage: {
@@ -86,6 +92,9 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf') {
       { id: 4, name: 'RustFS 文档', engine_type: 'rustfs', lifecycle_state: 'active', connection_status: 'online', capabilities: objectCapabilities },
       { id: 5, name: 'MinIO 文档', engine_type: 'minio', lifecycle_state: 'active', connection_status: 'online', capabilities: objectCapabilities },
       { id: 6, name: 'NFS 文档', engine_type: 'nfs', lifecycle_state: 'active', connection_status: 'online', capabilities: fileCapabilities },
+      { id: 9, name: 'S3 文档', engine_type: 's3', lifecycle_state: 'active', connection_status: 'online', capabilities: objectCapabilities },
+      { id: 10, name: 'HDFS 文档', engine_type: 'hdfs', lifecycle_state: 'active', connection_status: 'online', capabilities: fileCapabilities },
+      { id: 11, name: 'FTP 文档', engine_type: 'ftp', lifecycle_state: 'active', connection_status: 'online', capabilities: fileCapabilities },
       { id: 7, name: '离线文档', engine_type: 'rustfs', lifecycle_state: 'active', connection_status: 'offline', capabilities: objectCapabilities },
       { id: 8, name: '业务数据库', engine_type: 'postgres', lifecycle_state: 'active', connection_status: 'online', capabilities: tabularCapabilities }
       ] })
@@ -101,9 +110,18 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf') {
       ] },
       6: { id: nfsTree, locator: nfsTree, label: 'NFS 文档', type: 'root', hasChildren: true, loaded: true, children: [
         { id: nfsLocator, locator: nfsLocator, type: 'file', label: 'nfs.pdf', path: 'business/nfs.pdf', metadata: { item_id: 27, format: 'pdf' }, children: [] }
+      ] },
+      9: { id: s3Tree, locator: s3Tree, label: 'S3 文档', type: 'bucket', hasChildren: true, loaded: true, children: [
+        { id: s3Locator, locator: s3Locator, type: 'object', label: 's3.pdf', path: 'business/s3.pdf', metadata: { item_id: 37, format: 'pdf' }, children: [] }
+      ] },
+      10: { id: hdfsTree, locator: hdfsTree, label: 'HDFS 文档', type: 'root', hasChildren: true, loaded: true, children: [
+        { id: hdfsLocator, locator: hdfsLocator, type: 'file', label: 'hdfs.pdf', path: 'business/hdfs.pdf', metadata: { item_id: 47, format: 'pdf' }, children: [] }
+      ] },
+      11: { id: ftpTree, locator: ftpTree, label: 'FTP 文档', type: 'root', hasChildren: true, loaded: true, children: [
+        { id: ftpLocator, locator: ftpLocator, type: 'file', label: 'ftp.pdf', path: 'business/ftp.pdf', metadata: { item_id: 57, format: 'pdf' }, children: [] }
       ] }
     }
-    const treeMatch = path.match(/^\/api\/v1\/meta\/resource-tree\/(4|5|6)(?:\/node)?$/)
+    const treeMatch = path.match(/^\/api\/v1\/meta\/resource-tree\/(4|5|6|9|10|11)(?:\/node)?$/)
     if (treeMatch) return reply(trees[treeMatch[1]])
     if (method === 'POST' && [source, generation + '/refresh', textSource + '/text-link', textGeneration + '/refresh'].includes(path)) {
       linked = true
@@ -265,12 +283,18 @@ test('document picker loads readable supported engine trees without a manual eng
   await expect(page.getByText('RustFS 文档', { exact: true })).toBeVisible()
   await expect(page.getByText('MinIO 文档', { exact: true })).toBeVisible()
   await expect(page.getByText('NFS 文档', { exact: true })).toBeVisible()
+  await expect(page.getByText('S3 文档', { exact: true })).toBeVisible()
+  await expect(page.getByText('HDFS 文档', { exact: true })).toBeVisible()
+  await expect(page.getByText('FTP 文档', { exact: true })).toBeVisible()
   await expect(page.getByText('manual.pdf', { exact: true })).toBeVisible()
   await page.getByText('nfs.pdf', { exact: true }).click()
   await expect(button(page, '选用文档')).toBeEnabled()
   expect(state.calls).toContain('GET /api/v1/meta/resource-tree/4')
   expect(state.calls).toContain('GET /api/v1/meta/resource-tree/5')
   expect(state.calls).toContain('GET /api/v1/meta/resource-tree/6')
+  expect(state.calls).toContain('GET /api/v1/meta/resource-tree/9')
+  expect(state.calls).toContain('GET /api/v1/meta/resource-tree/10')
+  expect(state.calls).toContain('GET /api/v1/meta/resource-tree/11')
   expect(state.calls.some(call => call.includes('/api/v1/meta/resource-tree/7'))).toBe(false)
   expect(state.calls.some(call => call.includes('/api/v1/meta/resource-tree/8'))).toBe(false)
   expect(state.unexpected).toEqual([])
