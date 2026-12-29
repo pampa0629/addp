@@ -39,10 +39,15 @@ Knowledge 从 Meta 获取 DataItem 的 `format`、`data_type`、`layout` 和原�
 
 ### 第二阶段：解析能力走 Go 适配边界
 
-Python Knowledge 继续承担索引生命周期和 WeKnora 编排。新增一个很薄的 Go 适配边界，
-复用仓库 `common/format` 代码，接收已经由 System/Meta 授权的内容流和 canonical format，
-调用 `GetDocumentTextReader`，返回正文、`truncated` 和格式原生的结构定位。该边界不得直接
-访问引擎、保存业务存储凭据或代替当前用户做授权。
+Python Knowledge 继续承担索引生命周期和 WeKnora 编排。Common 现在提供
+`ReadDocumentTextResult` 这一层薄适配，它接收已经由 System/Meta 授权的完整字节和
+canonical format，调用 `GetDocumentTextReader`，并返回 canonical format、完整源字节
+`source_digest`、受限正文和 `truncated`。该适配只负责复用 Common reader 和绑定摘要，
+不访问引擎、不保存业务存储凭据，也不代替当前用户做授权。
+
+格式原生定位仍由上层适配边界负责。只有当定位能够稳定映射到正文时，才把结果转换为
+`document_reader_contract.py` 要求的 `parts`。在定位适配完成前，Knowledge 不得因为只有
+正文和摘要就发布可回看的索引。
 
 适配边界可以先作为 Knowledge 内部进程组件，再根据部署成本决定是否并入现有 Meta 进程。
 不建议新增独立格式服务。若 Python 与 Go 的进程边界尚未具备稳定生命周期入口，先完成
