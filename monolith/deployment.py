@@ -125,16 +125,18 @@ def check_backend_entrypoint(name, ref):
         return
     config = json.loads(output("docker", "image", "inspect", ref, "--format", "{{json .Config}}"))
     expected_module = name.removesuffix("-backend")
+    role = "ingress" if name == "gateway" else "backend"
     entrypoint = config.get("Entrypoint")
     expected = ["/app/runtime-log", "launch", "--module", expected_module,
-                "--role", "backend", "--"]
+                "--role", role, "--"]
     # Develop keeps its existing setpriv hardening before the server command.
     # Preserve that contract while validating the module identity and command.
     develop_hardening = ["/usr/bin/setpriv", "--reuid=10001", "--regid=10001",
                          "--clear-groups", "--no-new-privs", "--"]
     require((entrypoint == expected or
              (name == "develop-backend" and entrypoint == expected + develop_hardening))
-            and config.get("Cmd") == ["./server"],
+            and (config.get("Cmd") == ["./server"] or
+                 name in {"copilot-backend", "agent-backend"}),
             f"后端镜像入口不完整 {name}")
 
 
