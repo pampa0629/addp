@@ -173,6 +173,29 @@ class TestLibrarySearchContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hits, [])
         self.assertEqual(access.calls, 1)
 
+    async def test_empty_part_text_is_skipped_fail_closed(self):
+        generation = uuid4()
+        db = _Database(generation, [{"text": "  ", "location": {"page": 1}}])
+        index = _Index([f"{generation.hex}_0"])
+        access = _Access("a" * 64)
+
+        hits = await Knowledge(db, None, None, "", index).search_library(access, 1, 9, "query")
+
+        self.assertEqual(hits, [])
+
+    async def test_malformed_citation_shape_is_skipped_fail_closed(self):
+        generation = uuid4()
+        db = _Database(
+            generation,
+            [{"text": "protected text", "location": {"page": 1, "bbox": [0, 0, 2, 1]}}],
+        )
+        index = _Index([f"{generation.hex}_0"])
+        access = _Access("a" * 64)
+
+        hits = await Knowledge(db, None, None, "", index).search_library(access, 1, 9, "query")
+
+        self.assertEqual(hits, [])
+
     async def test_authorized_candidate_loads_parts_once(self):
         generation = uuid4()
         db = _Database(generation, _parts())

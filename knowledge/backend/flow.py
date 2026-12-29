@@ -130,13 +130,54 @@ class Knowledge:
     def _validate_parts(parts):
         # JSONB is written by Knowledge, but a partial migration or damaged row
         # must never turn into an uncaught TypeError during search or citation.
-        if not isinstance(parts, list) or any(
-            not isinstance(part, dict)
-            or not isinstance(part.get("text"), str)
-            or not isinstance(part.get("location"), dict)
-            for part in parts
-        ):
+        if not isinstance(parts, list):
             raise ValueError("invalid generation parts")
+        for part in parts:
+            if (
+                not isinstance(part, dict)
+                or not isinstance(part.get("text"), str)
+                or not part["text"].strip()
+                or not isinstance(part.get("location"), dict)
+            ):
+                raise ValueError("invalid generation parts")
+            location = part["location"]
+            location_type = location.get("type")
+            if location_type is not None and location_type not in ("pdf", "text", "markdown"):
+                raise ValueError("invalid generation location type")
+            if "page" in location and (
+                type(location["page"]) is not int or location["page"] < 1
+            ):
+                raise ValueError("invalid generation page")
+            if "bbox" in location:
+                bbox = location["bbox"]
+                if (
+                    not isinstance(bbox, (list, tuple))
+                    or len(bbox) != 4
+                    or any(
+                        type(value) not in (int, float)
+                        or not isfinite(value)
+                        or not 0 <= value <= 1
+                        for value in bbox
+                    )
+                    or not bbox[0] < bbox[2]
+                    or not bbox[1] < bbox[3]
+                ):
+                    raise ValueError("invalid generation bounding box")
+            if "line_start" in location or "line_end" in location:
+                if (
+                    type(location.get("line_start")) is not int
+                    or type(location.get("line_end")) is not int
+                    or location["line_start"] < 1
+                    or location["line_end"] < location["line_start"]
+                ):
+                    raise ValueError("invalid generation line range")
+            if location_type == "pdf" and type(location.get("page")) is not int:
+                raise ValueError("PDF citation page is required")
+            if location_type in ("text", "markdown") and (
+                type(location.get("line_start")) is not int
+                or type(location.get("line_end")) is not int
+            ):
+                raise ValueError("text citation line range is required")
         return parts
 
     async def _parts(self, access, doc, active):
