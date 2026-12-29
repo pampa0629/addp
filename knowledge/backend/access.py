@@ -301,5 +301,7 @@ class RequestAccess:
         if expires_at is not None:
             if isinstance(expires_at, str):
                 expires_at = datetime.fromisoformat(expires_at)
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=UTC)
             if expires_at <= datetime.now(UTC):
                 raise PermissionError("protected generation projection is expired")
