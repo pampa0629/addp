@@ -30,5 +30,7 @@ export { default as OfficePreview } from './components/previews/OfficePreview.vu
 export { default as PptxPreview } from './components/previews/PptxPreview.vue'
 export { default as ObjectCatalogPreview } from './components/previews/ObjectCatalogPreview.vue'
 export { default as KeyValuePreview } from './components/previews/KeyValuePreview.vue'
+export { default as DocumentPreview } from './components/previews/DocumentPreview.vue'
+export { resolveDocumentPreviewRenderer, sharedDocumentPreviewRenderers } from './utils/documentPreviewRenderer.mjs'
 
 export { default as GridContainerPreview } from './components/previews/GridContainerPreview.vue'
