@@ -56,6 +56,10 @@ class _Database:
             raise AssertionError("join decision write escaped transaction")
         self.statements.append(statement)
         normalized = " ".join(statement.split())
+        if normalized.startswith("SELECT 1 FROM library WHERE"):
+            if "FOR UPDATE" not in normalized:
+                raise AssertionError("library serialization query was not locked")
+            return _Result((1,))
         if normalized.startswith("SELECT status FROM library_join_request"):
             if "FOR UPDATE" not in normalized:
                 raise AssertionError("pending request was not locked")
