@@ -31,9 +31,16 @@
   "addpBrowserTest": {
     "fixtures": [
       {
+        "module": "console",
+        "readyPath": "/e2e/fixtures/auth-fixture.html?role=health"
+      },
+      {
+        "module": "manager",
+        "readyPath": "/module-ui/manager/login"
+      },
+      {
         "module": "monitor",
-        "readyPath": "/",
-        "base": "/"
+        "readyPath": "/module-ui/monitor/"
       }
     ]
   }
