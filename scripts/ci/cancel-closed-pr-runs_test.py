@@ -46,6 +46,16 @@ class CancelClosedPrRunsTest(unittest.TestCase):
             pages, closed_pull_requests={42}, current_run=99,
         ))
 
+    def test_sweep_matches_closed_pr_head_sha_when_run_has_no_pull_requests(self):
+        pages = [{"workflow_runs": [
+            {"id": 10, "status": "queued", "head_sha": "closed-head", "pull_requests": []},
+            {"id": 11, "status": "queued", "head_sha": "open-head", "pull_requests": []},
+            {"id": 12, "status": "completed", "head_sha": "closed-head", "pull_requests": []},
+        ]}]
+        self.assertEqual([10], MODULE.runs_for_closed_pull_request_heads(
+            pages, closed_pull_request_heads={"closed-head"}, current_run=99,
+        ))
+
     def test_pull_request_numbers_are_sorted_and_deduplicated(self):
         pages = [{"workflow_runs": [
             {"pull_requests": [{"number": 42}, {"number": 7}]},
