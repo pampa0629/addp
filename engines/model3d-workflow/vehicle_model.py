@@ -18,8 +18,21 @@ DEFAULT_PAINTS = ("pearl", "platinum", "ocean", "titanium", "wine", "graphite", 
 
 def _box(feature, shape, index):
     props = feature.get("properties")
-    if not isinstance(props, dict) or props.get("label") not in ("small-vehicle", "large-vehicle"):
+    if not isinstance(props, dict):
         raise ValueError(f"Expected a vehicle label at feature {index}")
+    label = props.get("label")
+    if label not in ("small-vehicle", "large-vehicle"):
+        # Common detector exports use numeric class ids and keep the readable
+        # class in `name`. Normalize those two classes without weakening the
+        # public output contract or guessing arbitrary classes.
+        readable = props.get("name")
+        if readable in ("大型车辆", "large vehicle", "large-vehicle"):
+            label = "large-vehicle"
+        elif readable in ("小型车辆", "small vehicle", "small-vehicle"):
+            label = "small-vehicle"
+        else:
+            raise ValueError(f"Expected a vehicle label at feature {index}")
+        props = dict(props, label=label)
     score = props.get("score")
     if type(score) not in (int, float) or not 0 <= score <= 1:
         raise ValueError(f"Invalid detection score at feature {index}")

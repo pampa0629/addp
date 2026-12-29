@@ -64,6 +64,16 @@ def test_auto_style_and_shared_geometry_across_paints(tmp_path):
     assert a["primitives"][0]["material"] != b["primitives"][0]["material"]
 
 
+def test_detector_numeric_label_with_readable_name_is_normalized(tmp_path):
+    row = box()
+    row["properties"].pop("label")
+    row["properties"]["name"] = "小型车辆"
+    target, params = inputs(tmp_path, [row])
+    facts = invoke_operator("vehicle_model", params)["conversion"]
+    assert facts["vehicle_count"] == 1
+    assert facts["style_counts"] == {"saloon": 1}
+
+
 @pytest.mark.parametrize("problem", ["empty", "label", "score", "square", "triangle", "concave", "style", "path"])
 def test_invalid_vehicle_input_cannot_publish_partial_file(tmp_path, problem):
     row = box(500010)
