@@ -42,6 +42,8 @@ class _Database:
             return _Result(rows=((self.generation, 4, 7, "a" * 64, "pdf"),))
         if statement.startswith("SELECT parts FROM pdf_generation"):
             return _Result((self.parts,))
+        if statement.startswith("SELECT 1 FROM pdf_generation"):
+            return _Result((1,))
         raise AssertionError(f"unexpected SQL: {statement}")
 
 
@@ -54,11 +56,12 @@ class _Index:
 
 
 class _Access:
-    def __init__(self, generation, fail=False):
+    def __init__(self, generation, fail=False, fail_after=None):
         self.user = AuthorizationContext(principal_id=11, tenant_id=1, tenant_membership_id=21)
         self.protection = SimpleNamespace(enabled=True)
         self.generation = generation
         self.fail = fail
+        self.fail_after = fail_after
         self.protection_calls = []
         self.authorization_calls = 0
 
@@ -68,7 +71,7 @@ class _Access:
 
     async def require_protected_generation(self, doc, generation):
         self.protection_calls.append(generation)
-        if self.fail:
+        if self.fail or (self.fail_after is not None and len(self.protection_calls) > self.fail_after):
             raise PermissionError("protected generation projection is stale")
 
     async def require_library(self, doc, operation):
@@ -99,6 +102,20 @@ class TestProtectedLibrarySearchContract(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0].text, "protected")
+        self.assertEqual(access.protection_calls, [generation, generation])
+        self.assertTrue(any(statement.startswith("SELECT parts FROM") for statement in db.statements))
+
+    async def test_projection_withdrawn_after_parts_load_filters_delivery(self):
+        generation = uuid4()
+        db = _Database(generation, [{"text": "protected", "location": {"page": 1}}])
+        # The first projection check admits the candidate and loads indexed parts.
+        # A withdrawal that arrives before response delivery must still suppress it.
+        access = _Access(generation, fail_after=1)
+        hits = await Knowledge(db, None, None, "", _Index(generation)).search_library(
+            access, 1, 9, "protected"
+        )
+
+        self.assertEqual(hits, [])
         self.assertEqual(access.protection_calls, [generation, generation])
         self.assertTrue(any(statement.startswith("SELECT parts FROM") for statement in db.statements))
 
