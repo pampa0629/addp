@@ -188,21 +188,15 @@ func (r *ScanRepository) SoftDeleteMissingObjectItems(ctx context.Context, root 
 			for _, id := range order {
 				args = append(args, byOperation[id], id)
 			}
-			if database.IsOceanBase(tx) {
-				// OceanBase executes row triggers and maintains distributed indexes for
-				// every affected row. A single wide CASE expression makes one
-				// statement hold all item locks while repeatedly evaluating every arm.
-				// Keep the outer transaction atomic, but issue one bounded update per
-				// Manager operation so each statement has a small, stable SQL shape.
-				for _, operationID := range order {
-					updates = append(updates, update{ids: byOperation[operationID], operation: operationID})
-				}
-			} else {
-				updates = append(updates, update{
-					ids:       ids,
-					operation: gorm.Expr("CASE"+strings.Repeat(" WHEN id IN ? THEN ?", len(order))+" END", args...),
-				})
-			}
+			// Keep one bounded UPDATE per inventory batch. The outer transaction
+			// already owns the item and tenant locks, and a single statement keeps
+			// trigger/index maintenance in the same deterministic batch on every
+			// database provider. Splitting by operation creates one distributed
+			// round trip per 100-row operation on OceanBase.
+			updates = append(updates, update{
+				ids:       ids,
+				operation: gorm.Expr("CASE"+strings.Repeat(" WHEN id IN ? THEN ?", len(order))+" END", args...),
+			})
 		}
 		now := time.Now()
 		for _, batch := range updates {
