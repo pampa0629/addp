@@ -1,7 +1,8 @@
 import hashlib
 import unittest
 
-from document_ingest import parse_document_text, parse_document_version
+from document_ingest import ParsedDocument, parse_document_text, parse_document_version
+from document_model import ParsedPart
 from format_facts import FormatFacts
 
 
@@ -88,6 +89,38 @@ class TestDocumentIngest(unittest.TestCase):
                 document_id="doc-3",
                 attachment_id="item-9",
             )
+
+    def test_parsed_document_rejects_a_part_with_a_different_source_digest(self):
+        data = b"first line\n"
+        digest = hashlib.sha256(data).hexdigest()
+        parsed = parse_document_version(
+            data,
+            digest,
+            facts(),
+            document_id="doc-4",
+            attachment_id="item-10",
+        )
+
+        with self.assertRaises(ValueError):
+            ParsedDocument(
+                parsed.version,
+                (ParsedPart("different", "txt", "0" * 64, 1, 1),),
+                "text",
+            )
+
+    def test_parsed_document_rejects_a_canonical_format_mismatch(self):
+        data = b"# title\n"
+        digest = hashlib.sha256(data).hexdigest()
+        parsed = parse_document_version(
+            data,
+            digest,
+            facts("markdown"),
+            document_id="doc-5",
+            attachment_id="item-11",
+        )
+
+        with self.assertRaises(ValueError):
+            ParsedDocument(parsed.version, parsed.parts, "text")
 
 
 if __name__ == "__main__":
