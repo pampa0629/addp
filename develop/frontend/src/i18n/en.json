@@ -894,6 +894,8 @@
       "resultPending": "Executing, result not yet available",
       "noResult": "No execution result",
       "noLogs": "No logs were recorded for this execution",
+      "noLogsHint": "The runtime returned no structured logs. Recorded execution events are available in Monitor.",
+      "viewMonitorEvents": "View execution events in Monitor",
       "logsLoadFailed": "Could not read execution logs. Refresh to try again.",
       "logsNotRead": "Execution logs have not been read. Refresh to view.",
       "logsLoading": "Loading execution logs…",
