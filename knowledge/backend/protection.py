@@ -7,6 +7,7 @@ at deployment level, but once enabled this owner never falls back to Manager.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from hashlib import sha256
 import json
 import re
@@ -164,8 +165,34 @@ class ProjectionStore:
             raise PermissionError("Knowledge protection projection is missing")
         payload = row[0]
         if isinstance(payload, str):
-            payload = json.loads(payload)
-        projection = Projection(payload.get("projection_id", ""), payload.get("revision", ""), payload.get("state", ""), payload.get("source_snapshot_hash", ""), tuple(payload.get("rules") or ()), payload.get("expires_at"))
+            try:
+                payload = json.loads(payload)
+            except (TypeError, ValueError) as exc:
+                raise PermissionError("Knowledge protection projection is malformed") from exc
+        if not isinstance(payload, dict):
+            raise PermissionError("Knowledge protection projection is malformed")
+        projection_id = payload.get("projection_id")
+        revision = payload.get("revision")
+        state = payload.get("state")
+        source_snapshot_hash = payload.get("source_snapshot_hash")
+        rules = payload.get("rules")
+        expires_at = payload.get("expires_at")
+        if any(not isinstance(value, str) or not value.strip() for value in (projection_id, revision, state, source_snapshot_hash)):
+            raise PermissionError("Knowledge protection projection is incomplete")
+        if not isinstance(rules, (list, tuple)) or any(not isinstance(rule, dict) for rule in rules):
+            raise PermissionError("Knowledge protection projection rules are malformed")
+        if expires_at is not None and not isinstance(expires_at, str):
+            raise PermissionError("Knowledge protection projection expiry is malformed")
+        if expires_at is not None:
+            try:
+                expiry = datetime.fromisoformat(expires_at)
+            except ValueError as exc:
+                raise PermissionError("Knowledge protection projection expiry is malformed") from exc
+            if expiry.tzinfo is None:
+                expiry = expiry.replace(tzinfo=UTC)
+            if expiry <= datetime.now(UTC):
+                raise PermissionError("Knowledge protection projection is expired")
+        projection = Projection(projection_id, revision, state, source_snapshot_hash, tuple(rules), expires_at)
         expected = snapshot_hash(text, truncated, parser_version, normalization_profile)
         if projection.source_snapshot_hash != expected:
             raise PermissionError("Knowledge protection snapshot mismatch")
