@@ -721,11 +721,11 @@ func TestDescriptorFromAttributesNormalizesFormat(t *testing.T) {
 
 	unknown := DescriptorFromAttributes(map[string]interface{}{
 		"item": map[string]interface{}{
-			"format": "yml",
+			"format": "legacy_unknown",
 		},
 	})
 	if unknown.Format != string(format.FormatUnknown) {
-		t.Fatalf("legacy yml format = %q, want unknown", unknown.Format)
+		t.Fatalf("legacy unknown format = %q, want unknown", unknown.Format)
 	}
 
 	csv := DescriptorFromAttributes(map[string]interface{}{
@@ -735,6 +735,16 @@ func TestDescriptorFromAttributesNormalizesFormat(t *testing.T) {
 	})
 	if csv.Format != string(format.FormatCSV) {
 		t.Fatalf("csv format = %q, want csv", csv.Format)
+	}
+
+	external := DescriptorFromAttributes(map[string]interface{}{
+		"item": map[string]interface{}{
+			"format": "well_log_las", "data_type": "table", "layout": "single",
+			"format_plugin": map[string]interface{}{"id": "geology.well-log-las", "version": "1.0.0"},
+		},
+	})
+	if external.Format != "well_log_las" {
+		t.Fatalf("external format = %q, want custom external identity", external.Format)
 	}
 }
 

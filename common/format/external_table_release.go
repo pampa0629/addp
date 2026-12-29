@@ -23,6 +23,15 @@ var formatIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 var pluginIDPattern = regexp.MustCompile(`^[a-z0-9]+([.-][a-z0-9]+)*$`)
 var formatExtensionPattern = regexp.MustCompile(`^\.[a-z0-9]+(\.[a-z0-9]+)*$`)
 
+// IsValidExternalFormatID validates a custom format identity without
+// requiring it to be registered in the current process. It is used when Meta
+// preserves the identity of a format implemented by an approved external
+// table plugin.
+func IsValidExternalFormatID(value string) bool {
+	value = strings.ToLower(strings.TrimSpace(value))
+	return value != string(FormatUnknown) && formatIDPattern.MatchString(value)
+}
+
 // ParseExternalTableRelease reads an external release declaration without
 // changing process-wide format detection or making a release executable.
 func ParseExternalTableRelease(input io.Reader) (ExternalTableRelease, error) {

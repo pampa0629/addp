@@ -1042,7 +1042,16 @@ func buildTableSourcePlan(endpoint EndpointSpec, engine EngineBinding, transform
 		if sourceFormat == "" {
 			return executor.TableSourcePlan{}, fmt.Errorf("source format is required")
 		}
-		if err := validateTransferReadableTableFormat(sourceFormat); err != nil {
+		externalPluginID := commonJSON.String(endpoint.Attributes, "item.format_plugin", "id")
+		if externalPluginID != "" {
+			if itemDescriptor.DataType != datatype.Table {
+				return executor.TableSourcePlan{}, fmt.Errorf("external format plugin %q requires a table source", externalPluginID)
+			}
+			if itemDescriptor.Layout != format.LayoutSingle {
+				return executor.TableSourcePlan{}, fmt.Errorf("external format plugin %q requires single layout", externalPluginID)
+			}
+		}
+		if err := validateTransferReadableTableFormat(sourceFormat, externalPluginID != ""); err != nil {
 			return executor.TableSourcePlan{}, err
 		}
 		parseOptions := tableParseOptions(endpoint.Options, sourceFormat)
@@ -2236,10 +2245,16 @@ func policyStrings(policy map[string]interface{}, key string) []string {
 	return values
 }
 
-func validateTransferReadableTableFormat(formatType format.FormatType) error {
+func validateTransferReadableTableFormat(formatType format.FormatType, externalRuntime bool) error {
 	descriptor, ok := format.GetFormatDescriptor(formatType)
 	if !ok {
+		if externalRuntime {
+			return nil
+		}
 		return fmt.Errorf("format %q is not registered", formatType)
+	}
+	if externalRuntime {
+		return nil
 	}
 	if descriptor.DataType != datatype.Table {
 		if !hasTableTransferReader(formatType) {

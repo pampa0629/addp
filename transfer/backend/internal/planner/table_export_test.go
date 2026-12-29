@@ -1324,6 +1324,59 @@ func TestBuildTableTransferPlanForEncodedFileToNativeTable(t *testing.T) {
 	}
 }
 
+func TestBuildTableTransferPlanAllowsUnknownExternalTableFormat(t *testing.T) {
+	spec := TableExportTaskSpec{
+		Runtime: RuntimeSpec{Boundary: runtimeBoundaryBounded},
+		Load:    LoadSpec{Mode: loadModeSnapshot},
+		Source: EndpointSpec{
+			Locator:        "addp://engine/1/path/imports/log.las?type=file",
+			DataType:       dataTypeTable,
+			Representation: representationEncoded,
+			Attributes: map[string]interface{}{
+				"item": map[string]interface{}{
+					"layout":    "single",
+					"data_type": "table",
+					"format":    "well_log_las",
+					"format_plugin": map[string]interface{}{
+						"id": "geology.well-log-las", "version": "1.0.0",
+					},
+				},
+				"storage":     map[string]interface{}{"physical_path": "imports/log.las", "name": "log.las"},
+				"format_info": map[string]interface{}{"well_log_las": map[string]interface{}{"source_version": "v1"}},
+			},
+		},
+		Target: EndpointSpec{
+			ParentLocator: schemaLocator(2, "public"), Name: "logs",
+			DataType: dataTypeTable, Representation: representationNative,
+			Policy: map[string]interface{}{"apply_mode": "append"},
+		},
+	}
+	result, err := BuildTableTransferPlan(spec, StaticEngineResolver{1: {Type: "nfs"}, 2: {Type: "postgresql"}})
+	if err != nil {
+		t.Fatalf("BuildTableTransferPlan failed for external format: %v", err)
+	}
+	if result.Plan.Source.Format != format.FormatType("well_log_las") || result.Plan.Source.Layout != format.LayoutSingle {
+		t.Fatalf("external source plan = %#v", result.Plan.Source)
+	}
+}
+
+func TestBuildTableTransferPlanRejectsNonSingleExternalTableFormat(t *testing.T) {
+	spec := TableExportTaskSpec{
+		Runtime: RuntimeSpec{Boundary: runtimeBoundaryBounded}, Load: LoadSpec{Mode: loadModeSnapshot},
+		Source: EndpointSpec{
+			Locator: "addp://engine/1/path/imports/log.las?type=file", DataType: dataTypeTable, Representation: representationEncoded,
+			Attributes: map[string]interface{}{
+				"item":    map[string]interface{}{"layout": "multi", "data_type": "table", "format": "well_log_las", "format_plugin": map[string]interface{}{"id": "geology.well-log-las", "version": "1.0.0"}},
+				"storage": map[string]interface{}{"physical_path": "imports/log.las", "name": "log.las"},
+			},
+		},
+		Target: EndpointSpec{ParentLocator: schemaLocator(2, "public"), Name: "logs", DataType: dataTypeTable, Representation: representationNative, Policy: map[string]interface{}{"apply_mode": "append"}},
+	}
+	if _, err := BuildTableTransferPlan(spec, StaticEngineResolver{1: {Type: "nfs"}, 2: {Type: "postgresql"}}); err == nil || !strings.Contains(err.Error(), "requires single layout") {
+		t.Fatalf("BuildTableTransferPlan error = %v, want external single-layout rejection", err)
+	}
+}
+
 func TestBuildTableTransferPlanDelimitedHeaderPrecedence(t *testing.T) {
 	for _, formatType := range []format.FormatType{format.FormatCSV, format.FormatTSV} {
 		for _, tc := range []struct {
