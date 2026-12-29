@@ -65,7 +65,7 @@ class SearchIndex:
         response = await self.client.post(self.path + "/search", json=body)
         return [row["id"] for row in response.raise_for_status().json()["hits"]]
 
-    async def search_library(self, tenant, library, query, limit=20):
+    async def search_library(self, tenant, library, query, limit=20, offset=0):
         """Search all indexed generations in one tenant library.
 
         Candidate IDs are revalidated against the Knowledge database and the
@@ -75,11 +75,14 @@ class SearchIndex:
             raise ValueError("invalid library search scope")
         if limit > 20:
             raise ValueError("library search limit exceeded")
+        if type(offset) is not int or offset < 0:
+            raise ValueError("invalid library search offset")
         body = {
             "q": query,
             "filter": f"tenant = {tenant} AND library = {library}",
             "attributesToRetrieve": ["id"],
             "limit": limit,
+            "offset": offset,
         }
         response = await self.client.post(self.path + "/search", json=body)
         return [row["id"] for row in response.raise_for_status().json()["hits"]]

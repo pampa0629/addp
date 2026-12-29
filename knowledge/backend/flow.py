@@ -388,50 +388,64 @@ class Knowledge:
             generation.hex: (Document(tenant, library, engine, item), digest, generation, source_format)
             for generation, engine, item, digest, source_format in rows
         }
-        ids = await self.index.search_library(tenant, library, query)
         hits = []
         loaded: dict[UUID, tuple[Document, str, object, str]] = {}
         denied: set[UUID] = set()
-        for candidate in ids:
-            generation_hex, separator, part_text = candidate.rpartition("_")
-            if not separator or not part_text.isdigit() or generation_hex not in active:
-                continue
-            doc, digest, generation, source_format = active[generation_hex]
-            if generation in denied:
-                continue
-            if generation not in loaded:
-                try:
-                    # Meta rechecks the current catalog grant and canonical
-                    # format. Search must not reopen every original document.
-                    if await access.authorize_document(doc, (source_format,)) != source_format:
-                        raise PermissionError("source format changed")
-                except (PermissionError, ValueError):
-                    denied.add(generation)
+        seen: set[str] = set()
+        offset = 0
+        page_size = 20
+        while len(hits) < page_size:
+            ids = await self.index.search_library(tenant, library, query, page_size, offset)
+            if not ids:
+                break
+            offset += len(ids)
+            for candidate in ids:
+                if candidate in seen:
                     continue
-                row = await (
-                    await self.db.execute(
-                        f"SELECT parts FROM pdf_generation WHERE {MATCH} AND generation=%s AND state='active'",
-                        (*doc.key, generation),
+                seen.add(candidate)
+                generation_hex, separator, part_text = candidate.rpartition("_")
+                if not separator or not part_text.isdigit() or generation_hex not in active:
+                    continue
+                doc, digest, generation, source_format = active[generation_hex]
+                if generation in denied:
+                    continue
+                if generation not in loaded:
+                    try:
+                        # Meta rechecks the current catalog grant and canonical
+                        # format. Search must not reopen every original document.
+                        if await access.authorize_document(doc, (source_format,)) != source_format:
+                            raise PermissionError("source format changed")
+                    except (PermissionError, ValueError):
+                        denied.add(generation)
+                        continue
+                    row = await (
+                        await self.db.execute(
+                            f"SELECT parts FROM pdf_generation WHERE {MATCH} AND generation=%s AND state='active'",
+                            (*doc.key, generation),
+                        )
+                    ).fetchone()
+                    if not row:
+                        denied.add(generation)
+                        continue
+                    loaded[generation] = (doc, digest, row[0], source_format)
+                _, _, parts, source_format = loaded[generation]
+                part = int(part_text)
+                if part < 0 or part >= len(parts):
+                    continue
+                loc = parts[part]["location"]
+                hits.append(
+                    Hit(
+                        Citation(doc, generation, part),
+                        parts[part]["text"],
+                        loc.get("page"),
+                        tuple(loc["bbox"]) if loc.get("bbox") is not None else None,
+                        loc,
                     )
-                ).fetchone()
-                if not row:
-                    denied.add(generation)
-                    continue
-                loaded[generation] = (doc, digest, row[0], source_format)
-            _, _, parts, source_format = loaded[generation]
-            part = int(part_text)
-            if part < 0 or part >= len(parts):
-                continue
-            loc = parts[part]["location"]
-            hits.append(
-                Hit(
-                    Citation(doc, generation, part),
-                    parts[part]["text"],
-                    loc.get("page"),
-                    tuple(loc["bbox"]) if loc.get("bbox") is not None else None,
-                    loc,
                 )
-            )
+                if len(hits) >= page_size:
+                    break
+            if len(ids) < page_size:
+                break
 
         # Recheck every generation immediately before delivery. Meta remains the
         # source of current catalog visibility, while source bytes are not read
