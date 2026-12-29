@@ -396,6 +396,9 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         await self.call(1, "PUT", self.library + "/join-requests/2", 200, json={"status": "approved"})
         self.assertEqual((await self.call(2, "GET", BASE, 200)).json()["total"], 1)
         self.assertEqual((await self.call(1, "GET", self.library + "/join-requests", 200)).json(), [])
+        # An owner or existing member cannot create a redundant pending request.
+        await self.call(1, "POST", self.library + "/join-requests", 403)
+        await self.call(2, "POST", self.library + "/join-requests", 403)
 
     async def test_organization_facts_do_not_bypass_explicit_membership(self):
         organization = {
