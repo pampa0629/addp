@@ -17,7 +17,11 @@ import (
 	"gorm.io/gorm"
 )
 
-const DatabaseVersion int64 = 3
+// DatabaseVersion advances whenever prepareManagerPostgres or
+// prepareManagerMySQL gains a schema change that must run for existing
+// installations. Cleanup resolution is persisted by MigrateCleanupArtifactSchema,
+// so existing Manager databases must re-enter the owner migration once.
+const DatabaseVersion int64 = 4
 
 func platformDatabaseConfig(cfg *config.Config) database.Config {
 	return database.Config{Host: cfg.DBHost, Port: cfg.DBPort, DBName: cfg.DBName, Schema: "manager", ConnectTimeout: 5 * time.Second}
