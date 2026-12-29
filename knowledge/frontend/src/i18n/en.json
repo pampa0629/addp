@@ -19,6 +19,7 @@
     "directories": "Directory tree",
     "membership": "Membership ID",
     "role": "Role",
+    "role_undefined": "Undefined role",
     "role_owner": "Owner",
     "role_viewer": "Viewer",
     "role_editor": "Editor",
