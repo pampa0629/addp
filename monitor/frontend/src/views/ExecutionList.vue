@@ -262,7 +262,10 @@
           </el-descriptions-item>
         </el-descriptions>
 
-        <ExecutionLineageSummary :metadata="currentExecutionMetadata" />
+        <ExecutionLineageSummary
+          :metadata="currentExecutionMetadata"
+          :execution-result-route="professionalRoute"
+        />
         <div v-if="executionTreeData.length" class="execution-tree">
           <h4>{{ t('monitor.execution.detail.execution_tree') }}</h4>
           <el-tree
