@@ -2544,6 +2544,21 @@ print('PASS: real frontend launcher detaches stdin under a controlling TTY, with
 PY
 }
 
+test_frontend_bind_host_is_separate_from_service_host() {
+  python3 - "$ROOT_DIR" <<'PY'
+import sys
+from pathlib import Path
+
+source = (Path(sys.argv[1]) / 'scripts/dev/start.sh').read_text()
+assert 'FRONTEND_BIND_HOST="${FRONTEND_BIND_HOST:-127.0.0.1}"' in source
+assert 'FRONTEND_HEALTH_HOST="${FRONTEND_HEALTH_HOST:-127.0.0.1}"' in source
+assert 'npm run dev -- --host "$FRONTEND_BIND_HOST"' in source
+assert 'curl -fsS "http://${FRONTEND_HEALTH_HOST}:${port}"' in source
+assert 'npm run dev -- --host "${SERVICE_HOST:-0.0.0.0}"' not in source
+print('PASS: frontend bind and health addresses are explicit and independent of SERVICE_HOST')
+PY
+}
+
 test_start_batches_listening_ports() {
   python3 - "$ROOT_DIR" "$TEST_ROOT" <<'PY'
 import os
@@ -3214,6 +3229,7 @@ test_swagger_incremental_generation
 test_start_batches_listening_ports
 test_frontend_dependencies_precede_health_wait
 test_frontend_background_stdin_is_detached
+test_frontend_bind_host_is_separate_from_service_host
 test_parallel_runtime_startup
 test_python_dependency_install_lock
 test_start_loads_runtime_ownership_in_all_profiles
