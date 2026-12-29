@@ -427,6 +427,12 @@ class Knowledge:
         """Search active generations in one library and recheck each source grant."""
         if access.user.tenant_id != tenant or type(library) is not int or library <= 0:
             raise PermissionError("unavailable library")
+        # Authorize the library before consulting the index.  A query that has
+        # no candidates must not turn a missing library membership into a
+        # successful empty response.  The placeholder document is used only
+        # for the existing library-scope contract and never reaches Meta or a
+        # source reader.
+        await access.require_library(Document(tenant, library, 1, 1), "read")
         # Keep the first query metadata-only. Plaintext parts are loaded only
         # after the current source and library grant have been rechecked for a
         # candidate generation.

@@ -111,7 +111,7 @@ class _MembershipRevokedAccess(_Access):
 
     async def require_library(self, doc, operation):
         self.library_checks += 1
-        if self.library_checks > 1:
+        if self.library_checks > 2:
             raise PermissionError("library membership revoked")
 
     async def authorize_document(self, doc, allowed_formats):
@@ -119,6 +119,11 @@ class _MembershipRevokedAccess(_Access):
         # before consulting Meta for each candidate and again before delivery.
         await self.require_library(doc, "read")
         return await super().authorize_document(doc, allowed_formats)
+
+
+class _DeniedMembershipAccess(_Access):
+    async def require_library(self, doc, operation):
+        raise PermissionError("library membership missing")
 
 
 def _parts():
@@ -137,6 +142,18 @@ class TestLibrarySearchContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hits, [])
         self.assertEqual(access.calls, 0)
         self.assertFalse(any(statement.startswith("SELECT parts FROM") for statement in db.statements))
+
+    async def test_missing_library_membership_is_rejected_before_index_search(self):
+        generation = uuid4()
+        db = _Database(generation, _parts())
+        index = _Index([f"{generation.hex}_0"])
+        access = _DeniedMembershipAccess("a" * 64)
+
+        with self.assertRaises(PermissionError):
+            await Knowledge(db, None, None, "", index).search_library(access, 1, 9, "query")
+
+        self.assertEqual(index.calls, [])
+        self.assertEqual(db.statements, [])
 
     async def test_revoked_candidate_is_rejected_before_parts_load(self):
         generation = uuid4()
@@ -263,7 +280,7 @@ class TestLibrarySearchContract(unittest.IsolatedAsyncioTestCase):
         hits = await Knowledge(db, None, None, "", index).search_library(access, 1, 9, "query")
 
         self.assertEqual(hits, [])
-        self.assertEqual(access.library_checks, 2)
+        self.assertEqual(access.library_checks, 3)
         self.assertEqual(sum(statement.startswith("SELECT parts FROM") for statement in db.statements), 1)
 
 
