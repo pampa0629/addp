@@ -80,6 +80,21 @@ class T2CIRegistrationTest(unittest.TestCase):
         self.assertIn('sudo -n rm -rf -- "$GITHUB_WORKSPACE"', block)
         self.assertNotIn('\n          rm -rf "$GITHUB_WORKSPACE"', block)
 
+    def test_oceanbase_dedicated_runner_keeps_only_latest_automatic_input(self) -> None:
+        workflow = (SCRIPT.parents[2] / ".github/workflows/release-and-t2-gates.yml").read_text(encoding="utf-8")
+        block = workflow.split("  common-oceanbase-cluster:\n", 1)[1].split("  common-rustfs:\n", 1)[0]
+        self.assertIn("release-t2-oceanbase-pr-{0}", block)
+        self.assertIn("release-t2-oceanbase-main", block)
+        self.assertIn("release-t2-oceanbase-schedule", block)
+        self.assertIn("format('release-t2-oceanbase-run-{0}', github.run_id)", block)
+        self.assertIn(
+            "cancel-in-progress: ${{ github.event_name == 'pull_request' || "
+            "(github.event_name == 'push' && github.ref == 'refs/heads/main') || "
+            "github.event_name == 'schedule' }}",
+            block,
+        )
+        self.assertNotIn("release-t2-oceanbase-pr-${{ github.run_id }}", block)
+
     def _workflow_text(self) -> str:
         return (
             "jobs:\n"
