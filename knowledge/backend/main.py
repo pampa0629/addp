@@ -759,11 +759,27 @@ async def allow(library: ID, membership: ID, ctx: Current) -> Response:
     await access.library(library, True)
     await access.require_permission("iam.tenant_membership.read")
     await access.require_reader_target(membership)
-    await access.library(library, True)
-    await access.db.execute(
-        "INSERT INTO library_member(tenant,library,membership) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
-        (access.user.tenant_id, library, membership),
-    )
+    # Serialize direct grants with request submission and owner review.  A
+    # pending request is promoted in the same transaction as the membership
+    # grant, so the library cannot expose member+pending simultaneously.
+    async with access.db.transaction():
+        library_row = await (
+            await access.db.execute(
+                "SELECT 1 FROM library WHERE tenant=%s AND id=%s FOR UPDATE",
+                (access.user.tenant_id, library),
+            )
+        ).fetchone()
+        if library_row is None:
+            raise PermissionError
+        await access.db.execute(
+            "INSERT INTO library_member(tenant,library,membership) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
+            (access.user.tenant_id, library, membership),
+        )
+        await access.db.execute(
+            """UPDATE library_join_request SET status='approved',decided_at=now()
+               WHERE tenant=%s AND library=%s AND membership=%s AND status='pending'""",
+            (access.user.tenant_id, library, membership),
+        )
     return Response(status_code=204)
 
 
