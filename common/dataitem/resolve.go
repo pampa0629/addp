@@ -83,10 +83,16 @@ func DescriptorFromAttributes(attrs map[string]interface{}) ItemDescriptor {
 	case format.LayoutSingle, format.LayoutMulti:
 		primaryContentPath = physicalPath
 	}
+	rawFormat := strings.ToLower(strings.TrimSpace(asString(itemAttrs["format"])))
+	formatID := format.NormalizeFormat(rawFormat)
+	_, hasExternalPlugin := itemAttrs["format_plugin"]
+	if formatID == format.FormatUnknown && hasExternalPlugin && len(asMap(itemAttrs["format_plugin"])) > 0 && format.IsValidExternalFormatID(rawFormat) {
+		formatID = format.FormatType(rawFormat)
+	}
 	return ItemDescriptor{
 		Layout:             layout,
 		DataType:           datatype.DataType(strings.ToLower(strings.TrimSpace(asString(itemAttrs["data_type"])))),
-		Format:             string(format.NormalizeFormat(asString(itemAttrs["format"]))),
+		Format:             string(formatID),
 		PrimaryContentPath: primaryContentPath,
 		ScopePath:          scopePath,
 		PhysicalPath:       physicalPath,
