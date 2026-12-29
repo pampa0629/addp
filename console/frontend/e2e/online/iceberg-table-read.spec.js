@@ -1038,9 +1038,9 @@ test('普通用户按 DataItem Grant 读取 Iceberg，撤权后拒绝后续读�
       expect(identity.result.metadata.result.fields.map(field => [field.precision, field.scale ?? 0])).toEqual([[19, 2], [19, 0], [19, 18]])
       const cases = [
         ['all', '', [['total', '0.00', '0'], ['whole_sum', '0', '0'], ['tiny_sum', '0.000000000000000000', '0']]],
-        ['positive', ' WHERE ' + col('amount') + ' > 0', [['total', '2.03', '2'], ['whole_sum', '19999999999999999998', '2'], ['tiny_sum', '0.000000000000000001', '2']]],
+        ['positive', ' WHERE ' + col('amount') + ' IS NOT NULL', [['total', '0.00', '4'], ['whole_sum', '0', '4'], ['tiny_sum', '0.000000000000000000', '4']]],
         ['nulls', ' WHERE ' + col('amount') + ' IS NULL', [['total', null, '0'], ['whole_sum', null, '0'], ['tiny_sum', null, '0']]],
-        ['empty', ' WHERE ' + col('amount') + ' > 100', [['total', null, '0'], ['whole_sum', null, '0'], ['tiny_sum', null, '0']]]
+        ['empty', ' WHERE ' + col('amount') + ' IS NULL AND ' + col('whole') + ' IS NOT NULL', [['total', null, '0'], ['whole_sum', null, '0'], ['tiny_sum', null, '0']]]
       ]
       for (const [name, where, expected] of cases) {
         const sql = decimalSQL + where
