@@ -539,9 +539,6 @@ async function observeNodeGrants(page, api, duck, spark, sample, dir, checkpoint
         const before = count()
         await openQuery(tab, label, sql)
         const { reply, result } = await runWorkbenchQuery(tab, engine, sql)
-        if (reply.status() !== 200) {
-          console.log('Iceberg Decimal query refusal ' + key + '/' + name + ': ' + JSON.stringify(result))
-        }
         expect(reply.status()).toBe(200)
         expect(result.status).toBe('success')
         const execution = path(reply).split('/').at(-2)
@@ -1049,6 +1046,9 @@ test('普通用户按 DataItem Grant 读取 Iceberg，撤权后拒绝后续读�
         const sql = decimalSQL + where
         await openQuery(tab, label, sql)
         const { reply, result } = await runWorkbenchQuery(tab, engine, sql)
+        if (reply.status() !== 200) {
+          console.log('Iceberg Decimal query refusal ' + key + '/' + name + ': ' + JSON.stringify(result))
+        }
         expect(reply.status()).toBe(200)
         expect(result.status).toBe('success')
         const data = result.metadata.result
