@@ -374,6 +374,15 @@ def validate_path_selected_scheduling(repository: Path) -> list[str]:
                            + "      cancel-in-progress: ${{ " + automatic + " }}\n")
                 if allowed in block.partition("    steps:\n")[0]:
                     workflow = workflow.replace(block, block.replace(allowed, "", 1), 1)
+        if path.name == "release-and-t2-gates.yml":
+            block = next((item for item in yaml_blocks(workflow, r"(?m)^  [a-zA-Z0-9_-]+:\s*$")
+                          if item.startswith("  common-oceanbase-cluster:\n")), "")
+            allowed = """    concurrency:
+      group: ${{ github.event_name == 'pull_request' && format('release-t2-oceanbase-pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'release-t2-oceanbase-main') || (github.event_name == 'schedule' && 'release-t2-oceanbase-schedule') || format('release-t2-oceanbase-run-{0}', github.run_id) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' }}
+"""
+            if allowed in block.partition("    steps:\n")[0]:
+                workflow = workflow.replace(block, block.replace(allowed, "", 1), 1)
         # The two top-level selectors use a reviewed replacement policy. It
         # cancels a superseded first-attempt pull_request run for the same PR
         # and an older push to the same main branch. Tag, schedule and manual

@@ -2148,6 +2148,13 @@ jobs:
     runs-on: [linux, oceanbase-3node]
     environment: addp-oceanbase-3node
     timeout-minutes: 120
+    # The dedicated three-node runner is a single shared slot. Keep the newest
+    # PR, main push, or scheduled baseline for this job, while preserving
+    # independent tag and manual evidence. The surrounding Release/T2 run is
+    # intentionally left intact so hosted gates can finish and report.
+    concurrency:
+      group: ${{ github.event_name == 'pull_request' && format('release-t2-oceanbase-pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'release-t2-oceanbase-main') || (github.event_name == 'schedule' && 'release-t2-oceanbase-schedule') || format('release-t2-oceanbase-run-{0}', github.run_id) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' }}
     steps:
       - name: Check out repository on the dedicated runner
         shell: bash
