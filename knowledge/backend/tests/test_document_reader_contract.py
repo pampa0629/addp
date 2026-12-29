@@ -57,6 +57,30 @@ class TestDocumentReaderContract(unittest.TestCase):
         self.assertEqual(result.parts[0].location["line_start"], 4)
         self.assertNotIn("native", result.parts[0].location)
 
+    def test_common_plain_text_payload_requires_an_upper_layer_location_adapter(self):
+        result = DocumentTextResult.from_common_payload(
+            {
+                "format": "markdown",
+                "source_digest": "a" * 64,
+                "text": "# title",
+                "truncated": False,
+            }
+        )
+        with self.assertRaises(PermissionError):
+            result.validate_for_index(facts(), "a" * 64)
+
+    def test_common_plain_text_payload_still_checks_digest_and_truncation(self):
+        result = DocumentTextResult.from_common_payload(
+            {
+                "format": "markdown",
+                "source_digest": "a" * 64,
+                "text": "# title",
+                "truncated": True,
+            }
+        )
+        with self.assertRaises(PermissionError):
+            result.validate_for_index(facts(), "a" * 64)
+
     def test_mismatched_part_location_is_rejected(self):
         with self.assertRaises(ValueError):
             DocumentTextResult(

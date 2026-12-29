@@ -92,6 +92,31 @@ class DocumentTextResult:
             parts=tuple(parts),
         )
 
+    @classmethod
+    def from_common_payload(cls, payload: Mapping[str, Any]) -> "DocumentTextResult":
+        """Decode the plain-text result emitted by ``common/format``.
+
+        Common deliberately returns the complete bounded text without making
+        up format-specific locations.  The sentinel location lets the result
+        travel through the same typed boundary, while ``validate_for_index``
+        rejects it until an upper-layer adapter supplies stable native
+        positions.  This keeps a missing locator fail-closed instead of
+        silently publishing an unreferencable search result.
+        """
+
+        if not isinstance(payload, Mapping):
+            raise TypeError("reader payload must be an object")
+        text = payload.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("reader payload text is required")
+        format_name = payload.get("format")
+        return cls(
+            format=format_name,
+            source_digest=payload.get("source_digest"),
+            truncated=payload.get("truncated"),
+            parts=(ReaderPart(text, {"type": format_name, "_unlocated": True}),),
+        )
+
     def validate_for_index(self, facts: FormatFacts, expected_digest: str) -> None:
         """Validate Meta facts and the source digest before indexing.
 
@@ -108,6 +133,11 @@ class DocumentTextResult:
             raise PermissionError("reader source changed")
         if self.truncated:
             raise PermissionError("truncated reader result cannot be indexed")
+        if any(
+            not any(key not in {"type", "_unlocated"} for key in part.location)
+            for part in self.parts
+        ):
+            raise PermissionError("reader locations are required before indexing")
 
 
 def digest_bytes(data: bytes) -> str:
