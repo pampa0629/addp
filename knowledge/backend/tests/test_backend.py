@@ -465,6 +465,19 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         await self.call(2, "POST", self.library + "/directories", 201, json={"name": "资料"})
         root = (await self.call(2, "GET", self.library + "/directories", 200)).json()
         self.assertEqual(len(root), 1)
+        renamed = await self.call(
+            2,
+            "PATCH",
+            self.library + "/directories/" + root[0]["id"],
+            200,
+            json={"name": "项目资料"},
+        )
+        self.assertEqual(
+            (renamed.json()["id"], renamed.json()["name"], renamed.json()["parent"]),
+            (root[0]["id"], "项目资料", None),
+        )
+        self.assertEqual((await self.call(1, "GET", self.library + "/directories", 200)).json()[0]["name"], "项目资料")
+        await self.call(2, "PATCH", self.library + "/directories/999999", 403, json={"name": "越权"})
         other = (await self.call(1, "POST", BASE, 201, json={"name": "另一个知识库"})).json()
         other_library = f"/{other['id']}"
         # Directory ids are scoped by tenant and library. Reusing a parent

@@ -53,6 +53,8 @@
     "deleteDirectoryWarning": "Delete “{name}”. Only empty directories can be deleted.",
     "directoryDeleted": "Directory deleted.",
     "directoryDeleteFailed": "Could not delete the directory. Confirm that it is empty and try again.",
+    "renameDirectory": "Rename directory",
+    "directoryRenameFailed": "Could not rename the directory. Try again.",
     "needMeta": "Metadata catalog access is required to select a document.",
     "unavailable": "Libraries are unavailable.",
     "pickLibrary": "Choose a library to work with documents",
