@@ -59,6 +59,18 @@ func MetadataTargetIdentity(p plugin.EngineCatalogPath) (string, string, error) 
 				if segment.Kind != "namespace" {
 					return "", "", invalid
 				}
+			case "namespace":
+				if segment.Kind != "namespace" {
+					return "", "", invalid
+				}
+			case "repository":
+				if segment.Kind != "repository" {
+					return "", "", invalid
+				}
+			case "ref":
+				if segment.Kind != "branch" && segment.Kind != "tag" && segment.Kind != "commit" {
+					return "", "", invalid
+				}
 			case "directory", "bucket", "prefix":
 				if segment.Kind != segment.Term {
 					return "", "", invalid
