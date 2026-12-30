@@ -31,7 +31,14 @@ func (s *FilesystemCatalogRuntime) persistFileCatalogDetectedItem(
 	if !ok {
 		return false, "", scanflow.ExtractionCounts{}, nil
 	}
-	input := scanprocessor.FileDetectedInput(
+	catalogPath := plugin.FileItemPath(resource.ID, itemPlan.FullName)
+	for _, file := range files {
+		if file.Path == itemPlan.FullName && file.EngineCatalogPath.Version != "" {
+			catalogPath = file.EngineCatalogPath
+			break
+		}
+	}
+	input := scanprocessor.FileDetectedInputWithCatalogPath(
 		resource,
 		tenantID,
 		parentNode,
@@ -40,6 +47,7 @@ func (s *FilesystemCatalogRuntime) persistFileCatalogDetectedItem(
 		contentReader,
 		connInfo,
 		scanDepth,
+		catalogPath,
 	)
 	if detected.Layout == format.LayoutSingle {
 		found := false

@@ -29,10 +29,28 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectory(
 	force bool,
 	plan *fileScanPlan,
 ) (int, scanflow.ExtractionCounts, error) {
+	return s.scanPreparedDirectoryWithCatalogPath(ctx, contentReader, catalogProvider, connInfo, resource, tenantID, dirPath, plugin.FileDirectoryPath(resource.ID, dirPath), parentNode, itemTerm, scanDepth, force, plan)
+}
+
+func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
+	ctx context.Context,
+	contentReader plugin.ContentReadableProvider,
+	catalogProvider plugin.EngineCatalogProvider,
+	connInfo plugin.ConnectionInfo,
+	resource *commonModels.Engine,
+	tenantID uint,
+	dirPath string,
+	catalogPath plugin.EngineCatalogPath,
+	parentNode *models.MetaNode,
+	itemTerm string,
+	scanDepth string,
+	force bool,
+	plan *fileScanPlan,
+) (int, scanflow.ExtractionCounts, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, scanflow.ExtractionCounts{}, err
 	}
-	d := plan.directories[dirPath]
+	d := plan.catalogDirectories[plan.directoryKeyFor(dirPath, catalogPath)]
 	if d == nil {
 		return 0, scanflow.ExtractionCounts{}, fmt.Errorf("directory missing from file scan inventory: %q", dirPath)
 	}
@@ -184,10 +202,17 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectory(
 			return totalItems, extractionStats, failures.Err()
 		}
 		subdirName := subdir.Name
-		subdirAttrs := scanresource.FileDirectoryNodeAttributes(subdir.Path)
+		subdirAttrs := scanresource.FileDirectoryNodeAttributesWithCatalogPath(subdir.Path, subdir.EngineCatalogPath)
 		subdirFullName := metapath.JoinFSPath(parentNode.FullName, subdirName)
 		scannedSubdirFullNames[subdirFullName] = true
-		subdirNode, err := s.repo.UpsertNode(tenantID, resource.ID, parentNode, "dir", subdirName, &subdirFullName, subdirAttrs)
+		nodeType := "dir"
+		if len(subdir.EngineCatalogPath.Segments) > 1 {
+			nodeType = subdir.EngineCatalogPath.Segments[len(subdir.EngineCatalogPath.Segments)-1].Term
+			if nodeType == plugin.EngineCatalogTermDirectory {
+				nodeType = "dir"
+			}
+		}
+		subdirNode, err := s.repo.UpsertNode(tenantID, resource.ID, parentNode, nodeType, subdirName, &subdirFullName, subdirAttrs)
 		if err != nil {
 			s.log.Warn("创建子目录节点失败", "path", subdir.Path, "error", err)
 			failures.Add(subdir.Path, err)
@@ -199,7 +224,11 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectory(
 			failures.Add(subdir.Path, err)
 			nodeStateErr = err
 		}
-		items, subdirExtractionStats, scanErr := s.scanPreparedDirectory(ctx, contentReader, catalogProvider, connInfo, resource, tenantID, subdir.Path, subdirNode, itemTerm, scanDepth, force, plan)
+		childCatalogPath := subdir.EngineCatalogPath
+		if childCatalogPath.Version == "" {
+			childCatalogPath = plugin.FileDirectoryPath(resource.ID, subdir.Path)
+		}
+		items, subdirExtractionStats, scanErr := s.scanPreparedDirectoryWithCatalogPath(ctx, contentReader, catalogProvider, connInfo, resource, tenantID, subdir.Path, childCatalogPath, subdirNode, itemTerm, scanDepth, force, plan)
 		extractionStats = scanflow.MergeExtractionCounts(extractionStats, subdirExtractionStats)
 		if scanErr != nil {
 			s.log.Warn("递归扫描子目录失败", "path", subdir.Path, "error", scanErr)
