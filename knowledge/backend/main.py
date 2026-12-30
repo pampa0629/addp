@@ -9,7 +9,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 import httpx
@@ -383,13 +383,15 @@ def _cursor_key(settings):
     return hashlib.sha256(configured.encode() + b"\x00knowledge.documents.cursor").digest()
 
 
-def _encode_document_cursor(settings, *, user, library, limit, engine, item):
+def _encode_document_cursor(settings, *, user, library, limit, status, format, engine, item):
     payload = {
         "v": os.getenv("ADDP_GIT_COMMIT", "dev"),
         "tenant": user.tenant_id,
         "membership": user.tenant_membership_id,
         "library": library,
         "limit": limit,
+        "status": status,
+        "format": format,
         "engine": engine,
         "item": item,
     }
@@ -398,7 +400,7 @@ def _encode_document_cursor(settings, *, user, library, limit, engine, item):
     return base64.urlsafe_b64encode(raw + mac).rstrip(b"=").decode()
 
 
-def _decode_document_cursor(settings, cursor, *, user, library, limit):
+def _decode_document_cursor(settings, cursor, *, user, library, limit, status, format):
     if not isinstance(cursor, str) or not 1 <= len(cursor) <= 4096:
         raise InvalidCursor
     try:
@@ -418,6 +420,8 @@ def _decode_document_cursor(settings, cursor, *, user, library, limit):
         or payload.get("membership") != user.tenant_membership_id
         or payload.get("library") != library
         or payload.get("limit") != limit
+        or payload.get("status") != status
+        or payload.get("format") != format
         or type(payload.get("engine")) is not int
         or type(payload.get("item")) is not int
         or payload["engine"] <= 0
@@ -665,11 +669,13 @@ async def documents(
     ctx: Current,
     limit: Annotated[int, QueryParam(ge=1, le=100)] = 20,
     cursor: Annotated[str | None, QueryParam(max_length=4096)] = None,
+    status: Annotated[Literal["active", "building"] | None, QueryParam()] = None,
+    format: Annotated[Literal["pdf", "text", "markdown"] | None, QueryParam()] = None,
 ) -> DocumentPage:
     access = ctx.access
     await access.library(library, False)
     await access.require_permission("meta.catalog.read")
-    position = _decode_document_cursor(access.settings, cursor, user=access.user, library=library, limit=limit) if cursor else (0, 0)
+    position = _decode_document_cursor(access.settings, cursor, user=access.user, library=library, limit=limit, status=status, format=format) if cursor else (0, 0)
     owner = (
         await (
             await access.db.execute(
@@ -692,11 +698,11 @@ async def documents(
                 await access.db.execute(
                     """
                     SELECT engine,item,generation,state FROM pdf_generation
-                    WHERE tenant=%s AND library=%s AND state IN ('building','active')
+                    WHERE tenant=%s AND library=%s AND state = ANY(%s)
                       AND (engine,item) > (%s,%s)
                     ORDER BY engine,item LIMIT %s
                     """,
-                    (access.user.tenant_id, library, last_engine, last_item, min(limit, 100)),
+                    (access.user.tenant_id, library, [status] if status else ["building", "active"], last_engine, last_item, min(limit, 100)),
                 )
             ).fetchall()
             if not rows:
@@ -719,6 +725,8 @@ async def documents(
                     # generation is still deliverable.  Hide associations
                     # whose protection projection is missing, withdrawn or
                     # expired instead of exposing stale library contents.
+                    if format is not None and target["format"] != format:
+                        continue
                     if getattr(getattr(access, "protection", None), "enabled", False):
                         verifier = getattr(access, "require_protected_generation", None)
                         if verifier is None:
@@ -756,10 +764,10 @@ async def documents(
                 await access.db.execute(
                     """
                     SELECT 1 FROM pdf_generation
-                    WHERE tenant=%s AND library=%s AND state IN ('building','active')
+                    WHERE tenant=%s AND library=%s AND state = ANY(%s)
                       AND (engine,item) > (%s,%s) LIMIT 1
                     """,
-                    (access.user.tenant_id, library, last_engine, last_item),
+                    (access.user.tenant_id, library, [status] if status else ["building", "active"], last_engine, last_item),
                 )
             ).fetchone()
             has_more = probe is not None
@@ -784,6 +792,8 @@ async def documents(
                     ("pdf", "text", "markdown"),
                 )
                 if target["format"] != candidate.format or target["locator"] != candidate.locator:
+                    continue
+                if format is not None and target["format"] != format:
                     continue
                 if getattr(getattr(access, "protection", None), "enabled", False):
                     verifier = getattr(access, "require_protected_generation", None)
@@ -813,6 +823,8 @@ async def documents(
                     user=access.user,
                     library=library,
                     limit=limit,
+                    status=status,
+                    format=format,
                     engine=last_engine,
                     item=last_item,
                 )

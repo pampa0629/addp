@@ -24,9 +24,11 @@ class _Result:
 class _Database:
     def __init__(self, owner=21):
         self.owner = owner
+        self.calls = []
 
     async def execute(self, statement, params=()):
         statement = statement.strip()
+        self.calls.append((statement, params))
         if statement.startswith("SELECT owner_membership FROM library"):
             return _Result((self.owner,))
         if statement.startswith("SELECT engine,item,generation,state FROM pdf_generation"):
@@ -87,6 +89,16 @@ class TestDocumentListProtectionContract(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(page.data, [])
         self.assertEqual(access.protection_checks, 2)
+
+
+    async def test_filters_are_bound_to_database_query_and_meta_format(self):
+        access = _Access()
+        with patch("main.MetaClient", return_value=_Meta()):
+            page = await documents(9, SimpleNamespace(access=access), limit=20, status="active", format="pdf")
+
+        self.assertEqual(page.data, [])
+        generation_calls = [params for statement, params in access.db.calls if statement.startswith("SELECT engine,item,generation,state")]
+        self.assertEqual(generation_calls[0][2], ["active"])
 
     async def test_non_owner_uses_internal_generation_binding(self):
         access = _Access(owner=99)

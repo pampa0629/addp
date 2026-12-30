@@ -106,6 +106,10 @@
     "unlinkWarning": "从当前知识库移除「{name}」的索引和引用，保留业务原件。",
     "preview": "文档预览",
     "previewFailed": "文档预览失败，当前账号可能没有原件读取权限。",
-    "previewEmpty": "暂无可预览内容"
+    "previewEmpty": "暂无可预览内容",
+    "statusFilter": "状态",
+    "formatFilter": "格式",
+    "allStatuses": "全部状态",
+    "allFormats": "全部格式"
   }
 }
