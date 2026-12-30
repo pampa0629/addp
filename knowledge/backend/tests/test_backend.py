@@ -508,13 +508,28 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
 
     async def test_document_list_rechecks_meta_visibility_without_reading_original(self):
         await self.call(1, "POST", self.path, 201)
+        directory = (
+            await self.call(1, "POST", self.library + "/directories", 201, json={"name": "资料"})
+        ).json()
+        binding = await self.call(
+            1,
+            "PUT",
+            self.path + "/directory",
+            200,
+            json={"directory": int(directory["id"])},
+        )
+        self.assertEqual(binding.json(), {"directory": directory["id"]})
         reads = self.reads
         page = await self.call(1, "GET", self.library + "/documents?limit=1", 200)
         row = page.json()["data"][0]
         self.assertEqual((row["engine_id"], row["item_id"], row["name"], row["status"]), (4, 7, "库区 #1.pdf", "active"))
+        self.assertEqual((row["directory"], row["directory_name"]), (directory["id"], "资料"))
         self.assertTrue(row["generation"])
         self.assertEqual(page.json()["page"], {"limit": 1, "has_more": False, "next_cursor": None})
         self.assertEqual(self.reads, reads)
+        await self.call(1, "DELETE", self.library + "/directories/" + directory["id"], 409)
+        await self.call(1, "DELETE", self.path + "/directory", 204)
+        await self.call(1, "DELETE", self.library + "/directories/" + directory["id"], 204)
         await self.call(1, "PUT", self.library + "/readers/2", 204)
         reader = await self.call(2, "GET", self.library + "/documents?limit=1", 200)
         self.assertIsNone(reader.json()["data"][0]["generation"])

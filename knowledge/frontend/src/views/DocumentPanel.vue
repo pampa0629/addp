@@ -15,16 +15,21 @@
       </div>
       <el-alert v-if="documentsFailed" type="error" :title="t('knowledge.documentsFailed')" :closable="false" />
       <el-empty v-else-if="!documentsLoading && !documents.length" :description="t('knowledge.documentsEmpty')" :image-size="60" />
-      <button v-for="document in documents" :key="document.engine_id + ':' + document.item_id"
-              class="document" :aria-pressed="selection?.identity?.locator === document.locator"
-              :disabled="document.status !== 'active'"
-              @click="selectListed(document); previewListed(document)">
-        <span class="document-name">{{ document.name }}</span>
-        <span class="document-source">{{ t('knowledge.engineNumber', { id: document.engine_id }) }} · {{ t('knowledge.itemNumber', { id: document.item_id }) }}</span>
-        <el-tag size="small" :type="document.status === 'active' ? 'success' : 'warning'">
-          {{ t('knowledge.status_' + document.status) }}
-        </el-tag>
-      </button>
+      <div v-for="document in documents" :key="document.engine_id + ':' + document.item_id" class="document-row">
+        <button class="document" :aria-pressed="selection?.identity?.locator === document.locator"
+                :disabled="document.status !== 'active'"
+                @click="selectListed(document); previewListed(document)">
+          <span class="document-name">{{ document.name }}</span>
+          <span class="document-source">{{ t('knowledge.engineNumber', { id: document.engine_id }) }} · {{ t('knowledge.itemNumber', { id: document.item_id }) }}</span>
+          <el-tag v-if="document.directory_name" size="small">{{ document.directory_name }}</el-tag>
+          <el-tag size="small" :type="document.status === 'active' ? 'success' : 'warning'">
+            {{ t('knowledge.status_' + document.status) }}
+          </el-tag>
+        </button>
+        <el-button v-if="canEdit" text size="small" :disabled="document.status !== 'active'" @click="openDirectoryDialog(document)">
+          {{ t('knowledge.setDirectory') }}
+        </el-button>
+      </div>
       <el-button v-if="documentCursor" class="more" :loading="documentsLoading" @click="loadDocuments(false)">
         {{ t('knowledge.loadMoreDocuments') }}
       </el-button>
@@ -42,6 +47,22 @@
       <template #footer>
         <el-button @click="picking = false">{{ t('knowledge.cancel') }}</el-button>
         <el-button type="primary" :disabled="!draft" @click="select">{{ t('knowledge.select') }}</el-button>
+      </template>
+    </el-dialog>
+    <el-dialog v-model="directoryDialogVisible" :title="t('knowledge.directoryBinding')" width="min(440px, 92vw)"
+               :close-on-click-modal="false" :close-on-press-escape="!directorySaving" :show-close="!directorySaving">
+      <el-form label-position="top">
+        <el-form-item :label="directoryTarget?.name || t('knowledge.documentDirectory')">
+          <el-select v-model="directoryDraft" clearable filterable :placeholder="t('knowledge.noDirectory')"
+                     :loading="directoryLoading" :disabled="directorySaving">
+            <el-option v-for="directory in directoryOptions" :key="directory.id" :value="directory.id" :label="directory.path" />
+          </el-select>
+        </el-form-item>
+        <el-alert v-if="directoryBindingFailed" type="error" :title="t('knowledge.directoryBindingFailed')" :closable="false" />
+      </el-form>
+      <template #footer>
+        <el-button :disabled="directorySaving" @click="directoryDialogVisible = false">{{ t('knowledge.cancel') }}</el-button>
+        <el-button type="primary" :loading="directorySaving" @click="saveDirectoryBinding">{{ t('knowledge.saveDirectory') }}</el-button>
       </template>
     </el-dialog>
     <el-dialog v-model="previewVisible" destroy-on-close :title="previewTitle" width="min(960px, 96vw)"
@@ -111,11 +132,13 @@ const props = defineProps({ library: { type: String, required: true } })
 const { t } = useI18n()
 const auth = useAuthStore()
 const canEdit = computed(() => auth.hasPermission('knowledge.library.update'))
-const scope = createLatestRequestScope(), documentsScope = createLatestRequestScope(), previewScope = createLatestRequestScope()
+const scope = createLatestRequestScope(), documentsScope = createLatestRequestScope(), previewScope = createLatestRequestScope(), directoryScope = createLatestRequestScope()
 const draft = ref(null), selection = ref(null), picking = ref(false)
 const query = ref(''), message = ref(''), failed = ref(false), busy = ref(false)
 const hits = ref([]), pdfUrl = ref(''), textCitation = ref(''), generation = ref('')
 const documents = ref([]), documentCursor = ref(null), documentsLoading = ref(false), documentsFailed = ref(false)
+const directoryDialogVisible = ref(false), directoryTarget = ref(null), directoryDraft = ref('')
+const directoryOptions = ref([]), directoryLoading = ref(false), directorySaving = ref(false), directoryBindingFailed = ref(false)
 const previewVisible = ref(false), previewLoading = ref(false), previewError = ref(false), previewData = ref(null), previewTitle = ref('')
 let previewObjectUrl = ''
 const documentEngine = engine => isDocumentReadableStorageEngine(engine)
@@ -226,6 +249,61 @@ async function loadDocuments(reset) {
     if (documentsScope.current(ticket)) documentsLoading.value = false
   }
 }
+async function loadDirectoryOptions() {
+  const result = []
+  const queue = [{ parent: null, prefix: '' }]
+  while (queue.length) {
+    const current = queue.shift()
+    const params = current.parent ? { parent: current.parent } : undefined
+    const rows = await directoryScope.request(options => libraries.get(`${props.library}/directories`, { ...options, params }))
+    for (const row of rows) {
+      const path = current.prefix ? `${current.prefix} / ${row.name}` : row.name
+      result.push({ id: row.id, path })
+      queue.push({ parent: row.id, prefix: path })
+    }
+  }
+  return result
+}
+async function openDirectoryDialog(document) {
+  if (!canEdit.value || !document) return
+  directoryTarget.value = document
+  directoryDraft.value = document.directory || ''
+  directoryBindingFailed.value = false
+  directoryDialogVisible.value = true
+  directoryLoading.value = true
+  const ticket = directoryScope.invalidate()
+  try {
+    const result = await loadDirectoryOptions()
+    if (directoryScope.current(ticket)) directoryOptions.value = result
+  } catch {
+    if (directoryScope.current(ticket)) directoryBindingFailed.value = true
+  } finally {
+    if (directoryScope.current(ticket)) directoryLoading.value = false
+  }
+}
+async function saveDirectoryBinding() {
+  const document = directoryTarget.value
+  if (!document || !canEdit.value || directorySaving.value) return
+  directorySaving.value = true
+  directoryBindingFailed.value = false
+  const path = documentPathFromIds(props.library, document.engine_id, document.item_id)
+  const ticket = directoryScope.invalidate()
+  try {
+    if (directoryDraft.value) {
+      await directoryScope.request(options => libraries.put(path + '/directory', { directory: Number(directoryDraft.value) }, options))
+    } else {
+      await directoryScope.request(options => libraries.delete(path + '/directory', options))
+    }
+    if (directoryScope.current(ticket)) {
+      directoryDialogVisible.value = false
+      await loadDocuments(true)
+    }
+  } catch {
+    if (directoryScope.current(ticket)) directoryBindingFailed.value = true
+  } finally {
+    if (directoryScope.current(ticket)) directorySaving.value = false
+  }
+}
 function closePdf() {
   if (pdfUrl.value) URL.revokeObjectURL(pdfUrl.value.split('#')[0])
   pdfUrl.value = ''
@@ -322,13 +400,14 @@ watch(() => props.library, () => {
   hits.value = []
   loadDocuments(true)
 })
-onBeforeUnmount(() => { scope.dispose(); documentsScope.dispose(); previewScope.dispose(); closeCitation(); closePreview() })
+onBeforeUnmount(() => { scope.dispose(); documentsScope.dispose(); previewScope.dispose(); directoryScope.dispose(); closeCitation(); closePreview() })
 </script>
 <style scoped>
 .panel { border-top: 1px solid var(--addp-border-color); margin-top: 18px; padding-top: 20px; }
 .documents { margin: 16px 0 20px; padding: 14px; border: 1px solid var(--addp-border-color); border-radius: 8px; }
 .documents h4 { margin: 0; font-size: 14px; }
-.document { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; padding: 10px; margin-top: 8px; border: 1px solid var(--addp-border-color); border-radius: 6px; background: transparent; color: inherit; text-align: left; cursor: pointer; font: inherit; }
+.document-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.document { display: flex; flex: 1; width: 100%; align-items: center; justify-content: space-between; gap: 12px; padding: 10px; border: 1px solid var(--addp-border-color); border-radius: 6px; background: transparent; color: inherit; text-align: left; cursor: pointer; font: inherit; }
 .document:hover, .document[aria-pressed=true] { color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
 .document:disabled { cursor: default; opacity: .72; }
 .document-name { min-width: 0; overflow-wrap: anywhere; }
