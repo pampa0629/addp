@@ -70,6 +70,46 @@ class BatchPlan:
             directories.update(parts[:index] for index in range(1, len(parts)))
         return tuple(sorted(directories))
 
+    def resolve_directory_bindings(
+        self, directories: Mapping[tuple[str, ...], int]
+    ) -> tuple[tuple[int, int], ...]:
+        """Resolve every planned file to an existing library directory ID.
+
+        Directory creation and database writes stay outside the planner.  The
+        caller must first create or load the complete directory map within the
+        same library, then pass it here before starting any source reads.
+        Missing or extra paths are rejected so a batch cannot silently bind a
+        document to a different directory or leave a partially mapped plan.
+        Files at the library root have no binding and are omitted.
+        """
+        if not isinstance(directories, Mapping):
+            raise TypeError("directories must be a path-to-ID mapping")
+        normalized: dict[tuple[str, ...], int] = {}
+        for path, directory in directories.items():
+            if not isinstance(path, tuple) or not path or any(
+                not isinstance(segment, str) or not segment or segment != segment.strip()
+                for segment in path
+            ):
+                raise ValueError("directory paths must be normalized tuples")
+            if type(directory) is not int or directory <= 0:
+                raise ValueError("directory IDs must be positive integers")
+            normalized[path] = directory
+        expected = set(self.directory_paths)
+        supplied = set(normalized)
+        if supplied != expected:
+            missing = expected - supplied
+            extra = supplied - expected
+            if missing:
+                raise ValueError("directory mapping is incomplete")
+            if extra:
+                raise ValueError("directory mapping contains an unknown path")
+        bindings = []
+        for entry in self.entries:
+            parts = entry.path_parts
+            if len(parts) > 1:
+                bindings.append((entry.item, normalized[parts[:-1]]))
+        return tuple(bindings)
+
     def retry_failed(self, states: Mapping[str, BatchState]) -> "BatchPlan":
         """Select failed entries for a new generation attempt.
 

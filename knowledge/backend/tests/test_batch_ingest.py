@@ -37,6 +37,26 @@ class TestBatchIngest(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_batch_plan(1, 9, (source, BatchSource(7, "other.txt", "a" * 64)))
 
+    def test_directory_bindings_require_complete_normalized_map(self):
+        plan = build_batch_plan(1, 9, (
+            BatchSource(8, "water/2026/report.pdf", "a" * 64),
+            BatchSource(7, "notes.txt", "b" * 64),
+        ))
+        self.assertEqual(
+            plan.resolve_directory_bindings({("water",): 10, ("water", "2026"): 11}),
+            ((8, 11),),
+        )
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            plan.resolve_directory_bindings({("water",): 10})
+        with self.assertRaisesRegex(ValueError, "unknown"):
+            plan.resolve_directory_bindings({("water",): 10, ("water", "2026"): 11, ("other",): 12})
+        with self.assertRaises(ValueError):
+            plan.resolve_directory_bindings({("water",): 0, ("water", "2026"): 11})
+
+    def test_root_files_do_not_need_directory_bindings(self):
+        plan = build_batch_plan(1, 9, (BatchSource(7, "notes.txt", "a" * 64),))
+        self.assertEqual(plan.resolve_directory_bindings({}), ())
+
     def test_failed_retry_selects_only_recorded_failed_entries(self):
         failed = BatchSource(7, "water/notes.txt", "a" * 64)
         active = BatchSource(8, "water/report.pdf", "b" * 64)
