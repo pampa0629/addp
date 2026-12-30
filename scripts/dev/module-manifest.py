@@ -77,6 +77,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repository", type=Path, default=Path.cwd())
     parser.add_argument("--shell", action="store_true", help="emit start.sh TSV rows")
+    parser.add_argument("--repair-shell", action="store_true", help="emit repair rows including module-ui routes")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     repository = args.repository.resolve()
@@ -89,6 +90,10 @@ def main() -> int:
         for entry in value["frontends"]:
             print("\t".join((entry["key"], entry["start_flag"], entry["port_env"],
                               entry["directory"], entry["health_path"])))
+    elif args.repair_shell:
+        for entry in value["frontends"]:
+            print("\t".join((entry["key"], entry["port_env"], entry["directory"],
+                              entry.get("url_segment") or "")))
     else:
         print(f"frontend module manifest passed: {len(value['frontends'])} entries")
     return 0

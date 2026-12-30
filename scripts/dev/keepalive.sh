@@ -119,14 +119,14 @@ reconcile_missing_frontends() {
   now=${SECONDS}
   [ $((now - last_frontend_reconcile)) -ge 30 ] || return 0
   last_frontend_reconcile=$now
-  if python3 "${SCRIPT_DIR}/frontend-readiness.py" --repository "${ROOT_DIR}" \
+  if python3 "${SCRIPT_DIR}/frontend-readiness.py" --repository "${ROOT_DIR}" --routes \
       --host "${FRONTEND_HEALTH_HOST:-127.0.0.1}" >/dev/null 2>>"${missing_log}"; then
     return 0
   fi
   echo "⚠️ 检测到模块前端缺失，仅补起缺失前端；不停止健康后端" >&2
-  # start.sh reuses owned listeners and its manifest-driven readiness gate.
-  # Inherited lock processing prevents a second lifecycle owner.
-  if ! ADDP_LIFECYCLE_REQUEST_PROCESSING=1 "${SCRIPT_DIR}/start.sh" -console \
+  # The repair helper reads the same manifest and only starts missing Vite
+  # frontends. It never invokes stop.sh or restarts a healthy listener.
+  if ! ADDP_LIFECYCLE_REQUEST_PROCESSING=1 "${SCRIPT_DIR}/repair-frontends.sh" \
       >>"${missing_log}" 2>&1; then
     echo "⚠️ 前端定向补起未完成，详见 ${missing_log}" >&2
   fi

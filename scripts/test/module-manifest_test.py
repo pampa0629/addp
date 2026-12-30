@@ -41,10 +41,16 @@ class FrontendModuleManifestTest(unittest.TestCase):
         readiness = (ROOT / "scripts/dev/frontend-readiness.py").read_text(encoding="utf-8")
         keepalive = KEEPALIVE.read_text(encoding="utf-8")
         self.assertIn("frontend-readiness.py", keepalive)
-        self.assertIn("-console", keepalive)
+        self.assertIn("--routes", keepalive)
+        self.assertIn("repair-frontends.sh", keepalive)
         self.assertIn("-ge 30", keepalive)
         self.assertNotIn('stop.sh" "${KEEPALIVE_STOP_ARGS[@]}"', keepalive.split("reconcile_missing_frontends", 1)[1])
         self.assertIn("--host", readiness)
+        self.assertIn("--routes", readiness)
+        self.assertIn("module-ui", readiness)
+        repair = (ROOT / "scripts/dev/repair-frontends.sh").read_text(encoding="utf-8")
+        self.assertIn("--repair-shell", repair)
+        self.assertNotIn("stop.sh", repair)
 
 
 if __name__ == "__main__":
