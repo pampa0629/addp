@@ -373,6 +373,34 @@ enable_single_module_common_dependencies() {
   START_META_WORKER=true
   START_GATEWAY=true
   START_CONSOLE=true
+
+  # Console exposes every module route through iframe pages.  A scoped
+  # backend restart must therefore keep the complete frontend manifest alive
+  # as well.  Starting only the selected module frontend leaves the Console
+  # menu visible while its other iframe targets have no listener, producing a
+  # blank page after a restart.
+  START_SYSTEM_FRONTEND=true
+  START_MANAGER_FRONTEND=true
+  START_META_FRONTEND=true
+  START_TRANSFER_FRONTEND=true
+  START_ORCHESTRATOR_FRONTEND=true
+  START_DEVELOP_FRONTEND=true
+  START_SERVICE_FRONTEND=true
+  START_MONITOR_FRONTEND=true
+  START_AGENT_FRONTEND=true
+  START_INFERENCE_FRONTEND=true
+  START_STANDARD_FRONTEND=true
+  START_MODEL_FRONTEND=true
+  START_QUALITY_FRONTEND=true
+  START_SECURITY_FRONTEND=true
+  START_ASSET_FRONTEND=true
+  START_KNOWLEDGE_FRONTEND=true
+  START_ONEMAP_FRONTEND=true
+  START_ONTOLOGY_FRONTEND=true
+  START_CATALOG_FRONTEND=true
+  START_WORKBENCH_FRONTEND=true
+  START_PORTAL_FRONTEND=true
+  START_GRAPH_FRONTEND=true
 }
 
 # 根据选择的模块设置启动标志

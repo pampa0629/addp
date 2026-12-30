@@ -32,6 +32,41 @@ class StartFrontendManifestTest(unittest.TestCase):
         )
         self.assertEqual(missing, [], f"frontend config flags missing from outer guard: {missing}")
 
+    def test_scoped_console_dependencies_enable_every_module_frontend(self):
+        function = re.search(
+            r"enable_single_module_common_dependencies\(\) \{(?P<body>.*?)\n\}",
+            self.source,
+            re.S,
+        )
+        self.assertIsNotNone(function, "single-module dependency closure is missing")
+        body = function.group("body")
+        expected = (
+            "START_SYSTEM_FRONTEND",
+            "START_MANAGER_FRONTEND",
+            "START_META_FRONTEND",
+            "START_TRANSFER_FRONTEND",
+            "START_ORCHESTRATOR_FRONTEND",
+            "START_DEVELOP_FRONTEND",
+            "START_SERVICE_FRONTEND",
+            "START_MONITOR_FRONTEND",
+            "START_AGENT_FRONTEND",
+            "START_INFERENCE_FRONTEND",
+            "START_STANDARD_FRONTEND",
+            "START_MODEL_FRONTEND",
+            "START_QUALITY_FRONTEND",
+            "START_SECURITY_FRONTEND",
+            "START_ASSET_FRONTEND",
+            "START_KNOWLEDGE_FRONTEND",
+            "START_ONEMAP_FRONTEND",
+            "START_ONTOLOGY_FRONTEND",
+            "START_CATALOG_FRONTEND",
+            "START_WORKBENCH_FRONTEND",
+            "START_PORTAL_FRONTEND",
+            "START_GRAPH_FRONTEND",
+        )
+        missing = [flag for flag in expected if f"{flag}=true" not in body]
+        self.assertEqual(missing, [], f"scoped Console dependency closure misses frontends: {missing}")
+
     def test_workbench_and_inference_are_in_outer_start_condition(self):
         outer_condition = re.search(
             r"if \[ \"\$START_KNOWLEDGE_FRONTEND\" = true \].*?; then",
