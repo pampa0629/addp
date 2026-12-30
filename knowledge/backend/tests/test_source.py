@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 import httpx
 
-from source import InternalSourceReader, ManagerSourceReader
+from source import InternalSourceReader, ManagerSourceReader, SourceAuthorizationRequired
 
 
 PDF = b"%PDF-1.7\nsynthetic"
@@ -12,6 +12,21 @@ FILE_LOCATOR = "addp://engine/9/path/docs/doc.pdf?type=file&item_id=8"
 
 
 class TestSourceReaders(unittest.IsolatedAsyncioTestCase):
+    async def test_source_denial_has_stable_authorization_error(self):
+        def remote(request):
+            return httpx.Response(403, json={"error_code": "source_read_denied"})
+
+        with patch.object(
+            httpx.AsyncHTTPTransport,
+            "handle_async_request",
+            new=httpx.MockTransport(remote).handle_async_request,
+        ):
+            with self.assertRaises(SourceAuthorizationRequired) as raised:
+                await InternalSourceReader("https://system.invalid").read(
+                    token="addp_at_user", locator=LOCATOR, storage_ref="bucket/doc.pdf", source_format="pdf"
+                )
+        self.assertEqual(raised.exception.error_code, "source_authorization_required")
+
     async def test_internal_reader_uses_current_user_and_exact_target(self):
         seen = {}
 

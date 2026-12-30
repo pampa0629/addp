@@ -110,6 +110,7 @@
     "linked": "The document is indexed and ready to search.",
     "unlinked": "Document removed from this library. The source is unchanged.",
     "denied": "Access denied or the document version has changed.",
+    "sourceAuthorizationRequired": "The current account cannot read this source. Request read access from a data authorization administrator.",
     "conflict": "This document is indexed or being processed. Search again later.",
     "error": "Document service unavailable. Try again later.",
     "linkWarning": "Index text passages from “{name}” in this library. The original stays in business storage.",
