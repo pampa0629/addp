@@ -11,6 +11,7 @@
 当前主线已经有以下能力。
 
 - `knowledge/backend/batch_ingest.py` 负责路径规范化、批次排序、幂等去重、路径冲突拒绝、失败项筛选和工作项状态聚合。
+- `knowledge/backend/batch_worker.py` 只提供纯状态转换，负责领取 pending 工作项、记录单项终态、保留未知远端写屏障和生成失败重试计划；它不启动 worker、不读取原件、不写数据库。
 - `library_directory` 提供租户和知识库范围内的目录树基础 CRUD。
 - `pdf_generation` 仍是单份文档的 building、active、failed、retired 生命周期。
 - `Knowledge.link`、`collect` 和来源读取适配器负责单份文档的权限复核、索引发布和清理。
@@ -100,6 +101,17 @@
 - 父目录按路径前缀排序后逐层查找或创建，创建操作必须再次核验当前知识库管理权限。
 - 目录创建失败只阻断依赖该目录的工作项。已经成功发布的其他工作项不得回滚或移动。
 - 目录删除仍遵循现有空目录约束。批次取消不会隐式删除用户已有目录。
+
+## 纯状态转换实现
+
+`batch_worker.py` 为未来执行器提供以下无副作用转换。执行器必须在数据库行锁和现有单文档流程边界内调用，不能把这些函数当作授权或发布证明。
+
+- `claim_next` 只把一个 `pending` 项变为 `building`，按计划路径稳定排序，取消或终态批次拒绝继续派发。
+- `complete_item` 只允许已领取项进入 `succeeded`、`skipped`、`failed` 或已确认远端写入收口的 `canceled`。重复提交同一终态幂等，冲突终态拒绝。
+- `remote_write_state="unknown"` 会保持批次为 `running`，必须由调用方在核实全部外部写入和清理后调用 `settle_remote_writes`。
+- `retry_failed` 只返回当前批次已记录的失败项计划，不改写旧批次、不复活旧 generation，也不创建新的数据库记录。
+
+这组函数没有替代 `pdf_generation` 生命周期。实际执行仍需逐项调用现有 `Knowledge.link`、权限复核、索引发布和 `collect` 清理流程。
 
 ## 执行和重试
 
