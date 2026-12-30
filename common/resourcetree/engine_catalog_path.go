@@ -17,6 +17,14 @@ func EngineCatalogPathFromLocator(model plugin.EngineCatalogModelSpec, loc *Reso
 	if loc.EngineID == 0 {
 		return plugin.EngineCatalogPath{}, fmt.Errorf("resource locator engine_id is required")
 	}
+	if loc.CatalogPath != nil {
+		path := *loc.CatalogPath
+		if path.Version != plugin.EngineCatalogPathVersion || path.EngineID != loc.EngineID || len(path.Segments) == 0 || path.Segments[0].Term != model.RootTerm || path.Segments[0].Kind != model.RootTerm || path.StringPath() != loc.PathString() {
+			return plugin.EngineCatalogPath{}, fmt.Errorf("resource locator catalog_path is invalid")
+		}
+		path.Segments = append([]plugin.EngineCatalogSegment(nil), path.Segments...)
+		return path, nil
+	}
 	switch strings.TrimSpace(model.RootTerm) {
 	case plugin.EngineCatalogTermServer:
 		return serverCatalogPathFromLocator(model, loc)
