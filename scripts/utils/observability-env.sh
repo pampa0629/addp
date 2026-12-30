@@ -192,10 +192,20 @@ addp_metrics_query_preflight() {
 # Full local development startup only. Each deployment owns its configuration;
 # neither scope inherits the other scope's selection or secret-file locations.
 addp_recover_metrics_sources() {
-  local result=0
+  local result=0 timeout_seconds
+  timeout_seconds="${ADDP_METRICS_RECOVER_TIMEOUT_SECONDS:-60}"
+  [[ "$timeout_seconds" =~ ^[1-9][0-9]*$ ]] || timeout_seconds=60
   # Keep the closed per-source receipt in this startup only. FD 4 preserves
   # terminal stdout while FD 3 returns JSON through command substitution.
-  ADDP_STARTUP_METRICS_RECEIPT=$(python3 "$PROJECT_ROOT/scripts/infra/metrics-sources.py" recover --scope host --scope infra --scope business --receipt-fd 3 3>&1 1>&4) || result=$?
+  # The wrapper creates a process group, so a hung collector and its children
+  # cannot hold the business startup pipe after the hard timeout.
+  ADDP_STARTUP_METRICS_RECEIPT=$(python3 "$PROJECT_ROOT/scripts/utils/run-with-timeout.py" \
+    --timeout "$timeout_seconds" --pass-fd 3 -- \
+    python3 "$PROJECT_ROOT/scripts/infra/metrics-sources.py" recover \
+    --scope host --scope infra --scope business --receipt-fd 3 3>&1 1>&4) || result=$?
+  if [ "$result" -eq 124 ]; then
+    echo "⚠ 采集来源恢复超过 ${timeout_seconds}s，终止可选观测步骤并继续业务启动" >&4
+  fi
   return "$result"
 } 4>&1
 
