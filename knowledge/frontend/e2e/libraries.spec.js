@@ -9,10 +9,13 @@ const textRevision = '2f7b2c3d-4e5f-4678-9abc-def012345678'
 const generation = source + '/generations/' + revision
 const textGeneration = textSource + '/text-generations/' + textRevision
 const read = 'knowledge.library.read', create = 'knowledge.library.create', meta = 'meta.catalog.read'
-const button = (page, name) => page.getByRole('button', { name, exact: true })
+const button = (page, name) => {
+  const buttons = page.getByRole('button', { name, exact: true })
+  return name === '检索' ? buttons.last() : buttons
+}
 
 async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membership = '23') {
-  const state = { unexpected: [], calls: [], previewRefs: [], denied: false, previewDenied: false, searchDenied: false, sourceDenied: false, down: false, engineDown: false }
+  const state = { unexpected: [], calls: [], previewRefs: [], sourceRequests: [], denied: false, previewDenied: false, searchDenied: false, sourceDenied: false, down: false, engineDown: false }
   const context = { type: 'tenant', tenant_id: '3', tenant_membership_id: membership }
   const rows = [{ id: '2', name: '水利工程档案' }]
   let linked = false
@@ -92,12 +95,24 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membersh
       return reply([{ id: '5', name: '运行手册', parent: null }])
     }
     if (path === '/api/v1/system/knowledge/source-stream' && method === 'GET') {
-      if (state.previewDenied) return reply({}, 403)
+      if (state.previewDenied) return reply({ error_code: 'source_authorization_required' }, 403)
       state.previewRefs.push(url.searchParams.get('storage_ref'))
       const format = url.searchParams.get('storage_ref')?.endsWith('.md') ? 'markdown' :
         url.searchParams.get('storage_ref')?.endsWith('.txt') ? 'text' : 'pdf'
       if (format === 'pdf') return route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4\n%%EOF' })
       return route.fulfill({ contentType: 'text/plain; charset=utf-8', body: format === 'markdown' ? '# 预览\n\nMarkdown 文档。' : 'TXT 文档。' })
+    }
+    if (path === '/api/v1/system/source-read-requests' && method === 'POST') {
+      state.sourceRequests.push({ method, body: req.postDataJSON() })
+      return reply({ request_id: 'request-1', status: 'pending' }, 201)
+    }
+    if (path === '/api/v1/system/source-read-requests/request-1' && method === 'GET') {
+      state.sourceRequests.push({ method })
+      return reply({ request_id: 'request-1', status: 'pending' })
+    }
+    if (path === '/api/v1/system/source-read-requests/request-1' && method === 'DELETE') {
+      state.sourceRequests.push({ method })
+      return reply({ request_id: 'request-1', status: 'cancelled' })
     }
     if (path === '/api/v1/meta/engines') {
       if (state.engineDown) return reply({}, 500)
@@ -254,6 +269,32 @@ test('reader cannot index and a denied citation discards prior passages', async 
   await button(page, '回看原文').first().click()
   await expect(page.getByText(/操作未获授权/)).toBeVisible()
   await expect(page.locator('article, iframe')).toHaveCount(0)
+  expect(state.unexpected).toEqual([])
+})
+
+test('source read denial exposes a pending request that can be refreshed and withdrawn', async ({ page }) => {
+  const state = await visit(page, [read, meta])
+  const sourceLocator = 'addp://engine/4/path/business/manual.pdf?type=object&item_id=7'
+  state.setLinked(true)
+  state.previewDenied = true
+  await expect(page.getByRole('button', { name: 'manual.pdf' })).toBeVisible()
+  await page.getByRole('button', { name: 'manual.pdf' }).click()
+  const dialog = page.getByRole('dialog', { name: 'manual.pdf' })
+  await expect(dialog).toContainText('当前账号没有原件读取权限，请向数据授权管理员申请。')
+  await dialog.getByRole('button', { name: '申请原件读取权限' }).click()
+  await expect(dialog).toContainText('读取权限申请已提交，等待数据授权管理员审批。')
+  await dialog.getByRole('button', { name: '刷新申请状态' }).click()
+  await expect(dialog).toContainText('读取权限申请已提交，等待数据授权管理员审批。')
+  await dialog.getByRole('button', { name: '撤回申请' }).click()
+  await expect(dialog).toContainText('读取权限申请已撤回。')
+  expect(state.sourceRequests).toEqual([
+    { method: 'POST', body: {
+      engine_id: '4', item_id: '7', locator: sourceLocator,
+      library_id: '2', purpose: 'knowledge.read', reason: '用于知识库2中的文档预览、关联和检索：manual.pdf'
+    } },
+    { method: 'GET' },
+    { method: 'DELETE' }
+  ])
   expect(state.unexpected).toEqual([])
 })
 
@@ -430,7 +471,7 @@ test('source permission revocation fails closed for document preview', async ({ 
   await expect(page.getByRole('button', { name: 'manual.pdf' })).toBeVisible()
   state.previewDenied = true
   await page.getByRole('button', { name: 'manual.pdf' }).click()
-  await expect(page.getByRole('dialog', { name: 'manual.pdf' })).toContainText('文档预览失败，当前账号可能没有原件读取权限。')
+  await expect(page.getByRole('dialog', { name: 'manual.pdf' })).toContainText('当前账号没有原件读取权限，请向数据授权管理员申请。')
   await expect(page.locator('iframe, article')).toHaveCount(0)
   expect(state.calls).toContain('GET /api/v1/system/knowledge/source-stream')
   expect(state.unexpected).toEqual([])

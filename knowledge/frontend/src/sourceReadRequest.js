@@ -24,8 +24,24 @@ export function buildSourceReadRequestPayload({ locator, library, purpose = 'kno
   }
 }
 
+function errorCodeFromPayload(payload) {
+  if (payload && typeof payload === 'object' && typeof payload.error_code === 'string') {
+    return payload.error_code
+  }
+  let bytes = null
+  if (payload instanceof ArrayBuffer) bytes = new Uint8Array(payload)
+  else if (ArrayBuffer.isView(payload)) bytes = new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength)
+  if (!bytes) return ''
+  try {
+    const decoded = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+    return typeof decoded?.error_code === 'string' ? decoded.error_code : ''
+  } catch {
+    return ''
+  }
+}
+
 export function sourceReadAuthorizationRequired(error) {
-  return error?.response?.data?.error_code === SOURCE_READ_AUTHORIZATION_ERROR
+  return errorCodeFromPayload(error?.response?.data) === SOURCE_READ_AUTHORIZATION_ERROR
 }
 
 export function sourceReadRequestStatusLabel(status) {

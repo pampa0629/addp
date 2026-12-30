@@ -72,7 +72,7 @@ test('owner can rename the selected library', async ({ page }) => {
   await button(page, '重命名知识库').click()
   await page.getByRole('dialog').last().getByRole('textbox').fill('防汛知识库')
   await page.getByRole('dialog').last().getByRole('button', { name: '创建' }).click()
-  await expect(page.locator('section h2')).toHaveText('防汛知识库')
+  await expect(page.getByRole('heading', { name: '防汛知识库', exact: true })).toBeVisible()
   expect(calls).toContain('PATCH ' + root + '/2')
 })
 
