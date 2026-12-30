@@ -236,7 +236,7 @@ func (s *ResourceTreeService) FilterMetadataEngineStats(ctx context.Context, ten
 			result = append(result, &safe)
 			continue
 		}
-		tree, err := s.metadataQueryService.GetMetadataTree(ctx, tenantID, engine.EngineID)
+		tree, err := s.metadataQueryService.GetMetadataTreeForVisibility(ctx, tenantID, engine.EngineID)
 		if err != nil {
 			return nil, err
 		}

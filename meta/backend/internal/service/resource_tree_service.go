@@ -33,7 +33,12 @@ func (s *ResourceTreeService) GetTree(ctx context.Context, tenantID, engineID ui
 	if err != nil {
 		return nil, err
 	}
-	metaTree, err := s.metadataQueryService.GetMetadataTree(ctx, tenantID, engineID)
+	var metaTree *metaModels.MetadataTreeResponse
+	if _, userQuery := metadataVisibility(ctx); userQuery {
+		metaTree, err = s.metadataQueryService.GetMetadataTreeForVisibility(ctx, tenantID, engineID)
+	} else {
+		metaTree, err = s.metadataQueryService.GetMetadataTree(ctx, tenantID, engineID)
+	}
 	if err != nil {
 		return nil, err
 	}
