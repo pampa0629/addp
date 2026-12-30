@@ -49,7 +49,123 @@ func RegisterKnowledgeSourceStreamRoutes(api *gin.RouterGroup, runtime *IAMRunti
 		return err
 	}
 	api.GET("/knowledge/source-stream", runtime.Authentication, runtime.UserAccessCredential, tenant, permission, handler.Stream)
+	api.HEAD("/knowledge/source-stream", runtime.Authentication, runtime.UserAccessCredential, tenant, permission, handler.Check)
 	return nil
+}
+
+// resolveKnowledgeSourceTarget validates the locator and returns the canonical
+// EngineCatalogPath used by both the content stream and the authorization-only
+// probe. Keeping this boundary shared prevents the probe from accepting a
+// broader path grammar than the actual source read.
+func resolveKnowledgeSourceTarget(c *gin.Context) (plugin.EngineCatalogPath, bool) {
+	locatorValue := strings.TrimSpace(c.Query("locator"))
+	storageRef := strings.TrimSpace(c.Query("storage_ref"))
+	if locatorValue == "" || storageRef == "" || c.Request.URL.RawQuery == "" {
+		respondIAMError(c, commonapi.ErrBadRequest)
+		return plugin.EngineCatalogPath{}, false
+	}
+	locator, err := resourcetree.ParseURI(locatorValue)
+	if err != nil || locator == nil || locator.EngineID == 0 || len(locator.Path) == 0 {
+		respondIAMError(c, commonapi.ErrBadRequest)
+		return plugin.EngineCatalogPath{}, false
+	}
+	if strings.Trim(strings.Join(locator.Path, "/"), "/") != strings.Trim(storageRef, "/") {
+		respondIAMError(c, commonapi.ErrForbidden)
+		return plugin.EngineCatalogPath{}, false
+	}
+	var target plugin.EngineCatalogPath
+	if locator.CatalogPath != nil {
+		target = *locator.CatalogPath
+		if target.EngineID != locator.EngineID || target.Version != plugin.EngineCatalogPathVersion || len(target.Segments) == 0 || target.StringPath() != strings.Trim(storageRef, "/") {
+			respondIAMError(c, commonapi.ErrForbidden)
+			return plugin.EngineCatalogPath{}, false
+		}
+		last := target.Segments[len(target.Segments)-1]
+		if last.Kind != plugin.EngineCatalogKindFile && last.Kind != plugin.EngineCatalogKindObject {
+			respondIAMError(c, commonapi.ErrForbidden)
+			return plugin.EngineCatalogPath{}, false
+		}
+	} else {
+		switch locator.Type {
+		case resourcetree.TypeObject:
+			bucket, objectPath, splitErr := plugin.SplitObjectRefPath(storageRef)
+			if splitErr != nil {
+				respondIAMError(c, commonapi.ErrBadRequest)
+				return plugin.EngineCatalogPath{}, false
+			}
+			target = plugin.ObjectItemPath(locator.EngineID, bucket, objectPath)
+		case resourcetree.TypeFile:
+			target = plugin.FileItemPath(locator.EngineID, storageRef)
+		default:
+			respondIAMError(c, commonapi.ErrForbidden)
+			return plugin.EngineCatalogPath{}, false
+		}
+	}
+	return target, true
+}
+
+func knowledgeSourceCredential(c *gin.Context) (string, bool) {
+	credential := sharedauth.CanonicalBearerToken(c.GetHeader("Authorization"))
+	if credential == "" {
+		respondIAMError(c, commonapi.ErrUnauthorized)
+		return "", false
+	}
+	return credential, true
+}
+
+func (h *KnowledgeSourceStreamHandler) checkEngine(c *gin.Context, target plugin.EngineCatalogPath) (plugin.ContentReadableProvider, plugin.ConnectionInfo, bool) {
+	_, tenantID, _, err := iamTenantActor(c)
+	if err != nil {
+		respondIAMError(c, err)
+		return nil, nil, false
+	}
+	engine, err := h.engines.GetForConnection(target.EngineID, tenantID)
+	if err != nil || engine == nil || engine.LifecycleState != models.EngineLifecycleActive {
+		respondIAMError(c, commonapi.ErrForbidden)
+		return nil, nil, false
+	}
+	registered, err := plugin.Get(engine.EngineType)
+	if err != nil {
+		respondIAMError(c, commonapi.ErrForbidden)
+		return nil, nil, false
+	}
+	reader, ok := registered.(plugin.ContentReadableProvider)
+	if !ok {
+		respondIAMError(c, commonapi.ErrForbidden)
+		return nil, nil, false
+	}
+	return reader, plugin.ConnectionInfo(engine.ConnectionInfo), true
+}
+
+// Check observes current source authorization without opening the provider or
+// reading original bytes. Knowledge uses this before delivering indexed
+// passages, so a denied source can be surfaced as a read-access request while
+// avoiding repeated source reads during library search.
+func (h *KnowledgeSourceStreamHandler) Check(c *gin.Context) {
+	target, ok := resolveKnowledgeSourceTarget(c)
+	if !ok {
+		return
+	}
+	credential, ok := knowledgeSourceCredential(c)
+	if !ok {
+		return
+	}
+	if _, err := h.observe.ObserveCurrentSourceRead(c.Request.Context(), credential, engineaccess.SourceReadCheckRequest{Targets: []plugin.EngineCatalogPath{target}}); err != nil {
+		respondKnowledgeSourceStreamObservationError(c, err)
+		return
+	}
+	if _, _, ok := h.checkEngine(c, target); !ok {
+		return
+	}
+	// Close the revoke-between-check-and-use window for the caller's next
+	// operation. This still observes only authorization facts and never opens
+	// the provider stream.
+	if _, err := h.observe.ObserveCurrentSourceRead(c.Request.Context(), credential, engineaccess.SourceReadCheckRequest{Targets: []plugin.EngineCatalogPath{target}}); err != nil {
+		respondKnowledgeSourceStreamObservationError(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.Status(http.StatusNoContent)
 }
 
 // Stream reads a single protected object or file after the same current-source
@@ -58,76 +174,20 @@ func RegisterKnowledgeSourceStreamRoutes(api *gin.RouterGroup, runtime *IAMRunti
 // A catalog_path query parameter may carry a base64url-encoded EngineCatalogPath
 // for providers whose flat ResourceLocator path cannot preserve segment kinds.
 func (h *KnowledgeSourceStreamHandler) Stream(c *gin.Context) {
-	locatorValue := strings.TrimSpace(c.Query("locator"))
-	storageRef := strings.TrimSpace(c.Query("storage_ref"))
-	if locatorValue == "" || storageRef == "" || c.Request.URL.RawQuery == "" {
-		respondIAMError(c, commonapi.ErrBadRequest)
+	target, ok := resolveKnowledgeSourceTarget(c)
+	if !ok {
 		return
 	}
-	locator, err := resourcetree.ParseURI(locatorValue)
-	if err != nil || locator == nil || locator.EngineID == 0 || len(locator.Path) == 0 {
-		respondIAMError(c, commonapi.ErrBadRequest)
-		return
-	}
-	if strings.Trim(strings.Join(locator.Path, "/"), "/") != strings.Trim(storageRef, "/") {
-		respondIAMError(c, commonapi.ErrForbidden)
-		return
-	}
-	var target plugin.EngineCatalogPath
-	if locator.CatalogPath != nil {
-		target = *locator.CatalogPath
-		if target.EngineID != locator.EngineID || target.Version != plugin.EngineCatalogPathVersion || len(target.Segments) == 0 || target.StringPath() != strings.Trim(storageRef, "/") {
-			respondIAMError(c, commonapi.ErrForbidden)
-			return
-		}
-		last := target.Segments[len(target.Segments)-1]
-		if last.Kind != plugin.EngineCatalogKindFile && last.Kind != plugin.EngineCatalogKindObject {
-			respondIAMError(c, commonapi.ErrForbidden)
-			return
-		}
-	} else {
-		switch locator.Type {
-		case resourcetree.TypeObject:
-			bucket, objectPath, splitErr := plugin.SplitObjectRefPath(storageRef)
-			if splitErr != nil {
-				respondIAMError(c, commonapi.ErrBadRequest)
-				return
-			}
-			target = plugin.ObjectItemPath(locator.EngineID, bucket, objectPath)
-		case resourcetree.TypeFile:
-			target = plugin.FileItemPath(locator.EngineID, storageRef)
-		default:
-			respondIAMError(c, commonapi.ErrForbidden)
-			return
-		}
-	}
-	credential := sharedauth.CanonicalBearerToken(c.GetHeader("Authorization"))
-	if credential == "" {
-		respondIAMError(c, commonapi.ErrUnauthorized)
+	credential, ok := knowledgeSourceCredential(c)
+	if !ok {
 		return
 	}
 	if _, err := h.observe.ObserveCurrentSourceRead(c.Request.Context(), credential, engineaccess.SourceReadCheckRequest{Targets: []plugin.EngineCatalogPath{target}}); err != nil {
 		respondKnowledgeSourceStreamObservationError(c, err)
 		return
 	}
-	_, tenantID, _, err := iamTenantActor(c)
-	if err != nil {
-		respondIAMError(c, err)
-		return
-	}
-	engine, err := h.engines.GetForConnection(locator.EngineID, tenantID)
-	if err != nil || engine == nil || engine.LifecycleState != models.EngineLifecycleActive {
-		respondIAMError(c, commonapi.ErrForbidden)
-		return
-	}
-	registered, err := plugin.Get(engine.EngineType)
-	if err != nil {
-		respondIAMError(c, commonapi.ErrForbidden)
-		return
-	}
-	reader, ok := registered.(plugin.ContentReadableProvider)
+	reader, connection, ok := h.checkEngine(c, target)
 	if !ok {
-		respondIAMError(c, commonapi.ErrForbidden)
 		return
 	}
 	// Recheck immediately before opening the provider stream. The first
@@ -137,7 +197,7 @@ func (h *KnowledgeSourceStreamHandler) Stream(c *gin.Context) {
 		respondKnowledgeSourceStreamObservationError(c, err)
 		return
 	}
-	stream, err := reader.OpenContent(c.Request.Context(), plugin.ConnectionInfo(engine.ConnectionInfo), target, plugin.ReadOptions{})
+	stream, err := reader.OpenContent(c.Request.Context(), connection, target, plugin.ReadOptions{})
 	if err != nil {
 		respondIAMError(c, commonapi.ErrForbidden)
 		return
