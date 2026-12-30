@@ -12,6 +12,8 @@ services:
   # ==================== 基础设施服务 ====================
 
   postgres:
+    # 以镜像内 postgres 用户运行，避免 ARM64 Linux 上 root 入口切换时的信号转发异常。
+    user: "999:999"
     # 使用预构建镜像，无需每次构建（节省启动时间）
     # 默认使用 Docker Hub 远程镜像，新环境自动拉取，无需配置
     # 如需使用本地镜像，设置环境变量: POSTGRES_IMAGE=addp-postgres-pgvector:latest
@@ -47,6 +49,8 @@ services:
       retries: 5
 
   redis:
+    # 以镜像内 redis 用户运行，避免 ARM64 Linux 上 root 入口切换时的自旋。
+    user: "999:1000"
     image: redis:7-alpine
     container_name: addp-redis
     command: ["sh", "/addp/redis-authentication.sh", "infra"]
@@ -59,7 +63,7 @@ services:
       - redis_data:/data
       - ./scripts/infra/redis-authentication.sh:/addp/redis-authentication.sh:ro
     tmpfs:
-      - /run/addp-redis:mode=0700
+      - /run/addp-redis:mode=0700,uid=999,gid=1000
     ports:
       - "${INFRA_BIND_HOST:-0.0.0.0}:${REDIS_PORT:-16379}:6379"
     networks:

@@ -5,6 +5,8 @@ scope=${1:?Explicit Redis scope required}
 shift
 case "$scope" in infra|business) ;; *) echo 'Redis authentication scope rejected' >&2; exit 1 ;; esac
 server_user=redis
+run_uid=$(id -u)
+run_gid=$(id -g)
 if [ "$scope" = infra ]; then
   case "${ADDP_INFRA_CACHE_PROVIDER:-redis}" in
     redis) ;;
@@ -41,7 +43,11 @@ if [ "$scope" = infra ]; then
     (set -C; : > "$config_file")
   fi
   [ ! -L "$config_file" ] && [ -f "$config_file" ]
-  chown "$server_user:$server_user" "$config_file"
+  if [ "$run_uid" = 0 ]; then
+    chown "$server_user:$server_user" "$config_file"
+  else
+    [ "$run_uid" = "$(id -u "$server_user")" ] && [ "$run_gid" = "$(id -g "$server_user")" ]
+  fi
   chmod 600 "$config_file"
 else
   : "${BUSINESS_REDIS_ADMIN_PASSWORD:?Business Redis admin password required}"
@@ -52,9 +58,11 @@ fi
 append_observer() {
   if [ -e "$directory" ] || [ -L "$directory" ]; then
     [ ! -L "$directory" ] && [ -d "$directory" ] &&
-      [ "$(stat -c %u "$directory")" = "$(id -u "$server_user")" ] && [ "$(stat -c %a "$directory")" = 700 ] || return 1
+      [ "$run_uid" = 0 ] || [ "$(stat -c %u "$directory")" = "$run_uid" ] && [ "$(stat -c %a "$directory")" = 700 ] || return 1
   else
-    mkdir "$directory" && chown "$server_user:$server_user" "$directory" && chmod 700 "$directory" || return 1
+    mkdir "$directory" && {
+      if [ "$run_uid" = 0 ]; then chown "$server_user:$server_user" "$directory"; fi
+    } && chmod 700 "$directory" || return 1
   fi
   record="$directory/account.record"
   if [ -e "$record" ] || [ -L "$record" ]; then
@@ -69,9 +77,11 @@ append_observer() {
   fi
 }
 append_observer || echo 'Redis observation record rejected; optional observer disabled, core authentication preserved' >&2
-chown -R "$server_user:$server_user" /run/addp-redis
+if [ "$run_uid" = 0 ]; then
+  chown -R "$server_user:$server_user" /run/addp-redis
+fi
 set -- --bind 0.0.0.0 --protected-mode yes --aclfile "$acl" "$@"
 if [ "$scope" = infra ]; then
   set -- "$config_file" "$@"
 fi
-exec /usr/local/bin/docker-entrypoint.sh "${server_user}-server" "$@"
+exec "${server_user}-server" "$@"
