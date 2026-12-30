@@ -24,6 +24,21 @@ func scanFilePaths(
 	force bool,
 	reporter scanflow.ProgressReporter,
 ) (scanflow.DispatchResult, error) {
+	return scanFilePathsWithCatalogPaths(ctx, runtime, repo, resource, tenantID, paths, nil, scanDepth, force, reporter)
+}
+
+func scanFilePathsWithCatalogPaths(
+	ctx context.Context,
+	runtime *FilesystemCatalogRuntime,
+	repo *metaRepo.ScanRepository,
+	resource *commonModels.Engine,
+	tenantID uint,
+	paths []string,
+	rootCatalogPaths []plugin.EngineCatalogPath,
+	scanDepth string,
+	force bool,
+	reporter scanflow.ProgressReporter,
+) (scanflow.DispatchResult, error) {
 	enginePlugin, err := plugin.Get(resource.EngineType)
 	if err != nil {
 		return scanflow.DispatchResult{}, fmt.Errorf("unsupported engine type: %s", resource.EngineType)
@@ -56,7 +71,7 @@ func scanFilePaths(
 		}
 	}
 	ctx, progress := scanflow.WithFileProgress(ctx, reporter)
-	plan, err := runtime.prepareFileScan(ctx, contentReader, catalogProvider, connInfo, resource, resolvedPaths, scanDepth)
+	plan, err := runtime.prepareFileScanWithCatalogPaths(ctx, contentReader, catalogProvider, connInfo, resource, resolvedPaths, rootCatalogPaths, scanDepth)
 	if err != nil {
 		return scanflow.DispatchResult{}, err
 	}
@@ -70,6 +85,8 @@ func scanFilePaths(
 	failures := &scanflow.FailedTargetCollector{}
 	for i, rootPath := range resolvedPaths {
 		rootPath = metapath.SanitizeFSPath(rootPath)
+		rootKey := plan.rootKeys[i]
+		directory := plan.catalogDirectories[rootKey]
 		if reporter != nil {
 			displayPath := rootPath
 			if displayPath == "" {
@@ -78,14 +95,14 @@ func scanFilePaths(
 			reporter.Message(fmt.Sprintf("扫描路径 %s", displayPath))
 		}
 
-		if d := plan.directories[rootPath]; d.listingErr != nil {
-			failures.Add(rootPath, d.listingErr)
+		if directory.listingErr != nil {
+			failures.Add(rootPath, directory.listingErr)
 			continue
 		}
 
 		// An empty partition can still contain previously registered items.
 		// Do not reconcile their absence until ancestor ownership is known.
-		if d := plan.directories[rootPath]; force && rootPath != "" && !d.containsParquet && !d.lakeRoot {
+		if force && rootPath != "" && !directory.containsParquet && !directory.lakeRoot {
 			existing, err := repo.HasItemsWithin(ctx, tenantID, resource.ID, rootPath, true)
 			if err == nil && existing {
 				err = scanresource.VerifyLakeAncestors(ctx, resource, catalogProvider, "", scanresource.ParentDirectory(rootPath))
@@ -96,7 +113,8 @@ func scanFilePaths(
 			}
 		}
 
-		_, scanNode, err := runtime.ensureFilesystemScanRoot(tenantID, resource, enginePlugin, rootPath)
+		catalogPath := directory.catalogPath
+		_, scanNode, err := runtime.ensureFilesystemScanRootWithCatalogPath(tenantID, resource, enginePlugin, rootPath, catalogPath)
 		if err != nil {
 			failures.Add(rootPath, err)
 			continue
@@ -114,7 +132,7 @@ func scanFilePaths(
 		}
 		result.CatalogNodes++
 
-		items, pathExtractionStats, scanErr := runtime.scanPreparedDirectory(ctx, contentReader, catalogProvider, connInfo, resource, tenantID, rootPath, scanNode, itemTerm, scanDepth, force, plan)
+		items, pathExtractionStats, scanErr := runtime.scanPreparedDirectoryWithCatalogPath(ctx, contentReader, catalogProvider, connInfo, resource, tenantID, rootPath, catalogPath, scanNode, itemTerm, scanDepth, force, plan)
 		result.Extraction = scanflow.MergeExtractionCounts(result.Extraction, pathExtractionStats)
 		if scanErr != nil {
 			failures.Add(rootPath, scanErr)

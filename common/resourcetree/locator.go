@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/addp/common/engine/plugin"
+	commonModels "github.com/addp/common/models"
 )
 
 // ResourceType 资源类型
@@ -28,6 +29,8 @@ const (
 	TypeDatabase   ResourceType = "database"
 	TypeSchema     ResourceType = "schema"
 	TypeNamespace  ResourceType = "namespace"
+	TypeRepository ResourceType = "repository"
+	TypeRef        ResourceType = "ref"
 	TypeBucket     ResourceType = "bucket"  // 对象存储桶
 	TypeRoot       ResourceType = "root"    // 文件系统结构根
 	TypeServer     ResourceType = "server"  // 数据库/namespace 引擎结构根
@@ -56,6 +59,59 @@ type ResourceLocator struct {
 	// ResourceLocator path is ambiguous. Git uses this for namespace/ref/file
 	// paths where the ref kind cannot be inferred from the leaf type.
 	CatalogPath *plugin.EngineCatalogPath `json:"catalog_path,omitempty"`
+}
+
+// CatalogPathFromAttributes reads the provider-owned structured catalog path
+// persisted by Meta in the storage attribute section. It deliberately accepts
+// JSON-decoded maps because attributes come from both freshly scanned records
+// and database rows.
+func CatalogPathFromAttributes(attrs map[string]interface{}) (*plugin.EngineCatalogPath, bool) {
+	if len(attrs) == 0 {
+		return nil, false
+	}
+	raw := attrs["catalog_path"]
+	if storage, ok := attributeMap(attrs["storage"]); ok {
+		if value, found := storage["catalog_path"]; found {
+			raw = value
+		}
+	}
+	if raw == nil {
+		return nil, false
+	}
+	payload, err := json.Marshal(raw)
+	if err != nil {
+		return nil, false
+	}
+	var path plugin.EngineCatalogPath
+	if json.Unmarshal(payload, &path) != nil || path.Version != plugin.EngineCatalogPathVersion || path.EngineID == 0 || len(path.Segments) == 0 {
+		return nil, false
+	}
+	copyPath := path
+	copyPath.Segments = append([]plugin.EngineCatalogSegment(nil), path.Segments...)
+	return &copyPath, true
+}
+
+func attributeMap(value interface{}) (map[string]interface{}, bool) {
+	switch typed := value.(type) {
+	case map[string]interface{}:
+		return typed, true
+	case commonModels.JSONMap:
+		return map[string]interface{}(typed), true
+	default:
+		return nil, false
+	}
+}
+
+// CatalogPathHasProviderSpecificSegments identifies paths whose segment kinds
+// cannot be reconstructed from a flattened Meta name. Git refs are the first
+// such catalog and carry an explicit repository/ref boundary.
+func CatalogPathHasProviderSpecificSegments(path plugin.EngineCatalogPath) bool {
+	hasRepository, hasRef := false, false
+	for _, segment := range path.Segments {
+		hasRepository = hasRepository || segment.Term == "repository"
+		hasRef = hasRef || segment.Term == "ref"
+	}
+	return hasRepository && hasRef
 }
 
 // LocatorFromFullName 根据 catalog 的 full_name 与资源类型构造标准 ResourceLocator。

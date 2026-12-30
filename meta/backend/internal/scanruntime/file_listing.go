@@ -27,13 +27,27 @@ func (s *FilesystemCatalogRuntime) listDirectoryWithIgnored(
 	connInfo plugin.ConnectionInfo,
 	dirPath string,
 ) ([]metaitem.StorageFileRef, []metaitem.StorageDirectoryRef, []plugin.EngineCatalogEntry, error) {
+	return s.listDirectoryWithCatalogPath(ctx, resource, catalogProvider, connInfo, dirPath, plugin.EngineCatalogPath{})
+}
+
+func (s *FilesystemCatalogRuntime) listDirectoryWithCatalogPath(
+	ctx context.Context,
+	resource *commonModels.Engine,
+	catalogProvider plugin.EngineCatalogProvider,
+	connInfo plugin.ConnectionInfo,
+	dirPath string,
+	catalogPath plugin.EngineCatalogPath,
+) ([]metaitem.StorageFileRef, []metaitem.StorageDirectoryRef, []plugin.EngineCatalogEntry, error) {
 	if err := scanresource.CheckCollectionRead(ctx, resource); err != nil {
 		return nil, nil, nil, err
 	}
-	if err := scanresource.CheckRefreshEnumeration(ctx, plugin.FileDirectoryPath(resource.ID, dirPath), false); err != nil {
+	if catalogPath.Version == "" {
+		catalogPath = plugin.FileDirectoryPath(resource.ID, dirPath)
+	}
+	if err := scanresource.CheckRefreshEnumeration(ctx, catalogPath, false); err != nil {
 		return nil, nil, nil, err
 	}
-	nodes, err := catalogProvider.ListChildren(ctx, connInfo, plugin.FileDirectoryPath(resource.ID, dirPath), plugin.ListOptions{})
+	nodes, err := catalogProvider.ListChildren(ctx, connInfo, catalogPath, plugin.ListOptions{})
 	if err != nil {
 		return nil, nil, nil, err
 	}

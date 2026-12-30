@@ -25,6 +25,16 @@ func metadataItemTarget(lookup metadataNodeLookup, item models.MetaItem) (plugin
 	if item.ID == 0 || item.EngineID == 0 || item.TenantID == 0 || item.Name == "" {
 		return plugin.EngineCatalogPath{}, invalid
 	}
+	if catalogPath, ok := resourcetree.CatalogPathFromAttributes(item.Attributes); ok && resourcetree.CatalogPathHasProviderSpecificSegments(*catalogPath) {
+		if catalogPath.EngineID != item.EngineID {
+			return plugin.EngineCatalogPath{}, invalid
+		}
+		kind, fullName, err := authorizationfacts.MetadataTargetIdentity(*catalogPath)
+		if err != nil || kind != item.ItemType || fullName != item.FullName {
+			return plugin.EngineCatalogPath{}, invalid
+		}
+		return *catalogPath, nil
+	}
 	ancestors := []models.MetaNode{}
 	seen := map[uint]bool{}
 	id := item.NodeID
