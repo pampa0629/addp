@@ -135,6 +135,27 @@ func installMySQLIAMCatalog(tx *gorm.DB, from int64) error {
 			return fmt.Errorf("missing tenant administrator asset entry read permission")
 		}
 	}
+	if from < 55 {
+		result := tx.Exec(`INSERT INTO role_permissions (role_id,permission_id,source_type)
+            SELECT r.id,p.id,'product' FROM roles r
+            JOIN permissions p ON p.permission_key='system.engine_descriptor.read' AND p.status='active'
+            LEFT JOIN role_permissions binding ON binding.role_id=r.id AND binding.permission_id=p.id
+            WHERE r.tenant_id IS NULL AND r.role_key='tenant.geopython_runtime' AND r.status='active'
+              AND binding.role_id IS NULL`)
+		if result.Error != nil {
+			return result.Error
+		}
+		var count int64
+		if err := tx.Raw(`SELECT COUNT(*) FROM role_permissions rp
+            JOIN roles r ON r.id=rp.role_id JOIN permissions p ON p.id=rp.permission_id
+            WHERE r.tenant_id IS NULL AND r.role_key='tenant.geopython_runtime'
+              AND p.permission_key='system.engine_descriptor.read'`).Scan(&count).Error; err != nil {
+			return err
+		}
+		if count != 1 {
+			return fmt.Errorf("missing GeoPython engine descriptor read permission")
+		}
+	}
 	return installMySQLIAMCatalogThrough53(tx, from)
 }
 
