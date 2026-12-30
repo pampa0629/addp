@@ -10,6 +10,7 @@ import (
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/system/internal/authorization"
 	"github.com/addp/system/internal/iam"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -22,8 +23,9 @@ const (
 )
 
 var (
-	ErrSourceReadRequestNotPending     = errors.Join(commonapi.ErrConflict, errors.New("source read request is not pending"))
-	ErrSourceReadRequestAlreadyGranted = errors.Join(commonapi.ErrConflict, errors.New("source read access is already granted"))
+	ErrSourceReadRequestNotPending       = errors.Join(commonapi.ErrConflict, errors.New("source read request is not pending"))
+	ErrSourceReadRequestAlreadyGranted   = errors.Join(commonapi.ErrConflict, errors.New("source read access is already granted"))
+	ErrSourceReadRequestDecisionConflict = errors.Join(commonapi.ErrConflict, errors.New("source read request decision conflict"))
 )
 
 // SourceReadRequest is a user intent record. It is never an access Grant or a
@@ -71,6 +73,21 @@ type SourceReadRequestInput struct {
 type SourceReadRequestResult struct {
 	Request *SourceReadRequest
 	Created bool
+}
+
+// SourceReadRequestDecisionInput is used only by the System authorization
+// operator. Approval atomically issues the existing source Grant and seals the
+// request status. Rejection only seals the request and never changes access.
+type SourceReadRequestDecisionInput struct {
+	Actor     Actor
+	RequestID uuid.UUID
+	Reason    string
+	Audit     iam.AuditMetadata
+}
+
+type SourceReadRequestDecisionResult struct {
+	Request *SourceReadRequest
+	Grant   *SourceGrantView
 }
 
 func validSourceReadRequestText(value string, max int) bool {
@@ -230,4 +247,124 @@ func (s *Service) CancelSourceReadRequest(ctx context.Context, actor Actor, id u
 		return nil, err
 	}
 	return &row, nil
+}
+
+func (s *Service) sourceReadRequestForDecision(ctx context.Context, actor Actor, id uuid.UUID) (*SourceReadRequest, error) {
+	if !validActor(actor) || id == uuid.Nil {
+		return nil, commonapi.ErrBadRequest
+	}
+	if s == nil || s.repository == nil {
+		return nil, ErrAuthorizationFactsUnavailable
+	}
+	var row SourceReadRequest
+	if err := s.repository.db.WithContext(ctx).Where("tenant_id=? AND request_id=?", actor.TenantID, id).Take(&row).Error; err != nil {
+		return nil, mapError(err)
+	}
+	return &row, nil
+}
+
+func decodeSourceReadRequestPath(row *SourceReadRequest) (plugin.EngineCatalogPath, error) {
+	if row == nil || len(row.CatalogPath) == 0 {
+		return plugin.EngineCatalogPath{}, commonapi.ErrBadRequest
+	}
+	var path plugin.EngineCatalogPath
+	if err := json.Unmarshal(row.CatalogPath, &path); err != nil || !validSourceReadRequestPath(path, row.EngineID) {
+		return plugin.EngineCatalogPath{}, ErrAuthorizationBoundaryChanged
+	}
+	return path, nil
+}
+
+// ApproveSourceReadRequest reuses the canonical independent Grant issuance
+// path. The post-issue callback runs in that same transaction, so a successful
+// approval can never leave a Grant with a pending request or vice versa.
+func (s *Service) ApproveSourceReadRequest(ctx context.Context, input SourceReadRequestDecisionInput) (*SourceReadRequestDecisionResult, error) {
+	if !validActor(input.Actor) || input.RequestID == uuid.Nil || !validReason(input.Reason) {
+		return nil, commonapi.ErrBadRequest
+	}
+	row, err := s.sourceReadRequestForDecision(ctx, input.Actor, input.RequestID)
+	if err != nil {
+		return nil, err
+	}
+	if row.Status != "pending" {
+		return nil, ErrSourceReadRequestDecisionConflict
+	}
+	path, err := decodeSourceReadRequestPath(row)
+	if err != nil {
+		return nil, err
+	}
+	grantInput := CreateIndependentGrantInput{
+		Actor: input.Actor, EngineID: row.EngineID, RequestID: row.RequestID, CatalogPath: path,
+		ItemFingerprint: row.ItemFingerprint, ExpectedBoundaryHash: row.BoundaryHash,
+		RecipientType: "user", RecipientID: row.RequesterPrincipalID, Action: row.RequestedAction,
+		ExpiryMode: row.ExpiryMode, Reason: strings.TrimSpace(input.Reason), Audit: input.Audit,
+	}
+	result := &SourceReadRequestDecisionResult{}
+	grant, err := s.createIndependentGrant(ctx, grantInput, []string{authorization.PermissionSystemEngineAccessGrantApprove}, func(callbackCtx context.Context, tx *Repository, _ *sourceGrant) error {
+		var locked SourceReadRequest
+		if err := tx.db.WithContext(callbackCtx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id=? AND request_id=?", input.Actor.TenantID, input.RequestID).Take(&locked).Error; err != nil {
+			return mapError(err)
+		}
+		if locked.Status != "pending" || locked.EngineID != row.EngineID || locked.ItemFingerprint != row.ItemFingerprint || locked.BoundaryHash != row.BoundaryHash {
+			return ErrSourceReadRequestDecisionConflict
+		}
+		now, err := tx.wallClock(callbackCtx)
+		if err != nil {
+			return err
+		}
+		if err := tx.db.WithContext(callbackCtx).Model(&SourceReadRequest{}).Where("request_id=?", input.RequestID).Updates(map[string]any{"status": "approved", "decided_at": now, "updated_at": now}).Error; err != nil {
+			return err
+		}
+		locked.Status, locked.DecidedAt, locked.UpdatedAt = "approved", &now, now
+		result.Request = &locked
+		principalType, contextType := iam.PrincipalTypeUser, iam.ContextTypeTenant
+		metadata := input.Audit
+		metadata.PrincipalID, metadata.PrincipalType, metadata.ContextType, metadata.TenantID = &input.Actor.PrincipalID, &principalType, &contextType, &input.Actor.TenantID
+		return iam.NewAuditWriter(tx.identity()).Write(callbackCtx, iam.AuditEvent{Metadata: metadata, EventName: "system.source_read_request.approved", Result: iam.AuditResultSucceeded, RiskLevel: iam.AuditRiskHigh, ModuleName: "system", EntityType: "source_read_request", EntityID: input.RequestID.String(), Details: map[string]any{"engine_id": row.EngineID, "item_fingerprint": row.ItemFingerprint, "reason": strings.TrimSpace(input.Reason)}})
+	})
+	if err != nil {
+		return nil, err
+	}
+	result.Grant = grant
+	return result, nil
+}
+
+// RejectSourceReadRequest seals a pending request without touching any Grant.
+func (s *Service) RejectSourceReadRequest(ctx context.Context, input SourceReadRequestDecisionInput) (*SourceReadRequestDecisionResult, error) {
+	if !validActor(input.Actor) || input.RequestID == uuid.Nil || !validReason(input.Reason) {
+		return nil, commonapi.ErrBadRequest
+	}
+	row, err := s.sourceReadRequestForDecision(ctx, input.Actor, input.RequestID)
+	if err != nil {
+		return nil, err
+	}
+	result := &SourceReadRequestDecisionResult{}
+	err = s.withEngineManagementScope(ctx, input.Actor, row.EngineID, authorization.PermissionSystemEngineAccessGrantApprove, false, func(tx *Repository, check func() error) error {
+		var locked SourceReadRequest
+		if err := tx.db.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id=? AND request_id=?", input.Actor.TenantID, input.RequestID).Take(&locked).Error; err != nil {
+			return mapError(err)
+		}
+		if locked.Status != "pending" {
+			return ErrSourceReadRequestDecisionConflict
+		}
+		if err := check(); err != nil {
+			return err
+		}
+		now, err := tx.wallClock(ctx)
+		if err != nil {
+			return err
+		}
+		if err := tx.db.WithContext(ctx).Model(&SourceReadRequest{}).Where("request_id=?", input.RequestID).Updates(map[string]any{"status": "rejected", "decided_at": now, "updated_at": now}).Error; err != nil {
+			return err
+		}
+		locked.Status, locked.DecidedAt, locked.UpdatedAt = "rejected", &now, now
+		result.Request = &locked
+		principalType, contextType := iam.PrincipalTypeUser, iam.ContextTypeTenant
+		metadata := input.Audit
+		metadata.PrincipalID, metadata.PrincipalType, metadata.ContextType, metadata.TenantID = &input.Actor.PrincipalID, &principalType, &contextType, &input.Actor.TenantID
+		return iam.NewAuditWriter(tx.identity()).Write(ctx, iam.AuditEvent{Metadata: metadata, EventName: "system.source_read_request.rejected", Result: iam.AuditResultSucceeded, RiskLevel: iam.AuditRiskMedium, ModuleName: "system", EntityType: "source_read_request", EntityID: input.RequestID.String(), Details: map[string]any{"engine_id": row.EngineID, "item_fingerprint": row.ItemFingerprint, "reason": strings.TrimSpace(input.Reason)}})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
 }

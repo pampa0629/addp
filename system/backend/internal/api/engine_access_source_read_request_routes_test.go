@@ -30,6 +30,12 @@ func (s *sourceReadRequestTestService) GetSourceReadRequest(context.Context, eng
 func (s *sourceReadRequestTestService) CancelSourceReadRequest(context.Context, engineaccess.Actor, uuid.UUID, iam.AuditMetadata) (*engineaccess.SourceReadRequest, error) {
 	return nil, nil
 }
+func (s *sourceReadRequestTestService) ApproveSourceReadRequest(context.Context, engineaccess.SourceReadRequestDecisionInput) (*engineaccess.SourceReadRequestDecisionResult, error) {
+	return nil, nil
+}
+func (s *sourceReadRequestTestService) RejectSourceReadRequest(context.Context, engineaccess.SourceReadRequestDecisionInput) (*engineaccess.SourceReadRequestDecisionResult, error) {
+	return nil, nil
+}
 
 func sourceReadRequestTestRouter(t *testing.T, projection *shared.AuthContext, service sourceReadRequestService) *gin.Engine {
 	t.Helper()
@@ -81,5 +87,9 @@ func TestSourceReadRequestRouteRequiresCatalogPermission(t *testing.T) {
 	}, http.StatusCreated)
 	if service.created != 1 || response.Code != http.StatusCreated {
 		t.Fatalf("catalog permission did not reach request service: calls=%d status=%d", service.created, response.Code)
+	}
+	requestID := uuid.New().String()
+	if response := engineDelegationTestRequest(t, sourceReadRequestTestRouter(t, &projection, service), "POST", path+"/"+requestID+"/approve", map[string]any{"reason": "reviewed"}, http.StatusForbidden); response.Code != http.StatusForbidden {
+		t.Fatalf("approval without grant approval permission status=%d", response.Code)
 	}
 }

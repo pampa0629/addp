@@ -4889,6 +4889,13 @@ definitions:
     - purpose
     - reason
     type: object
+  internal_api.DecideSourceReadRequestRequest:
+    properties:
+      reason:
+        type: string
+    required:
+    - reason
+    type: object
   internal_api.EngineAccessDelegationResponse:
     properties:
       display_name:
@@ -6849,6 +6856,13 @@ definitions:
         $ref: '#/definitions/github_com_addp_system_internal_models.ConnectionInfo'
     required:
     - connection_info
+    type: object
+  internal_api.SourceReadRequestDecisionResponse:
+    properties:
+      grant:
+        $ref: '#/definitions/github_com_addp_system_internal_engineaccess.SourceGrantView'
+      request:
+        $ref: '#/definitions/internal_api.SourceReadRequestResponse'
     type: object
   internal_api.SourceReadRequestResponse:
     properties:
@@ -19820,6 +19834,127 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - meta.catalog.read
+  /source-read-requests/{request_id}/approve:
+    post:
+      consumes:
+      - application/json
+      description: 当前租户授权办理人将申请转为既有精确源读取 Grant。申请状态与 Grant 在同一事务中提交；审批不会返回源凭据。 | A
+        tenant authorization operator turns the request into the existing exact-source
+        read Grant. The request status and Grant commit in one transaction; no source
+        credential is returned.
+      parameters:
+      - description: 申请编号 | Request ID
+        in: path
+        name: request_id
+        required: true
+        type: string
+      - description: 审批原因 | Approval reason
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_api.DecideSourceReadRequestRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 已审批并签发 | Approved and issued
+          schema:
+            $ref: '#/definitions/internal_api.SourceReadRequestDecisionResponse'
+        "400":
+          description: 请求失败 | Request failed
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "401":
+          description: 请求失败 | Request failed
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "403":
+          description: 请求失败 | Request failed
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "404":
+          description: 请求失败 | Request failed
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "409":
+          description: 请求失败 | Request failed
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "500":
+          description: 请求失败 | Request failed
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "503":
+          description: 请求失败 | Request failed
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 审批源数据读取申请并签发授权 | Approve a source-read request and issue the Grant
+      tags:
+      - 源数据读取申请 | Source Data Read Requests
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.engine_access_grant.create
+      - system.engine_access_grant.approve
+  /source-read-requests/{request_id}/reject:
+    post:
+      consumes:
+      - application/json
+      description: 当前租户授权办理人拒绝待审批申请，不改变任何既有 Grant。 | A tenant authorization operator
+        rejects a pending request without changing any existing Grant.
+      parameters:
+      - description: 申请编号 | Request ID
+        in: path
+        name: request_id
+        required: true
+        type: string
+      - description: 拒绝原因 | Rejection reason
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_api.DecideSourceReadRequestRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 已拒绝 | Rejected
+          schema:
+            $ref: '#/definitions/internal_api.SourceReadRequestDecisionResponse'
+        "400":
+          description: 请求失败 | Request failed
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "401":
+          description: 请求失败 | Request failed
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "403":
+          description: 请求失败 | Request failed
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "404":
+          description: 请求失败 | Request failed
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "409":
+          description: 请求失败 | Request failed
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "500":
+          description: 请求失败 | Request failed
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 拒绝源数据读取申请 | Reject a source-read request
+      tags:
+      - 源数据读取申请 | Source Data Read Requests
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.engine_access_grant.approve
   /tenant/api-consumers:
     get:
       produces:
