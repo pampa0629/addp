@@ -132,7 +132,11 @@
     "previewEmpty": "暂无可预览内容",
     "statusFilter": "状态",
     "formatFilter": "格式",
+    "searchStatusFilter": "检索状态",
+    "searchFormatFilter": "检索格式",
+    "searchDirectoryFilter": "检索目录",
     "allStatuses": "全部状态",
-    "allFormats": "全部格式"
+    "allFormats": "全部格式",
+    "allDirectories": "全部目录"
   }
 }

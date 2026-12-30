@@ -109,6 +109,20 @@
     </template>
     <form class="row search" @submit.prevent="search">
       <el-input v-model="query" :placeholder="t('knowledge.query')" clearable maxlength="1024" :disabled="busy" />
+      <el-select v-model="searchFormat" clearable size="small" :aria-label="t('knowledge.searchFormatFilter')"
+                 :placeholder="t('knowledge.allFormats')" :disabled="busy">
+        <el-option value="pdf" :label="t('knowledge.format_pdf')" />
+        <el-option value="text" :label="t('knowledge.format_text')" />
+        <el-option value="markdown" :label="t('knowledge.format_markdown')" />
+      </el-select>
+      <el-select v-model="searchStatus" clearable size="small" :aria-label="t('knowledge.searchStatusFilter')"
+                 :placeholder="t('knowledge.allStatuses')" :disabled="busy">
+        <el-option value="active" :label="t('knowledge.status_active')" />
+      </el-select>
+      <el-tree-select v-model="searchDirectory" clearable filterable lazy check-strictly size="small"
+                      :aria-label="t('knowledge.searchDirectoryFilter')" :placeholder="t('knowledge.allDirectories')"
+                      :props="directoryFilterTreeProps" :load="loadDirectoryFilterNode"
+                      :disabled="busy" />
       <el-button native-type="submit" type="primary" :icon="Search" :disabled="busy || !query.trim()">{{ t('knowledge.search') }}</el-button>
     </form>
     <el-alert v-if="message" :type="failed ? 'error' : 'info'" :title="t('knowledge.' + message)" :closable="false" show-icon />
@@ -167,6 +181,7 @@ import { documentPath, documentPathFromIds } from '../document'
 import { useAuthStore } from '../store/auth'
 import { knowledgeActionMessage } from '../errorMessages'
 import { sourceReadAuthorizationRequired, sourceReadRequestStatusLabel } from '../sourceReadRequest'
+import { buildSearchPayload } from '../searchFilters'
 
 const props = defineProps({ library: { type: String, required: true } })
 const { t } = useI18n()
@@ -178,11 +193,13 @@ const query = ref(''), message = ref(''), failed = ref(false), busy = ref(false)
 const hits = ref([]), pdfUrl = ref(''), textCitation = ref(''), generation = ref('')
 const documents = ref([]), documentCursor = ref(null), documentsLoading = ref(false), documentsFailed = ref(false)
 const directoryDialogVisible = ref(false), directoryTarget = ref(null), directoryDraft = ref('')
+const searchFormat = ref(''), searchStatus = ref(''), searchDirectory = ref('')
 const documentStatus = ref(''), documentFormat = ref('')
 const directoryOptions = ref([]), directoryLoading = ref(false), directorySaving = ref(false), directoryBindingFailed = ref(false)
 const previewVisible = ref(false), previewLoading = ref(false), previewError = ref(false), previewData = ref(null), previewTitle = ref('')
 const previewAuthorizationRequired = ref(false)
 const sourceReadRequestBusy = ref(false), sourceReadRequestId = ref(''), sourceReadRequestStatus = ref(''), sourceReadRequestContext = ref(null)
+const directoryFilterTreeProps = { value: 'id', label: 'name', children: 'children', isLeaf: 'leaf' }
 let previewObjectUrl = ''
 const documentEngine = engine => isDocumentReadableStorageEngine(engine)
 const supportedFormats = new Set(['pdf', 'text', 'markdown'])
@@ -380,6 +397,16 @@ async function loadDirectoryOptions() {
   }
   return result
 }
+async function loadDirectoryFilterNode(node, resolve) {
+  const parent = node.level === 0 ? null : node.data.id
+  try {
+    const params = parent ? { parent } : undefined
+    const rows = await directoryScope.request(options => libraries.get(`${props.library}/directories`, { ...options, params }))
+    resolve(rows.map(row => ({ id: String(row.id), name: row.name, leaf: false })))
+  } catch {
+    resolve([])
+  }
+}
 async function openDirectoryDialog(document) {
   if (!canEdit.value || !document) return
   directoryTarget.value = document
@@ -390,7 +417,9 @@ async function openDirectoryDialog(document) {
   const ticket = directoryScope.invalidate()
   try {
     const result = await loadDirectoryOptions()
-    if (directoryScope.current(ticket)) directoryOptions.value = result
+    if (directoryScope.current(ticket)) {
+      directoryOptions.value = result
+    }
   } catch {
     if (directoryScope.current(ticket)) directoryBindingFailed.value = true
   } finally {
@@ -488,7 +517,12 @@ async function confirm() {
 }
 function search() {
   if (!query.value.trim()) return
-  return execute('search', `/${props.library}`, (path, options) => libraries.post(path + '/search', { query: query.value.trim() }, options))
+  const payload = buildSearchPayload(query.value, {
+    format: searchFormat.value,
+    status: searchStatus.value,
+    directory: searchDirectory.value,
+  })
+  return execute('search', `/${props.library}`, (path, options) => libraries.post(path + '/search', payload, options))
 }
 function open(hit) {
   const path = documentPathFromIds(props.library, hit.engine_id, hit.item_id)
@@ -516,6 +550,7 @@ watch(() => props.library, () => {
   selection.value = null
   generation.value = ''
   hits.value = []
+  searchFormat.value = searchStatus.value = searchDirectory.value = ''
   resetSourceReadRequest()
   loadDocuments(true)
 })
@@ -542,7 +577,9 @@ small, p { color: var(--addp-text-secondary); }
 .source-read-request { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .source-read-request-status { flex: 1 1 100%; margin: 0; }
 p { line-height: 1.7; font-size: 14px; }
-.search { margin: 18px 0; flex-wrap: nowrap; }
+.search { margin: 18px 0; flex-wrap: wrap; }
+.search .el-input { flex: 1 1 260px; }
+.search .el-select { width: 150px; }
 article { margin-top: 14px; padding: 16px; border-radius: 8px; border: 1px solid var(--addp-border-color); }
 article p { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--addp-text-primary); margin-bottom: 0; }
 iframe { width: 100%; height: 68vh; border: 0; }

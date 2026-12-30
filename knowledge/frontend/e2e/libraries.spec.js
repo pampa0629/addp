@@ -15,7 +15,7 @@ const button = (page, name) => {
 }
 
 async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membership = '23') {
-  const state = { unexpected: [], calls: [], previewRefs: [], sourceRequests: [], denied: false, previewDenied: false, searchDenied: false, sourceDenied: false, down: false, engineDown: false }
+  const state = { unexpected: [], calls: [], searchPayloads: [], previewRefs: [], sourceRequests: [], denied: false, previewDenied: false, searchDenied: false, sourceDenied: false, down: false, engineDown: false }
   const context = { type: 'tenant', tenant_id: '3', tenant_membership_id: membership }
   const rows = [{ id: '2', name: '水利工程档案' }]
   let linked = false
@@ -159,6 +159,7 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membersh
       })
     }
     if (method === 'POST' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/search$/.test(path) && req.postDataJSON().query === '巡检') {
+      state.searchPayloads.push({ path, body: req.postDataJSON() })
       if (state.searchDenied || state.sourceDenied) return reply({}, 403)
       if (!linked && path.includes('/9007199254740993/')) return reply([])
       return reply([
@@ -367,6 +368,27 @@ test('a library member can search every linked document without selecting one', 
   await expect(page.getByText(/设计阶段应保留巡检/)).toBeVisible()
   expect(state.calls).toContain('POST /api/v1/knowledge/libraries/2/search')
   expect(state.calls.some(call => call.includes('/engines/4/items/'))).toBe(false)
+  expect(state.unexpected).toEqual([])
+})
+
+test('library search sends format, status and lazily loaded directory filters', async ({ page }) => {
+  const state = await visit(page, [read, meta])
+  state.setLinked(true)
+  const form = page.locator('.panel form.search')
+  await form.locator('.el-select').nth(0).locator('.el-select__wrapper').click()
+  await page.getByRole('option', { name: 'Markdown', exact: true }).click()
+  await form.locator('.el-select').nth(1).locator('.el-select__wrapper').click()
+  await page.getByRole('option', { name: '已生效', exact: true }).click()
+  await form.locator('.el-select').nth(2).locator('.el-select__wrapper').click()
+  await page.getByRole('treeitem', { name: '运行手册', exact: true }).click()
+  await form.getByPlaceholder('输入关键词，检索当前知识库').fill('巡检')
+  await form.getByRole('button', { name: '检索', exact: true }).click()
+  await expect(page.getByText(/汛期应增加巡检/)).toBeVisible()
+  expect(state.searchPayloads.at(-1)).toEqual({
+    path: '/api/v1/knowledge/libraries/2/search',
+    body: { query: '巡检', format: 'markdown', status: 'active', directory: 5 }
+  })
+  expect(state.calls.filter(call => call === 'GET /api/v1/knowledge/libraries/2/directories')).toHaveLength(1)
   expect(state.unexpected).toEqual([])
 })
 
