@@ -12,7 +12,7 @@ const read = 'knowledge.library.read', create = 'knowledge.library.create', meta
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 
 async function visit(page, permissions, lang = 'zh-cn', format = 'pdf') {
-  const state = { unexpected: [], calls: [], denied: false, previewDenied: false, searchDenied: false, down: false, engineDown: false }
+  const state = { unexpected: [], calls: [], previewRefs: [], denied: false, previewDenied: false, searchDenied: false, down: false, engineDown: false }
   const context = { type: 'tenant', tenant_id: '3', tenant_membership_id: '23' }
   const rows = [{ id: '2', name: '水利工程档案' }]
   let linked = false
@@ -88,6 +88,7 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf') {
     }
     if (path === '/api/v1/system/knowledge/source-stream' && method === 'GET') {
       if (state.previewDenied) return reply({}, 403)
+      state.previewRefs.push(url.searchParams.get('storage_ref'))
       const format = url.searchParams.get('storage_ref')?.endsWith('.md') ? 'markdown' :
         url.searchParams.get('storage_ref')?.endsWith('.txt') ? 'text' : 'pdf'
       if (format === 'pdf') return route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4\n%%EOF' })
@@ -383,6 +384,22 @@ test('source permission revocation fails closed for document preview', async ({ 
   await expect(page.getByRole('dialog', { name: 'manual.pdf' })).toContainText('文档预览失败，当前账号可能没有原件读取权限。')
   await expect(page.locator('iframe, article')).toHaveCount(0)
   expect(state.calls).toContain('GET /api/v1/system/knowledge/source-stream')
+  expect(state.unexpected).toEqual([])
+})
+
+test('Markdown source preview uses the shared text renderer', async ({ page }) => {
+  const state = await visit(page, [create, read, meta])
+  await button(page, '新建知识库').click()
+  await page.getByRole('dialog').getByRole('textbox').fill('Markdown 预览')
+  await button(page, '创建').click()
+  await expect(page.getByRole('heading', { name: 'Markdown 预览' })).toBeVisible()
+  await button(page, '选择文档').click()
+  await page.locator('.el-tree-node').filter({ hasText: 'RustFS 文档' }).first().locator('.el-tree-node__expand-icon').click()
+  await page.getByText('manual.md', { exact: true }).first().click()
+  const dialog = page.getByRole('dialog', { name: 'manual.md' })
+  await expect(dialog).toContainText('# 预览')
+  await expect(dialog.locator('pre.text-content')).toContainText('Markdown 文档。')
+  expect(state.previewRefs).toContain('business/manual.md')
   expect(state.unexpected).toEqual([])
 })
 
