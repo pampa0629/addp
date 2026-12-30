@@ -19,6 +19,7 @@
       </div>
     </header>
     <el-alert v-if="created" type="success" :title="t('knowledge.created', { name: created.name, id: created.id })" @close="created = null" />
+    <TenantSearch v-if="canRead" :libraries="rows" />
     <div v-if="canRead" class="layout">
       <aside v-loading="loading">
         <div class="heading">
@@ -223,6 +224,7 @@ import { createLatestRequestScope, LangSwitcher } from '@common-ui'
 import { libraries } from '../api/libraries'
 import { useAuthStore } from '../store/auth'
 import DocumentPanel from './DocumentPanel.vue'
+import TenantSearch from './TenantSearch.vue'
 
 const { t } = useI18n()
 const auth = useAuthStore()
