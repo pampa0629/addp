@@ -45,6 +45,21 @@ CREATE TABLE library_document_directory (
     FOREIGN KEY (tenant, library) REFERENCES library(tenant,id),
     FOREIGN KEY (tenant, library, directory) REFERENCES library_directory(tenant, library, id)
 );
+CREATE TABLE knowledge_batch (
+    batch uuid PRIMARY KEY,
+    tenant bigint NOT NULL,
+    library bigint NOT NULL,
+    state text NOT NULL CHECK (state IN ('planned', 'running', 'succeeded', 'partial_failed', 'failed', 'canceled')),
+    plan jsonb NOT NULL CHECK (jsonb_typeof(plan) = 'object'),
+    item_states jsonb NOT NULL CHECK (jsonb_typeof(item_states) = 'object'),
+    cancel_requested boolean NOT NULL DEFAULT false,
+    unknown_remote_writes boolean NOT NULL DEFAULT false,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY (tenant, library) REFERENCES library(tenant,id)
+);
+CREATE INDEX knowledge_batch_library_updated
+    ON knowledge_batch (tenant, library, updated_at DESC, batch DESC);
 CREATE TABLE pdf_generation (
     tenant bigint NOT NULL, library bigint NOT NULL, engine bigint NOT NULL, item bigint NOT NULL,
     FOREIGN KEY (tenant,library) REFERENCES library(tenant,id),
