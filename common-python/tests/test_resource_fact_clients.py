@@ -95,3 +95,24 @@ async def _assert_meta_client_reads_resource_children(monkeypatch):
 
 def test_meta_client_reads_resource_children(monkeypatch):
     asyncio.run(_assert_meta_client_reads_resource_children(monkeypatch))
+
+
+async def _assert_meta_client_reads_item_batch(monkeypatch):
+    client = MetaClient(base_url="http://meta")
+
+    async def fake_post(path, json=None, **kwargs):
+        assert path == "/api/v1/meta/items/batch"
+        assert json == {"item_ids": [7, 9]}
+        return [{"id": 7}, {"id": 9}]
+
+    monkeypatch.setattr(client, "post", fake_post)
+    try:
+        result = await client.get_items_by_ids([7, 9])
+    finally:
+        await client.close()
+
+    assert [item["id"] for item in result] == [7, 9]
+
+
+def test_meta_client_reads_item_batch(monkeypatch):
+    asyncio.run(_assert_meta_client_reads_item_batch(monkeypatch))

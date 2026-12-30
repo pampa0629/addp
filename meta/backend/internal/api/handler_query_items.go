@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	commoni18n "github.com/addp/common/middleware/i18n"
 	metai18n "github.com/addp/meta/i18n"
@@ -164,6 +165,67 @@ func (h *Handler) GetItemByID(c *gin.Context) {
 		}
 	}
 	c.JSON(http.StatusOK, detail)
+}
+
+// GetItemsByIDs returns the visible structure projection for a bounded batch
+// of item identities. The batch endpoint avoids N single-item requests while
+// retaining the exact same tenant and metadata visibility checks.
+// @Summary 批量获取数据项详情 | Get item details in a batch
+// @Description 按数据项 ID 批量获取当前账号可见的元数据结构投影。隐藏或不存在的数据项不出现在响应中，不返回正文、样本、源统计或原始 attributes | Return visible metadata structure projections for a bounded item ID batch. Hidden or absent items are omitted, and no source content, samples, source statistics or raw attributes are returned
+// @Tags Meta Query
+// @Accept json
+// @Produce json
+// @Param request body models.MetaItemBatchRequest true "数据项 ID 列表 | Item IDs"
+// @Success 200 {array} models.MetaItemLite "可见数据项 | Visible items"
+// @Failure 400 {object} map[string]interface{} "请求参数错误 | Bad request"
+// @Failure 401 {object} map[string]interface{} "认证失效 | Invalid credential"
+// @Failure 403 {object} map[string]interface{} "无查询权限 | Query forbidden"
+// @Failure 503 {object} map[string]interface{} "授权核验不可用 | Authorization check unavailable"
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["meta.catalog.read"]
+// @Router /items/batch [post]
+// @Security BearerAuth
+func (h *Handler) GetItemsByIDs(c *gin.Context) {
+	var request models.MetaItemBatchRequest
+	decoder := json.NewDecoder(c.Request.Body)
+	if err := decoder.Decode(&request); err != nil || len(request.ItemIDs) == 0 || len(request.ItemIDs) > 100 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "item_ids must contain between 1 and 100 IDs"})
+		return
+	}
+	seen := make(map[uint]struct{}, len(request.ItemIDs))
+	for _, id := range request.ItemIDs {
+		if id == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "item_ids must contain positive IDs"})
+			return
+		}
+		if _, duplicate := seen[id]; duplicate {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "item_ids must not contain duplicates"})
+			return
+		}
+		seen[id] = struct{}{}
+	}
+
+	items, err := h.metadataQueryService.GetItemsByIDs(commonAuth.GetTenantID(c), request.ItemIDs)
+	if err != nil {
+		h.respondMetadataQueryError(c, err)
+		return
+	}
+	visible, err := h.resourceTreeService.FilterMetadataItems(h.metadataBrowsingContext(c), commonAuth.GetTenantID(c), items)
+	if err != nil {
+		h.respondMetadataQueryError(c, err)
+		return
+	}
+	byID := make(map[uint]models.MetaItemLite, len(visible))
+	for _, item := range visible {
+		byID[item.ID] = item
+	}
+	ordered := make([]models.MetaItemLite, 0, len(visible))
+	for _, id := range request.ItemIDs {
+		if item, ok := byID[id]; ok {
+			ordered = append(ordered, item)
+		}
+	}
+	c.JSON(http.StatusOK, ordered)
 }
 
 // GetItemAncestors 获取数据项祖先链

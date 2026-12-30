@@ -127,6 +127,7 @@ func SetupRouter(cfg *config.Config, db *gorm.DB, engineService *service.EngineS
 		api.GET("/items/:item_id/fields", permission(metaauthorization.PermissionMetaCatalogRead), handler.GetItemFieldsByID)
 		api.GET("/items/:item_id/spatial", permission(metaauthorization.PermissionMetaCatalogRead), handler.GetItemSpatialMetadataByID)
 		api.GET("/items/:item_id/ancestors", permission(metaauthorization.PermissionMetaCatalogRead), handler.GetItemAncestors)
+		api.POST("/items/batch", permission(metaauthorization.PermissionMetaCatalogRead), handler.GetItemsByIDs)
 		api.POST("/items/:item_id/refresh", permission(metaauthorization.PermissionMetaScanTaskExecute), handler.RefreshItem)
 		api.GET("/items/:item_id", permission(metaauthorization.PermissionMetaCatalogRead), handler.GetItemByID)
 

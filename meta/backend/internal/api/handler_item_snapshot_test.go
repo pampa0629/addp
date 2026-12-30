@@ -105,3 +105,42 @@ func TestItemSnapshotReadSeparatesMissingAndDatabaseFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestGetItemsByIDsReturnsVisibleBatchInRequestOrder(t *testing.T) {
+	db := metatest.OpenMetadataDB(t)
+	now := time.Date(2026, 10, 11, 0, 0, 0, 0, time.UTC)
+	for _, id := range []uint{19, 23} {
+		item := models.MetaItem{
+			ID: id, TenantID: 7, EngineID: 4, NodeID: 1, ItemType: "object",
+			Name: fmt.Sprintf("source-%d", id), FullName: fmt.Sprintf("synthetic/source-%d.pdf", id),
+			Fingerprint: fmt.Sprintf("synthetic-fingerprint-%d", id), ScannedAt: &now,
+			ScannedDepth: models.ScannedDepthBasic,
+			Attributes:   models.JSONMap{"item": map[string]interface{}{"format": "pdf", "data_type": "document", "layout": "single"}},
+		}
+		if err := db.Create(&item).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := &Handler{metadataQueryService: service.NewMetadataQueryService(db)}
+	router := gin.New()
+	router.Use(commoni18n.I18nMiddleware(), func(c *gin.Context) {
+		if err := commonauth.SetAuthContextForGin(c, authorizationFactsProjection("addp-manager", "7", "service_access_token", "meta.catalog.read")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	router.POST("/api/v1/meta/items/batch", handler.GetItemsByIDs)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/meta/items/batch", strings.NewReader(`{"item_ids":[23,19,999]}`))
+	request.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	var result []models.MetaItemLite
+	if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result) != 2 || result[0].ID != 23 || result[1].ID != 19 {
+		t.Fatalf("unexpected ordered result: %+v", result)
+	}
+}

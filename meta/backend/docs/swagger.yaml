@@ -994,6 +994,13 @@ definitions:
       item:
         $ref: '#/definitions/github_com_addp_meta_internal_models.MetaItemLite'
     type: object
+  github_com_addp_meta_internal_models.MetaItemBatchRequest:
+    properties:
+      item_ids:
+        items:
+          type: integer
+        type: array
+    type: object
   github_com_addp_meta_internal_models.MetaItemDetail:
     properties:
       attributes:
@@ -2563,6 +2570,58 @@ paths:
       security:
       - BearerAuth: []
       summary: 按 ID 获取空间元数据 | Get spatial metadata by ID
+      tags:
+      - Meta Query
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - meta.catalog.read
+  /items/batch:
+    post:
+      consumes:
+      - application/json
+      description: 按数据项 ID 批量获取当前账号可见的元数据结构投影。隐藏或不存在的数据项不出现在响应中，不返回正文、样本、源统计或原始 attributes
+        | Return visible metadata structure projections for a bounded item ID batch.
+        Hidden or absent items are omitted, and no source content, samples, source
+        statistics or raw attributes are returned
+      parameters:
+      - description: 数据项 ID 列表 | Item IDs
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_addp_meta_internal_models.MetaItemBatchRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 可见数据项 | Visible items
+          schema:
+            items:
+              $ref: '#/definitions/github_com_addp_meta_internal_models.MetaItemLite'
+            type: array
+        "400":
+          description: 请求参数错误 | Bad request
+          schema:
+            additionalProperties: true
+            type: object
+        "401":
+          description: 认证失效 | Invalid credential
+          schema:
+            additionalProperties: true
+            type: object
+        "403":
+          description: 无查询权限 | Query forbidden
+          schema:
+            additionalProperties: true
+            type: object
+        "503":
+          description: 授权核验不可用 | Authorization check unavailable
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: 批量获取数据项详情 | Get item details in a batch
       tags:
       - Meta Query
       x-addp-auth-mode: permission

@@ -44,3 +44,10 @@ class MetaClient(BaseClient):
         if not isinstance(response, dict):
             raise ValueError("meta resource tree node response must be an object")
         return response
+
+    async def get_items_by_ids(self, item_ids: List[int]) -> List[Dict[str, Any]]:
+        """Return the current user's visible metadata items for a bounded batch."""
+        response = await self.post("/api/v1/meta/items/batch", json={"item_ids": item_ids})
+        if not isinstance(response, list):
+            raise ValueError("meta item batch response must be a list")
+        return response

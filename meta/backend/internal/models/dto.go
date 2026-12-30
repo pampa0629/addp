@@ -249,6 +249,13 @@ type MetaItemDetail struct {
 	EngineName string `json:"engine_name,omitempty"` // 当前租户登记的引擎名称 | Registered engine name in the current tenant
 }
 
+// MetaItemBatchRequest requests a bounded set of item identities. The
+// response only contains items visible to the current caller and keeps no
+// hidden identity or error detail.
+type MetaItemBatchRequest struct {
+	ItemIDs []uint `json:"item_ids"`
+}
+
 // SpatialMetadataResponse 空间元数据响应（用于 Manager MVT 瓦片生成）
 type SpatialMetadataResponse struct {
 	GeometryColumn string                  `json:"geometry_column"`
