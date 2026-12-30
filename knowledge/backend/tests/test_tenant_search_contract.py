@@ -84,6 +84,19 @@ def _parts(text):
 
 
 class TestTenantSearchContract(unittest.IsolatedAsyncioTestCase):
+    async def test_search_forwards_requested_limit_and_offset(self):
+        generation = uuid4()
+        db = _Database([(generation, 10, 4, 7, _parts("text"))])
+        index = _Index([])
+        access = _Access()
+
+        hits = await Knowledge(db, None, None, "", index).search_tenant(
+            access, 1, "missing", limit=4, offset=60
+        )
+
+        self.assertEqual(hits, [])
+        self.assertEqual(index.calls, [(1, "missing", 4, 60)])
+
     async def test_search_spans_readable_libraries_and_returns_library_identity(self):
         first, second = uuid4(), uuid4()
         db = _Database(
