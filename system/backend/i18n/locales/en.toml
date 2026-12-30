@@ -71,6 +71,9 @@ other = "The engine does not support this catalog operation"
 [system.engine_catalog.engine_unavailable]
 other = "The engine is currently unavailable"
 
+[system.knowledge.source_too_large]
+other = "The document source exceeds the read limit; no truncated content was returned"
+
 [system.engine_catalog.timeout]
 other = "The catalog request timed out"
 
