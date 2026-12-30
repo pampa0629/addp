@@ -779,7 +779,7 @@ async def documents(
             rows = await (
                 await access.db.execute(
                     """
-                    SELECT g.engine,g.item,generation,g.state,d.directory,d.name
+                    SELECT g.engine,g.item,generation,g.state,b.directory,d.name
                     FROM pdf_generation g
                     LEFT JOIN library_document_directory b
                       ON b.tenant=g.tenant AND b.library=g.library
@@ -787,7 +787,7 @@ async def documents(
                     LEFT JOIN library_directory d
                       ON d.tenant=b.tenant AND d.library=b.library AND d.id=b.directory
                     WHERE g.tenant=%s AND g.library=%s AND g.state = ANY(%s)
-                      AND (%s IS NULL OR g.source_format=%s)
+                      AND (%s::text IS NULL OR g.source_format=%s::text)
                       AND (g.engine,g.item) > (%s,%s)
                     ORDER BY g.engine,g.item LIMIT %s
                     """,
@@ -856,7 +856,7 @@ async def documents(
                     """
                     SELECT 1 FROM pdf_generation g
                     WHERE g.tenant=%s AND g.library=%s AND g.state = ANY(%s)
-                      AND (%s IS NULL OR g.source_format=%s)
+                      AND (%s::text IS NULL OR g.source_format=%s::text)
                       AND (g.engine,g.item) > (%s,%s) LIMIT 1
                     """,
                     (access.user.tenant_id, library, [status] if status else ["building", "active"], format, format, last_engine, last_item),
