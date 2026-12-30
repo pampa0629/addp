@@ -110,12 +110,15 @@ class _MemoryDatabase:
                 return _Result((1,))
             return _Result()
         if statement.startswith("SELECT generation,engine,item,digest,source_format FROM pdf_generation"):
-            tenant, library = params
+            tenant, library, *requested = params
+            requested = set(requested)
             return _Result(
                 rows=tuple(
                     (row["generation"], row["key"][2], row["key"][3], row["digest"], row["source_format"])
                     for row in self.rows.values()
-                    if row["key"][:2] == (tenant, library) and row["state"] == "active"
+                    if row["key"][:2] == (tenant, library)
+                    and row["state"] == "active"
+                    and (not requested or row["generation"] in requested)
                 )
             )
         if statement.startswith("SELECT generation FROM pdf_generation"):
