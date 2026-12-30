@@ -12,22 +12,44 @@ import (
 )
 
 func (s *MetadataQueryService) GetMetadataTree(ctx context.Context, tenantID, engineID uint) (*models.MetadataTreeResponse, error) {
+	return s.getMetadataTree(ctx, tenantID, engineID, true)
+}
+
+// GetMetadataTreeForVisibility returns the metadata facts required to build and
+// authorize a resource tree for an ordinary user. Visibility filtering derives
+// item counts and child state from the current authorization result, so source
+// node statistics are redundant for this path. Avoiding the aggregate scans
+// keeps the response contract intact while removing two queries that otherwise
+// walk every node on every lazy expansion.
+func (s *MetadataQueryService) GetMetadataTreeForVisibility(ctx context.Context, tenantID, engineID uint) (*models.MetadataTreeResponse, error) {
+	return s.getMetadataTree(ctx, tenantID, engineID, false)
+}
+
+func (s *MetadataQueryService) getMetadataTree(ctx context.Context, tenantID, engineID uint, includeStatistics bool) (*models.MetadataTreeResponse, error) {
 	db := s.db.WithContext(ctx)
 	scoped := NewMetadataQueryService(db)
+	nodeSelect := "*"
+	itemSelect := "*"
+	if !includeStatistics {
+		// Tree visibility only needs identity, path and whole-scope layout. Do
+		// not load scan statistics or arbitrary source attributes for nodes.
+		nodeSelect = "id, tenant_id, engine_id, parent_node_id, node_type, name, depth, path, full_name"
+		itemSelect = "id, tenant_id, engine_id, node_id, item_type, name, full_name, fingerprint, attributes"
+	}
 	var topNodes []models.MetaNode
-	if err := db.Where("tenant_id = ? AND engine_id = ? AND parent_node_id IS NULL AND full_name = '' AND deleted_at IS NULL", tenantID, engineID).
+	if err := db.Select(nodeSelect).Where("tenant_id = ? AND engine_id = ? AND parent_node_id IS NULL AND full_name = '' AND deleted_at IS NULL", tenantID, engineID).
 		Find(&topNodes).Error; err != nil {
 		return nil, fmt.Errorf("failed to query top nodes: %w", err)
 	}
 
 	var childNodes []models.MetaNode
-	if err := db.Where("tenant_id = ? AND engine_id = ? AND parent_node_id IS NOT NULL AND deleted_at IS NULL", tenantID, engineID).
+	if err := db.Select(nodeSelect).Where("tenant_id = ? AND engine_id = ? AND parent_node_id IS NOT NULL AND deleted_at IS NULL", tenantID, engineID).
 		Find(&childNodes).Error; err != nil {
 		return nil, fmt.Errorf("failed to query child nodes: %w", err)
 	}
 
 	var items []models.MetaItem
-	if err := db.Where("tenant_id = ? AND engine_id = ? AND deleted_at IS NULL AND node_id IN (SELECT id FROM meta.meta_node WHERE tenant_id = ? AND engine_id = ? AND deleted_at IS NULL)",
+	if err := db.Select(itemSelect).Where("tenant_id = ? AND engine_id = ? AND deleted_at IS NULL AND node_id IN (SELECT id FROM meta.meta_node WHERE tenant_id = ? AND engine_id = ? AND deleted_at IS NULL)",
 		tenantID, engineID, tenantID, engineID).
 		Find(&items).Error; err != nil {
 		return nil, fmt.Errorf("failed to query items: %w", err)
@@ -37,16 +59,18 @@ func (s *MetadataQueryService) GetMetadataTree(ctx context.Context, tenantID, en
 	for i, node := range topNodes {
 		topNodesLite[i] = metaquery.ToMetaNodeLite(node)
 	}
-	if err := scoped.populateMetaNodeStatistics(tenantID, topNodesLite); err != nil {
-		return nil, err
-	}
 
 	childNodesLite := make([]models.MetaNodeLite, len(childNodes))
 	for i, node := range childNodes {
 		childNodesLite[i] = metaquery.ToMetaNodeLite(node)
 	}
-	if err := scoped.populateMetaNodeStatistics(tenantID, childNodesLite); err != nil {
-		return nil, err
+	if includeStatistics {
+		if err := scoped.populateMetaNodeStatistics(tenantID, topNodesLite); err != nil {
+			return nil, err
+		}
+		if err := scoped.populateMetaNodeStatistics(tenantID, childNodesLite); err != nil {
+			return nil, err
+		}
 	}
 
 	itemsLite := make([]models.MetaItemLite, len(items))

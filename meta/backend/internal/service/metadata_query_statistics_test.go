@@ -1,9 +1,13 @@
 package service
 
 import (
+	"context"
 	"testing"
 	"time"
 
+	"github.com/addp/common/authorization"
+	"github.com/addp/common/engine/plugin"
+	commonModels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/metatest"
 	"github.com/addp/meta/internal/models"
 )
@@ -64,5 +68,55 @@ func TestAllNodeQueriesShareCurrentSubtreeStatistics(t *testing.T) {
 	}
 	if _, err := svc.GetMetaNodeByID(8, dir.ID); err == nil {
 		t.Fatal("cross-tenant node query succeeded")
+	}
+}
+
+func TestVisibilityTreeSkipsSourceStatisticsButPreservesAuthorizedProjection(t *testing.T) {
+	db := metatest.OpenMetadataDB(t)
+	tenant, engine := uint(7), uint(9)
+	svc := newResourceTreeTestServiceWithDB(t, db, tenant, engine)
+	svc.engineService.cacheEngine(tenant, &commonModels.Engine{
+		ID: engine, TenantID: &tenant, Name: "Warehouse", EngineType: "postgresql", LifecycleState: "active",
+	})
+	root := createResourceTreeNode(t, db, models.MetaNode{TenantID: tenant, EngineID: engine, NodeType: "server", Name: "Warehouse", FullName: "", Depth: 1, ScanStatus: "completed"})
+	schema := createResourceTreeNode(t, db, models.MetaNode{TenantID: tenant, EngineID: engine, ParentNodeID: &root.ID, NodeType: "schema", Name: "public", FullName: "public", Depth: 2, ScanStatus: "completed"})
+	createResourceTreeItem(t, db, models.MetaItem{TenantID: tenant, EngineID: engine, NodeID: schema.ID, ItemType: "table", Name: "documents", FullName: "public.documents", Fingerprint: "documents"})
+
+	light, err := svc.metadataQueryService.GetMetadataTreeForVisibility(t.Context(), tenant, engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(light.TopNodes) != 1 || len(light.ChildNodes) != 1 || light.TopNodes[0].ItemCount != 0 || light.ChildNodes[0].ItemCount != 0 || light.ChildNodes[0].HasChildren {
+		t.Fatalf("visibility query loaded source statistics: %#v", light)
+	}
+
+	full, err := svc.metadataQueryService.GetMetadataTree(t.Context(), tenant, engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(full.TopNodes) != 1 || len(full.ChildNodes) != 1 || full.TopNodes[0].ItemCount != 1 || full.ChildNodes[0].ItemCount != 1 || !full.ChildNodes[0].HasChildren {
+		t.Fatalf("admin query lost source statistics: %#v", full)
+	}
+
+	ctx := WithMetadataVisibility(t.Context(), func(_ context.Context, targets []plugin.EngineCatalogPath) (*authorization.SourceMetadataCheck, error) {
+		result := &authorization.SourceMetadataCheck{ObservedAt: time.Now()}
+		for _, target := range targets {
+			result.Targets = append(result.Targets, authorization.SourceMetadataTargetCheck{Target: target, Visible: true})
+		}
+		return result, nil
+	})
+	ctx = WithNavigationVisibility(ctx, func(_ context.Context, query authorization.SourceNavigationCheckRequest) (*authorization.SourceMetadataCheck, error) {
+		result := &authorization.SourceMetadataCheck{ObservedAt: time.Now()}
+		for _, target := range query.Targets {
+			result.Targets = append(result.Targets, authorization.SourceMetadataTargetCheck{Target: target, Visible: true})
+		}
+		return result, nil
+	})
+	visible, err := svc.GetTree(ctx, tenant, engine, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if visible.Metadata["item_count"] != 1 || len(visible.Children) != 1 || visible.Children[0].Metadata["item_count"] != 1 || len(visible.Children[0].Children) != 1 {
+		t.Fatalf("authorized projection lost counts or descendants: %#v", visible)
 	}
 }
