@@ -533,7 +533,7 @@ addp_quarantine_stale_lifecycle_lock() {
   mkdir -p "${stale_dir%/*}" || return 1
   if mv "$lock_dir" "$stale_dir" 2>/dev/null; then
     printf '%s\n' "$reason" > "$stale_dir/quarantined_reason"
-    echo "⚠️ 已将失效生命周期锁隔离到 $stale_dir，不会停止现有进程" >&2
+    echo "⚠️ 已将失效生命周期锁隔离到 ${stale_dir}，不会停止现有进程" >&2
     return 0
   fi
   return 1
