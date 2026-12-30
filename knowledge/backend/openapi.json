@@ -588,6 +588,35 @@
         "title": "Revision",
         "type": "object"
       },
+      "SearchQuery": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": 20,
+            "maximum": 20.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "query": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Query",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "title": "SearchQuery",
+        "type": "object"
+      },
       "TenantPassage": {
         "properties": {
           "bbox": {
@@ -991,13 +1020,13 @@
     },
     "/api/v1/knowledge/libraries/search": {
       "post": {
-        "description": "在当前租户中检索本人可读知识库的有效版本，并返回库身份和引用位置。每个候选仍会逐库复核成员关系、Meta 可见性、Security 投影和版本状态。 | Search active generations in all readable libraries of the current tenant. Every candidate is rechecked against library membership, Meta visibility, Security projection and generation state.",
+        "description": "在当前租户中检索本人可读知识库的有效版本，并返回库身份和引用位置。每个候选仍会逐库复核成员关系、Meta 可见性、Security 投影和版本状态。 | Search active generations in all readable libraries of the current tenant. Every candidate is rechecked against library membership, Meta visibility, Security projection and generation state. Use limit (1-20) and offset for paging.",
         "operationId": "search_tenant_api_v1_knowledge_libraries_search_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Query"
+                "$ref": "#/components/schemas/SearchQuery"
               }
             }
           },
@@ -4336,7 +4365,7 @@
     },
     "/api/v1/knowledge/libraries/{library}/search": {
       "post": {
-        "description": "在当前知识库的有效版本中检索，并返回文档身份和引用位置。 | Search active generations in a readable library and return document identities with citations.",
+        "description": "在当前知识库的有效版本中检索，并返回文档身份和引用位置。支持 limit（1-20）和 offset 分页。 | Search active generations in a readable library and return document identities with citations. Use limit (1-20) and offset for paging.",
         "operationId": "search_library_api_v1_knowledge_libraries__library__search_post",
         "parameters": [
           {
@@ -4355,7 +4384,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Query"
+                "$ref": "#/components/schemas/SearchQuery"
               }
             }
           },
