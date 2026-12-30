@@ -139,6 +139,8 @@ def build_batch_plan(tenant: int, library: int, sources: Iterable[BatchSource]) 
         by_path[path] = source
 
     entries = tuple(sorted(by_key.values(), key=lambda source: (source.path_parts, source.item)))
+    if not entries:
+        raise ValueError("batch must contain at least one source")
     return BatchPlan(tenant=tenant, library=library, entries=entries)
 
 

@@ -22,6 +22,10 @@ class TestBatchIngest(unittest.TestCase):
         )
         self.assertEqual(plan.entries[0].path_parts, ("water", "2026", "report.pdf"))
 
+    def test_empty_batch_is_rejected_before_any_side_effect(self):
+        with self.assertRaisesRegex(ValueError, "batch must contain at least one source"):
+            build_batch_plan(1, 9, ())
+
     def test_exact_duplicate_is_idempotent_but_conflicts_are_rejected(self):
         source = BatchSource(7, "notes.txt", "a" * 64)
         plan = build_batch_plan(1, 9, (source, source))
