@@ -63,4 +63,3 @@ test('rejects truncated extraction and allows a separately proven reader contrac
     readerCapability: () => false
   }), false)
 })
-

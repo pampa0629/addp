@@ -109,24 +109,25 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membersh
     }
     const trees = {
       4: { id: tree, locator: tree, label: 'RustFS 文档', type: 'root', hasChildren: true, loaded: true, children: [
-        { id: locator, locator, type: 'object', label: 'manual.pdf', path: 'business/manual.pdf', metadata: { item_id: 7, format: 'pdf' }, children: [] }
-        , { id: textLocator, locator: textLocator, type: 'object', label: 'manual.md', path: 'business/manual.md', metadata: { item_id: 9, format: 'markdown' }, children: [] }
-        , { id: plainTextLocator, locator: plainTextLocator, type: 'object', label: 'manual.txt', path: 'business/manual.txt', metadata: { item_id: 9, format: 'text' }, children: [] }
+        { id: locator, locator, type: 'object', label: 'manual.pdf', path: 'business/manual.pdf', metadata: { item_id: 7, format: 'pdf', data_type: 'document', layout: 'single' }, children: [] }
+        , { id: textLocator, locator: textLocator, type: 'object', label: 'manual.md', path: 'business/manual.md', metadata: { item_id: 9, format: 'markdown', data_type: 'document', layout: 'single' }, children: [] }
+        , { id: plainTextLocator, locator: plainTextLocator, type: 'object', label: 'manual.txt', path: 'business/manual.txt', metadata: { item_id: 9, format: 'text', data_type: 'document', layout: 'single' }, children: [] }
+        , { id: 'addp://engine/4/path/business/manual.csv?type=object&item_id=10', locator: 'addp://engine/4/path/business/manual.csv?type=object&item_id=10', type: 'object', label: 'manual.csv', path: 'business/manual.csv', metadata: { item_id: 10, format: 'csv', data_type: 'document', layout: 'single' }, children: [] }
       ] },
       5: { id: minioTree, locator: minioTree, label: 'MinIO 文档', type: 'bucket', hasChildren: true, loaded: true, children: [
-        { id: minioLocator, locator: minioLocator, type: 'object', label: 'minio.pdf', path: 'business/minio.pdf', metadata: { item_id: 17, format: 'pdf' }, children: [] }
+        { id: minioLocator, locator: minioLocator, type: 'object', label: 'minio.pdf', path: 'business/minio.pdf', metadata: { item_id: 17, format: 'pdf', data_type: 'document', layout: 'single' }, children: [] }
       ] },
       6: { id: nfsTree, locator: nfsTree, label: 'NFS 文档', type: 'root', hasChildren: true, loaded: true, children: [
-        { id: nfsLocator, locator: nfsLocator, type: 'file', label: 'nfs.pdf', path: 'business/nfs.pdf', metadata: { item_id: 27, format: 'pdf' }, children: [] }
+        { id: nfsLocator, locator: nfsLocator, type: 'file', label: 'nfs.pdf', path: 'business/nfs.pdf', metadata: { item_id: 27, format: 'pdf', data_type: 'document', layout: 'single' }, children: [] }
       ] },
       9: { id: s3Tree, locator: s3Tree, label: 'S3 文档', type: 'bucket', hasChildren: true, loaded: true, children: [
-        { id: s3Locator, locator: s3Locator, type: 'object', label: 's3.pdf', path: 'business/s3.pdf', metadata: { item_id: 37, format: 'pdf' }, children: [] }
+        { id: s3Locator, locator: s3Locator, type: 'object', label: 's3.pdf', path: 'business/s3.pdf', metadata: { item_id: 37, format: 'pdf', data_type: 'document', layout: 'single' }, children: [] }
       ] },
       10: { id: hdfsTree, locator: hdfsTree, label: 'HDFS 文档', type: 'root', hasChildren: true, loaded: true, children: [
-        { id: hdfsLocator, locator: hdfsLocator, type: 'file', label: 'hdfs.pdf', path: 'business/hdfs.pdf', metadata: { item_id: 47, format: 'pdf' }, children: [] }
+        { id: hdfsLocator, locator: hdfsLocator, type: 'file', label: 'hdfs.pdf', path: 'business/hdfs.pdf', metadata: { item_id: 47, format: 'pdf', data_type: 'document', layout: 'single' }, children: [] }
       ] },
       11: { id: ftpTree, locator: ftpTree, label: 'FTP 文档', type: 'root', hasChildren: true, loaded: true, children: [
-        { id: ftpLocator, locator: ftpLocator, type: 'file', label: 'ftp.pdf', path: 'business/ftp.pdf', metadata: { item_id: 57, format: 'pdf' }, children: [] }
+        { id: ftpLocator, locator: ftpLocator, type: 'file', label: 'ftp.pdf', path: 'business/ftp.pdf', metadata: { item_id: 57, format: 'pdf', data_type: 'document', layout: 'single' }, children: [] }
       ] }
     }
     const treeMatch = path.match(/^\/api\/v1\/meta\/resource-tree\/(4|5|6|9|10|11)(?:\/node)?$/)
@@ -326,6 +327,7 @@ test('document picker defers engine roots until the user expands one', async ({ 
   await expect(page.getByText('FTP 文档', { exact: true })).toBeVisible()
   await page.locator('.el-tree-node').filter({ hasText: 'RustFS 文档' }).first().locator('.el-tree-node__expand-icon').click()
   await expect(page.getByText('manual.pdf', { exact: true })).toBeVisible()
+  await expect(page.getByText('manual.csv', { exact: true })).toHaveCount(0)
   await page.locator('.el-tree-node').filter({ hasText: 'NFS 文档' }).first().locator('.el-tree-node__expand-icon').click()
   await page.getByText('nfs.pdf', { exact: true }).click()
   await expect(page.getByRole('dialog', { name: 'nfs.pdf' })).toBeVisible()

@@ -75,4 +75,3 @@ export function isSearchableDocument(source, { readerCapability } = {}) {
   }
   return facts.searchable
 }
-
