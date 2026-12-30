@@ -2,6 +2,7 @@ package format_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/addp/common/format"
@@ -24,6 +25,29 @@ func TestReadDocumentTextResultUsesCommonReaderAndFullSourceDigest(t *testing.T)
 	}
 	if result.Text == "" || !result.Truncated {
 		t.Fatalf("Text=%q Truncated=%v, want bounded text and truncation", result.Text, result.Truncated)
+	}
+}
+
+func TestReadDocumentTextResultJSONMatchesKnowledgePayload(t *testing.T) {
+	source := []byte("# title\n")
+	result, err := format.ReadDocumentTextResult(context.Background(), format.FormatMarkdown, source, 1024, nil)
+	if err != nil {
+		t.Fatalf("ReadDocumentTextResult() error = %v", err)
+	}
+	payload, err := json.Marshal(result)
+	if err != nil {
+		t.Fatalf("json.Marshal() error = %v", err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		t.Fatalf("json.Unmarshal() error = %v", err)
+	}
+	if fields["format"] != string(format.FormatMarkdown) || fields["text"] != "# title\n" || fields["truncated"] != false {
+		t.Fatalf("JSON payload = %#v, want Common reader fields", fields)
+	}
+	if fields["source_digest"] != "497c96e612373c14de69c0cbd79e8c6b870cc73ae6da4037f1a1e0c58bcc9315" {
+		// This is the SHA-256 of the complete source bytes, not the bounded text.
+		t.Fatalf("source_digest = %v, want digest of complete source", fields["source_digest"])
 	}
 }
 
