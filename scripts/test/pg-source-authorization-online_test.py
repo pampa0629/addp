@@ -3348,6 +3348,41 @@ class PGMetadataAccessTest(unittest.TestCase):
                 if fault == 'business_lost_response':
                     self.assertIn(ONLINE.table_path(2, 'metric_events'), self.last_life.paths)
 
+    def test_metadata_diagnostics_capture_boundary_error_without_sensitive_payload(self):
+        report = {'phase': 'metadata_access_boundary', 'metadata_access': {}}
+        client = Mock()
+        client.request.side_effect = ONLINE.SuiteError(
+            'GET /api/v1/meta/items returned HTTP 503 (authorization_service_unavailable)')
+        with ONLINE.MetadataBoundaryJournal(report, [('reader', client)]):
+            with self.assertRaises(ONLINE.SuiteError):
+                client.request('GET', '/api/v1/meta/items?token=private-token', (200,),
+                               {'access_token': 'private-token', 'catalog_path': 'secret'})
+        row = report['metadata_access']['diagnostics']['boundaries'][0]
+        self.assertEqual(row['phase'], 'metadata_access_boundary')
+        self.assertEqual(row['status'], 503)
+        self.assertEqual(row['error_code'], 'authorization_service_unavailable')
+        self.assertEqual(row['path'], '/api/v1/meta/items')
+        self.assertEqual(row['request_keys'], ['access_token', 'catalog_path'])
+        self.assertNotIn('private-token', json.dumps(report))
+
+    def test_metadata_entry_snapshot_records_bounded_baseline(self):
+        server = MetadataAccessServer()
+        life = FixtureLifecycle(server.client('operator'), server.client('reader'), 3, 2, '33',
+            {'department': '41', 'project_group': '51'}, server.client('outsider'), server.client('coordinator'),
+            server.client('login'), 'external-online-consumer', 'private-password')
+        report = {'metadata_access': {}}
+        with patch.dict(ONLINE.os.environ, {'META_URL': 'http://127.0.0.1:1'}, clear=False), \
+             patch.object(ONLINE.REGISTRATION, 'read_exact_record_authorization_facts',
+                          side_effect=lambda actor, path: server.facts(path)):
+            life.metadata_entry_snapshot(report)
+        snapshot = report['metadata_access']['diagnostics']['snapshots'][0]
+        self.assertEqual(snapshot['active_grant_status'], 'ok')
+        self.assertEqual(snapshot['active_grant_count'], 0)
+        self.assertEqual(snapshot['authorization_facts_status'], 'ok')
+        self.assertTrue(snapshot['authorization_facts']['boundary_hash_present'])
+        self.assertEqual(snapshot['meta_ready_status'], 'error')
+        self.assertNotIn('private-password', json.dumps(report))
+
 
 class PGPersistentNodeScopeTest(unittest.TestCase):
     def run_scope(self, fault=None):
