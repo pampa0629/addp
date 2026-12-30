@@ -113,6 +113,48 @@ trap preserve_on_exit EXIT
 trap cleanup_on_interrupt INT
 trap preserve_on_term TERM
 
+KEEPALIVE_FRONTEND_HEALTH_INTERVAL="${ADDP_CONSOLE_FRONTEND_HEALTH_INTERVAL:-30}"
+if ! [[ "$KEEPALIVE_FRONTEND_HEALTH_INTERVAL" =~ ^[0-9]+$ ]] || [ "$KEEPALIVE_FRONTEND_HEALTH_INTERVAL" -lt 1 ]; then
+  KEEPALIVE_FRONTEND_HEALTH_INTERVAL=30
+fi
+KEEPALIVE_FRONTEND_HEALTH_FAILURES=0
+KEEPALIVE_FRONTEND_HEALTH_LAST=0
+KEEPALIVE_FRONTEND_HEALTH_LOG="${ROOT_DIR}/.dev-state/console-frontend-health.log"
+KEEPALIVE_FRONTEND_UNHEALTHY="${ROOT_DIR}/.dev-state/lifecycle-unhealthy"
+
+check_console_frontend_health() {
+  local now=$SECONDS output exit_code
+  [ $((now - KEEPALIVE_FRONTEND_HEALTH_LAST)) -ge "$KEEPALIVE_FRONTEND_HEALTH_INTERVAL" ] || return 0
+  KEEPALIVE_FRONTEND_HEALTH_LAST=$now
+  output=$(bash "${SCRIPT_DIR}/console-frontend-health.sh" 2>&1) || exit_code=$?
+  exit_code=${exit_code:-0}
+  if [ "$exit_code" -eq 2 ]; then
+    # Console is outside this keepalive scope. Do not turn a deliberately
+    # scoped backend/runtime keepalive into an unhealthy lifecycle.
+    return 0
+  fi
+  if [ "$exit_code" -eq 0 ]; then
+    KEEPALIVE_FRONTEND_HEALTH_FAILURES=0
+    rm -f "$KEEPALIVE_FRONTEND_UNHEALTHY"
+    return 0
+  fi
+
+  KEEPALIVE_FRONTEND_HEALTH_FAILURES=$((KEEPALIVE_FRONTEND_HEALTH_FAILURES + 1))
+  printf '%s failure=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    "$KEEPALIVE_FRONTEND_HEALTH_FAILURES" "$output" >> "$KEEPALIVE_FRONTEND_HEALTH_LOG"
+  echo "⚠ Console 前端健康巡检失败，尝试仅补齐缺失前端 (连续 ${KEEPALIVE_FRONTEND_HEALTH_FAILURES} 次)" >&2
+  # The inherited lifecycle lock makes this an in-owner repair. The dedicated
+  # helper only starts missing Vite frontends and never touches backends.
+  if "${SCRIPT_DIR}/repair-console-frontends.sh" >> "$KEEPALIVE_FRONTEND_HEALTH_LOG" 2>&1; then
+    echo "✓ Console 前端缺口补齐请求已完成" >&2
+  fi
+  if [ "$KEEPALIVE_FRONTEND_HEALTH_FAILURES" -ge 3 ]; then
+    printf '%s consecutive_failures=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      "$KEEPALIVE_FRONTEND_HEALTH_FAILURES" > "$KEEPALIVE_FRONTEND_UNHEALTHY"
+    echo "✗ Console 前端连续巡检失败，已标记生命周期 unhealthy；健康后端保持运行" >&2
+  fi
+}
+
 echo ""
 echo "✅ ADDP 开发环境已启动，keepalive 正在前台保活。"
 echo "   适用于 Codex 等命令结束后会回收后台进程的托管执行环境。"
@@ -120,6 +162,7 @@ echo "   按 Ctrl+C 退出并停止开发服务。"
 
 while true; do
   addp_process_keepalive_requests
+  check_console_frontend_health || true
   if [ "${ADDP_KEEPALIVE_STOP_REQUESTED:-0}" = 1 ]; then
     echo "ℹ️ 已完成显式 stop 请求，keepalive 退出并保留锁清理结果"
     exit 0

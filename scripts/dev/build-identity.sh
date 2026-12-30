@@ -22,7 +22,10 @@ directories = [root / module / 'backend']
 if module == 'agent':
     directories.append(root / 'skills')
 files = {root / 'scripts/dev' / name for name in (
-    'build-identity.sh', 'lifecycle-lock.sh', 'start.sh', 'process-metrics-launch.py')}
+    'build-identity.sh', 'lifecycle-lock.sh', 'start.sh', 'keepalive.sh',
+    'console-frontend-manifest.sh', 'console-frontend-health.sh',
+    'repair-console-frontends.sh', 'console-frontends.tsv',
+    'process-metrics-launch.py')}
 excluded = {'.git', 'venv', '.venv', '__pycache__', '.cache', '.pytest_cache',
             '.mypy_cache', '.ruff_cache', 'build', 'dist', 'logs', 'tests'}
 for directory in directories:

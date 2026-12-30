@@ -1058,6 +1058,48 @@ AGENT_FE_PORT=${AGENT_FE_PORT:-5186}
 GRAPH_FE_PORT=${GRAPH_FE_PORT:-5187}
 INFERENCE_FE_PORT=${INFERENCE_FE_PORT:-5188}
 
+# Console 菜单与前端端口、目录和同源 module-ui 路由的唯一清单。
+# 该 TSV 同时供启动清单、就绪门禁和测试读取，新增菜单必须先登记。
+source "${SCRIPT_DIR}/console-frontend-manifest.sh"
+
+# Console 外壳完成后，逐项验证根路径和同源 module-ui 路由。
+# 该门禁只报告缺失，不停止任何已健康的后端或前端进程。
+validate_console_menu_frontends() {
+  local missing=() name port dir route listeners pid pidfile
+  while IFS=: read -r name port dir route; do
+    [ -n "$name" ] || continue
+    listeners=$(scan_start_listeners "$port") || return 1
+    listeners=$(printf '%s\n' "$listeners" | awk -v port="$port" '$1 == port { print $2 }')
+    if [ -z "$listeners" ]; then
+      missing+=("${name}(${port}) ${dir}: 未监听")
+      continue
+    fi
+    if ! curl -fsS "http://${FRONTEND_HEALTH_HOST}:${port}" > /dev/null 2>&1; then
+      missing+=("${name}(${port}) ${dir}: 根路径不可用")
+      continue
+    fi
+    if ! curl -fsS "http://${FRONTEND_HEALTH_HOST}:${port}/module-ui/${route}/" > /dev/null 2>&1; then
+      missing+=("${name}(${port}) ${dir}: /module-ui/${route}/ 不可用")
+      continue
+    fi
+    pidfile=".dev-pids/${name}-frontend.pid"
+    if [ -f "$pidfile" ]; then
+      pid=$(cat "$pidfile" 2>/dev/null || true)
+      if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+        missing+=("${name}(${port}) ${dir}: PID 已退出")
+      fi
+    fi
+  done <<EOF
+$(console_menu_frontend_manifest)
+EOF
+  if [ "${#missing[@]}" -gt 0 ]; then
+    echo -e "${RED}✗ Console 菜单前端 readiness gate 未通过${NC}" >&2
+    printf '  - %s\n' "${missing[@]}" >&2
+    return 1
+  fi
+  echo -e "${GREEN}✓ Console 菜单前端 readiness gate 通过${NC}"
+}
+
 # 0. 检查 Go 模块依赖
 echo -e "${YELLOW}Step 0: 检查 Go 模块依赖${NC}"
 echo ""
@@ -2533,100 +2575,23 @@ ensure_node_modules() {
 # 检查是否有任何前端需要启动
 if [ "$START_KNOWLEDGE_FRONTEND" = true ] || [ "$START_ONEMAP_FRONTEND" = true ] || [ "$START_ONTOLOGY_FRONTEND" = true ] || [ "$START_CONSOLE" = true ] || [ "$START_SYSTEM_FRONTEND" = true ] || [ "$START_MANAGER_FRONTEND" = true ] || [ "$START_META_FRONTEND" = true ] || [ "$START_TRANSFER_FRONTEND" = true ] || [ "$START_ORCHESTRATOR_FRONTEND" = true ] || [ "$START_DEVELOP_FRONTEND" = true ] || [ "$START_SERVICE_FRONTEND" = true ] || [ "$START_MONITOR_FRONTEND" = true ] || [ "$START_STANDARD_FRONTEND" = true ] || [ "$START_MODEL_FRONTEND" = true ] || [ "$START_QUALITY_FRONTEND" = true ] || [ "$START_SECURITY_FRONTEND" = true ] || [ "$START_CATALOG_FRONTEND" = true ] || [ "$START_ASSET_FRONTEND" = true ] || [ "$START_PORTAL_FRONTEND" = true ] || [ "$START_AGENT_FRONTEND" = true ] || [ "$START_GRAPH_FRONTEND" = true ] || [ "$START_WORKBENCH_FRONTEND" = true ] || [ "$START_INFERENCE_FRONTEND" = true ]; then
   # 动态构建前端配置（格式：名称:端口:目录）
-  # 使用普通数组而非关联数组（兼容 Bash 3.2）
+  # 使用普通数组而非关联数组（兼容 Bash 3.2）。菜单项来自唯一 TSV。
   FRONTEND_CONFIGS=()
-
-  if [ "$START_KNOWLEDGE_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("knowledge:${KNOWLEDGE_FE_PORT}:knowledge/frontend")
-  fi
-
-  if [ "$START_ONEMAP_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("onemap:${ONEMAP_FE_PORT}:onemap/frontend")
-  fi
-
-  if [ "$START_ONTOLOGY_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("ontology:${ONTOLOGY_FE_PORT}:ontology/frontend")
-  fi
-
   if [ "$START_CONSOLE" = true ]; then
     FRONTEND_CONFIGS+=("console:${CONSOLE_FE_PORT}:console/frontend")
   fi
-
-  if [ "$START_SYSTEM_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("system:${SYSTEM_FE_PORT}:system/frontend")
-  fi
-
-  if [ "$START_MANAGER_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("manager:${MANAGER_FE_PORT}:manager/frontend")
-  fi
-
-  if [ "$START_META_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("meta:${META_FE_PORT}:meta/frontend")
-  fi
-
-  if [ "$START_TRANSFER_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("transfer:${TRANSFER_FE_PORT}:transfer/frontend")
-  fi
-
-  if [ "$START_ORCHESTRATOR_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("orchestrator:${ORCHESTRATOR_FE_PORT}:orchestrator/frontend")
-  fi
-
-  if [ "$START_DEVELOP_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("develop:${DEVELOP_FE_PORT}:develop/frontend")
-  fi
-
-  if [ "$START_SERVICE_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("service:${SERVICE_FE_PORT}:service/frontend")
-  fi
-
-  if [ "$START_MONITOR_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("monitor:${MONITOR_FE_PORT}:monitor/frontend")
-  fi
-
-  if [ "$START_STANDARD_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("standard:${STANDARD_FE_PORT}:standard/frontend")
-  fi
-
-  if [ "$START_MODEL_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("model:${MODEL_FE_PORT}:model/frontend")
-  fi
-
-  if [ "$START_QUALITY_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("quality:${QUALITY_FE_PORT}:quality/frontend")
-  fi
-
-  if [ "$START_SECURITY_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("security:${SECURITY_FE_PORT}:security/frontend")
-  fi
-
-  if [ "$START_CATALOG_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("catalog:${CATALOG_FE_PORT}:catalog/frontend")
-  fi
-
-  if [ "$START_WORKBENCH_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("workbench:${WORKBENCH_FE_PORT}:workbench/frontend")
-  fi
-
-  if [ "$START_ASSET_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("asset:${ASSET_FE_PORT}:asset/frontend")
-  fi
-
-  if [ "$START_PORTAL_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("portal:${PORTAL_FE_PORT}:portal/frontend")
-  fi
-
-  if [ "$START_AGENT_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("agent:${AGENT_FE_PORT}:agent/frontend")
-  fi
-
-  if [ "$START_GRAPH_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("graph:${GRAPH_FE_PORT}:graph/frontend")
-  fi
-
-  if [ "$START_INFERENCE_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("inference:${INFERENCE_FE_PORT}:inference/frontend")
-  fi
+  while IFS=: read -r name port dir route; do
+    [ -n "$name" ] || continue
+    flag_name=$(printf '%s' "$name" | tr '[:lower:]-' '[:upper:]_')
+    [ "$name" = modeling ] && flag_name=MODEL
+    [ "$name" = onemap ] && flag_name=ONEMAP
+    frontend_flag="START_${flag_name}_FRONTEND"
+    if [ "${!frontend_flag:-false}" = true ]; then
+      FRONTEND_CONFIGS+=("${name}:${port}:${dir}")
+    fi
+  done <<EOF
+$(console_menu_frontend_manifest)
+EOF
 
   printf '本次前端清单:'
   for config in "${FRONTEND_CONFIGS[@]}"; do
@@ -2711,6 +2676,12 @@ echo -e "${GREEN}✓ 本次前端清单全部就绪${NC}"
 while IFS=: read -r name pid; do
   echo "$pid" > ".dev-pids/${name}-frontend.pid"
 done < "$FRONTEND_PID_FILE"
+
+# Console 作为宿主时，所有菜单 iframe 目标必须同时可达。局部模块启动
+# 也会启用完整菜单前端闭包，因此这里拒绝任何静默空白页面。
+if [ "$START_CONSOLE" = true ]; then
+  validate_console_menu_frontends || exit 1
+fi
 
 # 为了兼容性，设置这些变量（从临时文件读取）
 CONSOLE_PID=$(grep "^console:" "$FRONTEND_PID_FILE" | cut -d: -f2)
