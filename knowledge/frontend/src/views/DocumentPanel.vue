@@ -49,7 +49,8 @@
     </section>
     <el-dialog v-model="picking" destroy-on-close :title="t('knowledge.choose')" width="min(960px, 96vw)">
       <el-form label-position="top">
-      <ResourceTreePicker v-model="draft" mode="item" :engine-filter="documentEngine" :selectable-filter="selectableDocument"
+      <ResourceTreePicker v-model="draft" mode="item" :engine-filter="documentEngine" :node-filter="documentNodeVisible"
+          :selectable-filter="selectableDocument" search-selectable-only
           engine-multiple select-all-engines-by-default :show-engine-selector="false"
           defer-engine-roots :default-expand-root="false"
           :engine-label="t('knowledge.engine')" :engine-placeholder="t('knowledge.engineHint')"
@@ -157,7 +158,11 @@ const previewVisible = ref(false), previewLoading = ref(false), previewError = r
 let previewObjectUrl = ''
 const documentEngine = engine => isDocumentReadableStorageEngine(engine)
 const supportedFormats = new Set(['pdf', 'text', 'markdown'])
-const selectableDocument = (node, { locator }) => ['object', 'file'].includes(locator.type) && supportedFormats.has(node.metadata?.format)
+const documentNodeVisible = (node, { locator }) => {
+  if (!['object', 'file'].includes(locator.type)) return true
+  return supportedFormats.has(String(node?.metadata?.format || '').trim().toLowerCase())
+}
+const selectableDocument = (node, { locator }) => documentNodeVisible(node, { locator })
 const selectionFormat = selection => selection?.resource?.format || selection?.raw?.node?.metadata?.format || 'pdf'
 const previewFormat = node => String(node?.metadata?.format || '').trim().toLowerCase()
 const previewTitleFor = node => node?.label || node?.metadata?.name || t('knowledge.preview')
