@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   buildSourceReadRequestPayload,
   sourceReadAuthorizationRequired,
+  sourceUnavailable,
   sourceReadRequestStatusLabel
 } from '../src/sourceReadRequest.js'
 
@@ -27,6 +28,11 @@ test('recognizes only the stable source authorization error', () => {
   assert.equal(sourceReadAuthorizationRequired({ response: { data: new TextEncoder().encode('{\"error_code\":\"source_authorization_required\"}').buffer } }), true)
   assert.equal(sourceReadAuthorizationRequired({ response: { data: { error_code: 'denied' } } }), false)
   assert.equal(sourceReadAuthorizationRequired(new Error('no response')), false)
+})
+
+test('recognizes provider unavailability without treating it as authorization denial', () => {
+  assert.equal(sourceUnavailable({ response: { data: { error_code: 'source_unavailable' } } }), true)
+  assert.equal(sourceUnavailable({ response: { data: { error_code: 'source_authorization_required' } } }), false)
 })
 
 test('normalizes request status without turning unknown values into approval', () => {

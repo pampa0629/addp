@@ -12,6 +12,7 @@ import (
 	sharedauth "github.com/addp/common/middleware/auth"
 	commoni18n "github.com/addp/common/middleware/i18n"
 	"github.com/addp/common/resourcetree"
+	sysi18n "github.com/addp/system/i18n"
 	"github.com/addp/system/internal/engineaccess"
 	"github.com/addp/system/internal/middleware"
 	"github.com/addp/system/internal/models"
@@ -22,6 +23,8 @@ import (
 const knowledgeSourceStreamMaxBytes int64 = 64 << 20
 
 const knowledgeSourceAuthorizationRequiredCode = "source_authorization_required"
+
+const knowledgeSourceUnavailableCode = "source_unavailable"
 
 type knowledgeSourceStreamReader interface {
 	ObserveCurrentSourceRead(ctx context.Context, credential string, request engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
@@ -199,17 +202,17 @@ func (h *KnowledgeSourceStreamHandler) Stream(c *gin.Context) {
 	}
 	stream, err := reader.OpenContent(c.Request.Context(), connection, target, plugin.ReadOptions{})
 	if err != nil {
-		respondIAMError(c, commonapi.ErrForbidden)
+		respondKnowledgeSourceUnavailable(c)
 		return
 	}
 	defer stream.Close()
 	content, err := io.ReadAll(io.LimitReader(stream, h.limit()+1))
 	if err != nil {
-		respondIAMError(c, commonapi.ErrForbidden)
+		respondKnowledgeSourceUnavailable(c)
 		return
 	}
 	if int64(len(content)) > h.limit() {
-		respondIAMError(c, commonapi.ErrForbidden)
+		respondKnowledgeSourceUnavailable(c)
 		return
 	}
 	c.Header("Cache-Control", "no-store")
@@ -230,6 +233,18 @@ func respondKnowledgeSourceStreamObservationError(c *gin.Context, err error) {
 	code := knowledgeSourceAuthorizationRequiredCode
 	c.JSON(http.StatusForbidden, IAMErrorResponse{
 		Error:     commoni18n.T(c, commoni18n.MsgForbidden),
+		ErrorCode: &code,
+	})
+}
+
+// respondKnowledgeSourceUnavailable distinguishes a provider or content-read
+// failure from a current-user source grant denial. Callers must keep the
+// stable source_authorization_required 403 response for the latter so the
+// Knowledge UI can offer a read-access request only when that action is valid.
+func respondKnowledgeSourceUnavailable(c *gin.Context) {
+	code := knowledgeSourceUnavailableCode
+	c.JSON(http.StatusServiceUnavailable, IAMErrorResponse{
+		Error:     commoni18n.T(c, sysi18n.MsgEngineCatalogEngineUnavailable),
 		ErrorCode: &code,
 	})
 }

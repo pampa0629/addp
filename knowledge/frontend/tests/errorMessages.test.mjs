@@ -14,3 +14,10 @@ test('keeps generic status mappings stable', () => {
   assert.equal(knowledgeActionMessage({ response: { status: 409, data: {} } }), 'conflict')
   assert.equal(knowledgeActionMessage({ response: { status: 503, data: {} } }), 'error')
 })
+
+test('maps source provider failure to a non-authority message', () => {
+  assert.equal(knowledgeActionMessage({ response: {
+    status: 503,
+    data: { error_code: 'source_unavailable' }
+  } }), 'sourceUnavailable')
+})

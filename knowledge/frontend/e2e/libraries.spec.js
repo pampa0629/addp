@@ -15,7 +15,7 @@ const button = (page, name) => {
 }
 
 async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membership = '23') {
-  const state = { unexpected: [], calls: [], searchPayloads: [], previewRefs: [], sourceRequests: [], denied: false, previewDenied: false, searchDenied: false, sourceDenied: false, down: false, engineDown: false }
+  const state = { unexpected: [], calls: [], searchPayloads: [], previewRefs: [], sourceRequests: [], denied: false, previewDenied: false, previewUnavailable: false, searchDenied: false, sourceDenied: false, down: false, engineDown: false }
   const context = { type: 'tenant', tenant_id: '3', tenant_membership_id: membership }
   const rows = [{ id: '2', name: '水利工程档案' }]
   let linked = false
@@ -96,6 +96,7 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membersh
     }
     if (path === '/api/v1/system/knowledge/source-stream' && method === 'GET') {
       if (state.previewDenied) return reply({ error_code: 'source_authorization_required' }, 403)
+      if (state.previewUnavailable) return reply({ error_code: 'source_unavailable' }, 503)
       state.previewRefs.push(url.searchParams.get('storage_ref'))
       const format = url.searchParams.get('storage_ref')?.endsWith('.md') ? 'markdown' :
         url.searchParams.get('storage_ref')?.endsWith('.txt') ? 'text' : 'pdf'
@@ -494,6 +495,19 @@ test('source permission revocation fails closed for document preview', async ({ 
   state.previewDenied = true
   await page.getByRole('button', { name: 'manual.pdf' }).click()
   await expect(page.getByRole('dialog', { name: 'manual.pdf' })).toContainText('当前账号没有原件读取权限，请向数据授权管理员申请。')
+  await expect(page.locator('iframe, article')).toHaveCount(0)
+  expect(state.calls).toContain('GET /api/v1/system/knowledge/source-stream')
+  expect(state.unexpected).toEqual([])
+})
+
+test('source provider unavailability does not offer a permission request', async ({ page }) => {
+  const state = await visit(page, [read, meta])
+  state.setLinked(true)
+  await expect(page.getByRole('button', { name: 'manual.pdf' })).toBeVisible()
+  state.previewUnavailable = true
+  await page.getByRole('button', { name: 'manual.pdf' }).click()
+  await expect(page.getByRole('dialog', { name: 'manual.pdf' })).toContainText('文档来源暂不可用，请检查存储引擎连接后重试。')
+  await expect(page.getByRole('dialog', { name: 'manual.pdf' })).getByRole('button', { name: '申请原件读取权限' }).toHaveCount(0)
   await expect(page.locator('iframe, article')).toHaveCount(0)
   expect(state.calls).toContain('GET /api/v1/system/knowledge/source-stream')
   expect(state.unexpected).toEqual([])

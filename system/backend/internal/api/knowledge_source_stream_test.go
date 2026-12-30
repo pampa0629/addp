@@ -55,6 +55,29 @@ func TestRespondKnowledgeSourceStreamObservationErrorKeepsUnavailableMapping(t *
 	}
 }
 
+func TestRespondKnowledgeSourceUnavailableUsesStableServiceError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.GET("/api/v1/system/knowledge/source-stream", func(c *gin.Context) {
+		respondKnowledgeSourceUnavailable(c)
+	})
+	recorder := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/system/knowledge/source-stream", nil)
+	router.ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusServiceUnavailable)
+	}
+	var payload struct {
+		ErrorCode string `json:"error_code"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if payload.ErrorCode != knowledgeSourceUnavailableCode {
+		t.Fatalf("error_code = %q, want %q", payload.ErrorCode, knowledgeSourceUnavailableCode)
+	}
+}
+
 func TestKnowledgeSourceStreamUsesCatalogPermissionBeforeSourceGrant(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	projection := testIAMActorContext("tenant")
