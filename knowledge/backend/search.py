@@ -87,5 +87,28 @@ class SearchIndex:
         response = await self.client.post(self.path + "/search", json=body)
         return [row["id"] for row in response.raise_for_status().json()["hits"]]
 
+    async def search_tenant(self, tenant, query, limit=20, offset=0):
+        """Search all indexed generations in one tenant.
+
+        The Knowledge service rechecks library membership, Meta visibility,
+        Security projection and active generation state before returning any
+        passage. This method only performs candidate discovery in Meilisearch.
+        """
+        if type(tenant) is not int or tenant <= 0:
+            raise ValueError("invalid tenant search scope")
+        if type(limit) is not int or limit <= 0 or limit > 20:
+            raise ValueError("tenant search limit exceeded")
+        if type(offset) is not int or offset < 0:
+            raise ValueError("invalid tenant search offset")
+        body = {
+            "q": query,
+            "filter": f"tenant = {tenant}",
+            "attributesToRetrieve": ["id"],
+            "limit": limit,
+            "offset": offset,
+        }
+        response = await self.client.post(self.path + "/search", json=body)
+        return [row["id"] for row in response.raise_for_status().json()["hits"]]
+
     async def remove(self, generation):
         await self.submit("POST", "/documents/delete", {"filter": f'generation = "{generation.hex}"'})

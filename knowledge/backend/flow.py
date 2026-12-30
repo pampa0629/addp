@@ -458,16 +458,21 @@ class Knowledge:
         await self._require(access, doc, generation, digest, "active", source_format)
         return hits
 
-    async def search_library(self, access: Access, tenant: int, library: int, query: str) -> list[Hit]:
-        """Search active generations in one library and recheck each source grant."""
-        if access.user.tenant_id != tenant or type(library) is not int or library <= 0:
-            raise PermissionError("unavailable library")
+    async def _search_scope(
+        self, access: Access, tenant: int, library: int | None, query: str
+    ) -> list[Hit]:
+        """Search active generations and recheck each source grant."""
+        if access.user.tenant_id != tenant or (
+            library is not None and (type(library) is not int or library <= 0)
+        ):
+            raise PermissionError("unavailable library scope")
         # Authorize the library before consulting the index.  A query that has
         # no candidates must not turn a missing library membership into a
         # successful empty response.  The placeholder document is used only
         # for the existing library-scope contract and never reaches Meta or a
         # source reader.
-        await access.require_library(Document(tenant, library, 1, 1), "read")
+        if library is not None:
+            await access.require_library(Document(tenant, library, 1, 1), "read")
         # Keep candidate discovery metadata-only.  The index already returns
         # generation identities, so loading every active generation in a large
         # library is unnecessary.  Candidate generations are fetched in small
@@ -482,7 +487,11 @@ class Knowledge:
         offset = 0
         page_size = 20
         while len(hits) < page_size:
-            ids = await self.index.search_library(tenant, library, query, page_size, offset)
+            ids = await (
+                self.index.search_tenant(tenant, query, page_size, offset)
+                if library is None
+                else self.index.search_library(tenant, library, query, page_size, offset)
+            )
             if not ids:
                 break
             offset += len(ids)
@@ -503,20 +512,46 @@ class Knowledge:
                     candidate_generations.append(generation)
             if candidate_generations:
                 placeholders = ",".join(["%s"] * len(candidate_generations))
-                rows = await (
-                    await self.db.execute(
-                        "SELECT generation,engine,item,digest,source_format FROM pdf_generation "
-                        "WHERE tenant=%s AND library=%s AND state='active' "
-                        f"AND generation IN ({placeholders})",
-                        (tenant, library, *candidate_generations),
+                if library is None:
+                    rows = await (
+                        await self.db.execute(
+                            "SELECT generation,library,engine,item,digest,source_format FROM pdf_generation "
+                            "WHERE tenant=%s AND state='active' "
+                            f"AND generation IN ({placeholders})",
+                            (tenant, *candidate_generations),
+                        )
+                    ).fetchall()
+                    active.update(
+                        {
+                            generation.hex: (
+                                Document(tenant, current_library, engine, item),
+                                digest,
+                                generation,
+                                source_format,
+                            )
+                            for generation, current_library, engine, item, digest, source_format in rows
+                        }
                     )
-                ).fetchall()
-                active.update(
-                    {
-                        generation.hex: (Document(tenant, library, engine, item), digest, generation, source_format)
-                        for generation, engine, item, digest, source_format in rows
-                    }
-                )
+                else:
+                    rows = await (
+                        await self.db.execute(
+                            "SELECT generation,engine,item,digest,source_format FROM pdf_generation "
+                            "WHERE tenant=%s AND library=%s AND state='active' "
+                            f"AND generation IN ({placeholders})",
+                            (tenant, library, *candidate_generations),
+                        )
+                    ).fetchall()
+                    active.update(
+                        {
+                            generation.hex: (
+                                Document(tenant, library, engine, item),
+                                digest,
+                                generation,
+                                source_format,
+                            )
+                            for generation, engine, item, digest, source_format in rows
+                        }
+                    )
             for candidate in ids:
                 generation_hex, separator, part_text = candidate.rpartition("_")
                 if not separator or not part_text.isdigit() or generation_hex not in active:
@@ -600,6 +635,12 @@ class Knowledge:
                 continue
             valid.add(generation)
         return [hit for hit in hits if hit.citation.generation in valid]
+
+    async def search_library(self, access: Access, tenant: int, library: int, query: str) -> list[Hit]:
+        return await self._search_scope(access, tenant, library, query)
+
+    async def search_tenant(self, access: Access, tenant: int, query: str) -> list[Hit]:
+        return await self._search_scope(access, tenant, None, query)
 
     async def open(self, access: Access, citation: Citation):
         doc = citation.document
