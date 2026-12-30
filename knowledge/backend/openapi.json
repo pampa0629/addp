@@ -1571,7 +1571,7 @@
     },
     "/api/v1/knowledge/libraries/{library}/documents": {
       "get": {
-        "description": "仅返回当前库中同时通过 Meta 目录可见性核验的文档关联，正文和索引分块不会被读取。 | Return links visible through the current Meta catalog authorization. Original bytes and indexed passages are never read.",
+        "description": "仅返回当前库中同时通过 Meta 目录可见性核验的文档关联，正文和索引分块不会被读取。可按当前 generation 状态或规范格式筛选。 | Return links visible through the current Meta catalog authorization. Original bytes and indexed passages are never read. Filter by current generation status or canonical format.",
         "operationId": "documents_api_v1_knowledge_libraries__library__documents_get",
         "parameters": [
           {
@@ -1612,6 +1612,47 @@
                 }
               ],
               "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "active",
+                    "building"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "pdf",
+                    "text",
+                    "markdown"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Format"
             }
           }
         ],

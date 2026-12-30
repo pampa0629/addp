@@ -112,6 +112,10 @@
     "unlinkWarning": "Remove the index and citations for “{name}” from this library and keep the source document.",
     "preview": "Document preview",
     "previewFailed": "Document preview failed. The current account may not have source read permission.",
-    "previewEmpty": "No preview content"
+    "previewEmpty": "No preview content",
+    "statusFilter": "Status",
+    "formatFilter": "Format",
+    "allStatuses": "All statuses",
+    "allFormats": "All formats"
   }
 }

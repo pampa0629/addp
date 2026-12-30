@@ -13,6 +13,19 @@
         <h4>{{ t('knowledge.indexedDocuments') }}</h4>
         <el-button text :loading="documentsLoading" @click="loadDocuments(true)">{{ t('knowledge.reloadDocuments') }}</el-button>
       </div>
+      <div class="document-filters" role="group" :aria-label="t('knowledge.indexedDocuments')">
+        <el-select v-model="documentStatus" size="small" :aria-label="t('knowledge.statusFilter')" @change="loadDocuments(true)">
+          <el-option value="" :label="t('knowledge.allStatuses')" />
+          <el-option value="active" :label="t('knowledge.status_active')" />
+          <el-option value="building" :label="t('knowledge.status_building')" />
+        </el-select>
+        <el-select v-model="documentFormat" size="small" :aria-label="t('knowledge.formatFilter')" @change="loadDocuments(true)">
+          <el-option value="" :label="t('knowledge.allFormats')" />
+          <el-option value="pdf" :label="t('knowledge.format_pdf')" />
+          <el-option value="text" :label="t('knowledge.format_text')" />
+          <el-option value="markdown" :label="t('knowledge.format_markdown')" />
+        </el-select>
+      </div>
       <el-alert v-if="documentsFailed" type="error" :title="t('knowledge.documentsFailed')" :closable="false" />
       <el-empty v-else-if="!documentsLoading && !documents.length" :description="t('knowledge.documentsEmpty')" :image-size="60" />
       <div v-for="document in documents" :key="document.engine_id + ':' + document.item_id" class="document-row">
@@ -138,6 +151,7 @@ const query = ref(''), message = ref(''), failed = ref(false), busy = ref(false)
 const hits = ref([]), pdfUrl = ref(''), textCitation = ref(''), generation = ref('')
 const documents = ref([]), documentCursor = ref(null), documentsLoading = ref(false), documentsFailed = ref(false)
 const directoryDialogVisible = ref(false), directoryTarget = ref(null), directoryDraft = ref('')
+const documentStatus = ref(''), documentFormat = ref('')
 const directoryOptions = ref([]), directoryLoading = ref(false), directorySaving = ref(false), directoryBindingFailed = ref(false)
 const previewVisible = ref(false), previewLoading = ref(false), previewError = ref(false), previewData = ref(null), previewTitle = ref('')
 let previewObjectUrl = ''
@@ -238,6 +252,8 @@ async function loadDocuments(reset) {
   documentsFailed.value = false
   try {
     const params = { limit: 20 }
+    if (documentStatus.value) params.status = documentStatus.value
+    if (documentFormat.value) params.format = documentFormat.value
     if (!reset && documentCursor.value) params.cursor = documentCursor.value
     const result = await documentsScope.request(options => libraries.get(`${props.library}/documents`, { ...options, params }))
     if (!documentsScope.current(ticket)) return
@@ -404,6 +420,8 @@ onBeforeUnmount(() => { scope.dispose(); documentsScope.dispose(); previewScope.
 </script>
 <style scoped>
 .panel { border-top: 1px solid var(--addp-border-color); margin-top: 18px; padding-top: 20px; }
+.document-filters { display: flex; gap: 8px; margin: 10px 0 2px; flex-wrap: wrap; }
+.document-filters .el-select { width: 140px; }
 .documents { margin: 16px 0 20px; padding: 14px; border: 1px solid var(--addp-border-color); border-radius: 8px; }
 .documents h4 { margin: 0; font-size: 14px; }
 .document-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
