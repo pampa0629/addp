@@ -81,6 +81,29 @@ func seedFileAuthorizationFacts(t *testing.T, db *gorm.DB, engineID uint, format
 
 func exerciseFileAuthorizationFacts(t *testing.T, db *gorm.DB) {
 	t.Helper()
+	t.Run("Runtime-backed external table on NFS has a content boundary", func(t *testing.T) {
+		item := seedFileAuthorizationFacts(t, db, 8129, "well_log_las")
+		item.Name, item.FullName = "well-log-validation.las", "models/well-log-validation.las"
+		item.Fingerprint = commonModels.GenerateItemFingerprint(item.EngineID, item.FullName)
+		item.Attributes["item"] = map[string]any{
+			"layout": "single", "data_type": "table", "format": "well_log_las",
+			"format_plugin": map[string]any{"id": "geology.well-log-las", "version": "1.0.0"},
+		}
+		item.Attributes["storage"] = map[string]any{"physical_path": item.FullName, "engine_type": "nfs"}
+		if err := db.Save(&item).Error; err != nil {
+			t.Fatal(err)
+		}
+		facts, err := NewMetadataQueryService(db).GetDataItemAuthorizationFacts(t.Context(), item.TenantID, item.Fingerprint)
+		if err != nil || facts.BasisState != authorizationfacts.AuthorizationBasisComplete || facts.SingleFileRead == nil {
+			t.Fatalf("external table facts = %+v, err=%v", facts, err)
+		}
+		binding := *facts.SingleFileRead
+		primary, err := binding.PrimaryTarget()
+		if err != nil || primary.StringPath() != item.FullName || binding.FileComposition == nil || !binding.FileComposition.ExternalTableFile() ||
+			binding.FileComposition.ExternalPlugin.ID != "geology.well-log-las" || binding.FileComposition.ExternalPlugin.Version != "1.0.0" {
+			t.Fatalf("external table binding = %+v, primary=%+v, err=%v", binding, primary, err)
+		}
+	})
 	t.Run("KML, KMZ and HTML scanned single-file boundaries", func(t *testing.T) {
 		for i, format := range []string{"kml", "kmz", "html"} {
 			item := seedFileAuthorizationFacts(t, db, uint(8130+i), format)
