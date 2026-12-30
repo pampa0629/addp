@@ -82,7 +82,7 @@
     <el-dialog v-model="previewVisible" destroy-on-close :title="previewTitle" width="min(960px, 96vw)"
                @closed="closePreview">
       <el-skeleton v-if="previewLoading" :rows="8" animated />
-      <el-alert v-else-if="previewError" type="error" :title="previewAuthorizationRequired ? t('knowledge.sourceAuthorizationRequired') : t('knowledge.previewFailed')" :closable="false" show-icon />
+      <el-alert v-else-if="previewError" type="error" :title="previewAuthorizationRequired ? t('knowledge.sourceAuthorizationRequired') : previewSourceUnavailable ? t('knowledge.sourceUnavailable') : t('knowledge.previewFailed')" :closable="false" show-icon />
       <div v-if="previewAuthorizationRequired" class="source-read-request">
         <el-button type="primary" :loading="sourceReadRequestBusy" @click="requestSourceReadAccess">
           {{ t('knowledge.requestSourceRead') }}
@@ -180,7 +180,7 @@ import { parseLocatorSafe } from '../../../../common-frontend/basic/src/types/re
 import { documentPath, documentPathFromIds } from '../document'
 import { useAuthStore } from '../store/auth'
 import { knowledgeActionMessage } from '../errorMessages'
-import { sourceReadAuthorizationRequired, sourceReadRequestStatusLabel } from '../sourceReadRequest'
+import { sourceReadAuthorizationRequired, sourceReadRequestStatusLabel, sourceUnavailable } from '../sourceReadRequest'
 import { buildSearchPayload } from '../searchFilters'
 
 const props = defineProps({ library: { type: String, required: true } })
@@ -197,7 +197,7 @@ const searchFormat = ref(''), searchStatus = ref(''), searchDirectory = ref('')
 const documentStatus = ref(''), documentFormat = ref('')
 const directoryOptions = ref([]), directoryLoading = ref(false), directorySaving = ref(false), directoryBindingFailed = ref(false)
 const previewVisible = ref(false), previewLoading = ref(false), previewError = ref(false), previewData = ref(null), previewTitle = ref('')
-const previewAuthorizationRequired = ref(false)
+const previewAuthorizationRequired = ref(false), previewSourceUnavailable = ref(false)
 const sourceReadRequestBusy = ref(false), sourceReadRequestId = ref(''), sourceReadRequestStatus = ref(''), sourceReadRequestContext = ref(null)
 const directoryFilterTreeProps = { value: 'id', label: 'name', children: 'children', isLeaf: 'leaf' }
 let previewObjectUrl = ''
@@ -227,6 +227,7 @@ function closePreview() {
   previewData.value = null
   previewError.value = false
   previewAuthorizationRequired.value = false
+  previewSourceUnavailable.value = false
   previewLoading.value = false
 }
 const sourceReadRequestStatusText = computed(() => {
@@ -307,6 +308,7 @@ async function previewNode(node) {
   previewLoading.value = true
   previewError.value = false
   previewAuthorizationRequired.value = false
+  previewSourceUnavailable.value = false
   previewData.value = null
   setSourceReadRequestContext(locator, previewTitle.value)
   try {
@@ -325,6 +327,7 @@ async function previewNode(node) {
     if (previewScope.current(ticket)) {
       previewError.value = true
       previewAuthorizationRequired.value = sourceReadAuthorizationRequired(error)
+      previewSourceUnavailable.value = sourceUnavailable(error)
     }
   } finally {
     if (previewScope.current(ticket)) previewLoading.value = false

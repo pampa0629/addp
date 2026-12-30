@@ -118,6 +118,7 @@
     "unlinkWarning": "从当前知识库移除「{name}」的索引和引用，保留业务原件。",
     "preview": "文档预览",
     "previewFailed": "文档预览失败，当前账号可能没有原件读取权限。",
+    "sourceUnavailable": "文档来源暂不可用，请检查存储引擎连接后重试。",
     "requestSourceRead": "申请原件读取权限",
     "refreshSourceReadRequest": "刷新申请状态",
     "cancelSourceReadRequest": "撤回申请",

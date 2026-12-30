@@ -1,6 +1,7 @@
 import { parseLocatorSafe } from '../../../common-frontend/basic/src/types/resourceLocator.js'
 
 export const SOURCE_READ_AUTHORIZATION_ERROR = 'source_authorization_required'
+export const SOURCE_UNAVAILABLE_ERROR = 'source_unavailable'
 
 /**
  * Build the narrow System request payload from a canonical Meta locator.
@@ -42,6 +43,10 @@ function errorCodeFromPayload(payload) {
 
 export function sourceReadAuthorizationRequired(error) {
   return errorCodeFromPayload(error?.response?.data) === SOURCE_READ_AUTHORIZATION_ERROR
+}
+
+export function sourceUnavailable(error) {
+  return errorCodeFromPayload(error?.response?.data) === SOURCE_UNAVAILABLE_ERROR
 }
 
 export function sourceReadRequestStatusLabel(status) {
