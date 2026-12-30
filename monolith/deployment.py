@@ -52,6 +52,7 @@ INPUTS = (
     "scripts/prod/prepare-module-databases.sh", "scripts/infra/platform-database.sh",
     "scripts/infra/init-redpanda.sh", "scripts/infra/cdc-jolokia-access.xml",
     "scripts/infra/init-postgresql.sql", "scripts/infra/infra-postgresql.conf",
+    "scripts/infra/postgres-entrypoint.sh",
     "scripts/infra/redis-authentication.sh", "scripts/infra/init-minio.sh",
     "scripts/infra/platform-objectstore.sh", "scripts/infra/falkordb.yml",
     "scripts/infra/meilisearch-owner-keys.py", "scripts/infra/metrics.yml",
