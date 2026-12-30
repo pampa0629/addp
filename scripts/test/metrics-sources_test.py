@@ -259,14 +259,51 @@ class MetricsSourcesTest(unittest.TestCase):
         self.assertIn('metrics-sources.py" up --resolved-env --scope business', business)
         self.assertNotIn('lifecycle.py" up --scope business', business)
         recovery = (ROOT/'scripts/utils/observability-env.sh').read_text().split('addp_recover_metrics_sources() {')[1]
-        self.assertIn('metrics-sources.py" recover --scope host --scope infra --scope business --receipt-fd', recovery)
+        self.assertIn('run-with-timeout.py', recovery)
+        self.assertIn('metrics-sources.py" recover', recovery)
+        self.assertIn('--scope host --scope infra --scope business --receipt-fd', recovery)
         self.assertNotIn('source "$config"', recovery)
         for path in ('scripts/infra/up.sh','scripts/infra/down.sh','business/scripts/start.sh','business/scripts/stop.sh','scripts/utils/observability-env.sh'):
             subprocess.run(['bash','-n',str(ROOT/path)],check=True,capture_output=True)
 
+    def test_optional_recovery_has_hard_timeout_and_returns_control_to_startup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tools = root / 'tools'
+            tools.mkdir()
+            fake_python = tools / 'python3'
+            fake_python.write_text(f'''#!/usr/bin/env bash
+if [[ "${{1:-}}" == *run-with-timeout.py ]]; then
+  exec {sys.executable} "$@"
+fi
+sleep 5
+''')
+            fake_python.chmod(0o700)
+            command = 'source "$1"\nstarted=$SECONDS\nif addp_recover_metrics_sources; then result=0; else result=$?; fi\nprintf \'result=%s elapsed=%s\\n\' "$result" "$((SECONDS-started))"\n'
+            result = subprocess.run(
+                ['bash', '-eu', '-c', command, 'test', str(ROOT/'scripts/utils/observability-env.sh')],
+                env=dict(os.environ, PROJECT_ROOT=str(ROOT), PATH=str(tools)+os.pathsep+os.environ['PATH'],
+                         ADDP_METRICS_RECOVER_TIMEOUT_SECONDS='1'),
+                capture_output=True, text=True, timeout=8)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('result=124', result.stdout)
+            self.assertRegex(result.stdout, r'elapsed=[123]')
+            self.assertIn('超过 1s', result.stdout)
+
     def test_startup_receipt_combines_recovery_and_status_without_repeating_success_rows(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);entry=root/'scripts/infra/metrics-sources.py';entry.parent.mkdir(parents=True)
+            wrapper=root/'scripts/utils/run-with-timeout.py';wrapper.parent.mkdir(parents=True)
+            wrapper.write_text('''import os, subprocess, sys
+from pathlib import Path
+Path(os.environ['ADDP_TIMEOUT_ARGS_FILE']).write_text(' '.join(sys.argv[1:]))
+args=sys.argv[1:]
+if args and args[0] == '--timeout':
+    args=args[4:]
+if args and args[0] == '--':
+    args=args[1:]
+sys.exit(subprocess.call(args, pass_fds=(3,)))
+''')
             entry.write_text('''import importlib.util, os, sys
 spec=importlib.util.spec_from_file_location('fixture',sys.argv.pop(1))
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
@@ -293,7 +330,7 @@ exit "$result"
             for mode in ('normal','restored','failure','invalid'):
                 with self.subTest(mode=mode):
                     result=subprocess.run(['bash','-eu','-c',command,'test',str(ROOT/'scripts/utils/observability-env.sh')],
-                        env=dict(os.environ,PROJECT_ROOT=str(root),MODE=mode,ADDP_OBSERVABILITY_METRICS_ENABLED='false'),capture_output=True,text=True,timeout=10)
+                        env=dict(os.environ,PROJECT_ROOT=str(root),MODE=mode,ADDP_TIMEOUT_ARGS_FILE=str(root/'timeout-args'),ADDP_OBSERVABILITY_METRICS_ENABLED='false'),capture_output=True,text=True,timeout=10)
                     self.assertEqual(result.returncode,int(mode in ('failure','invalid')),result.stdout+result.stderr)
                     first,last=result.stdout.split('SUMMARY_BOUNDARY\n')
                     self.assertEqual(len(first.splitlines()),2 if mode=='failure' else 1)
@@ -314,6 +351,9 @@ exit "$result"
                     else:
                         self.assertIn('15 项保持原状',first)
                         self.assertEqual(last.count('保持原状 | '),15)
+            args=(root/'timeout-args').read_text()
+            self.assertIn('--timeout 60 --pass-fd 3 -- python3 ', args)
+            self.assertIn(' recover --scope host --scope infra --scope business --receipt-fd 3', args)
             result=subprocess.run([sys.executable,str(entry),'recover','--scope','host','--kind','node','--receipt-fd','3'],
                 env=dict(os.environ,MODE='normal'),capture_output=True,text=True,timeout=10)
             self.assertEqual(result.returncode,1)
