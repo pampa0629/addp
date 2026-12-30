@@ -4,7 +4,7 @@
 # 功能:
 #   1. 调用现有 start.sh 或 restart.sh 启动开发服务
 #   2. 以前台阻塞进程承载后台服务生命周期
-#   3. 退出时调用 stop.sh 清理开发服务
+#   3. 显式中断时调用 stop.sh 清理开发服务；宿主回收时保留服务
 #
 # 用法:
 #   bash scripts/dev/keepalive.sh start [start.sh options]
@@ -75,25 +75,43 @@ case "${MODE}" in
     ;;
 esac
 
-cleanup() {
-  local exit_code=$?
-  trap - INT TERM
+cleanup_on_interrupt() {
+  local exit_code=130
+  trap - EXIT INT TERM
   echo ""
-  echo "🛑 keepalive 退出，停止本次托管范围: ${KEEPALIVE_STOP_ARGS[*]}"
+  echo "🛑 收到显式中断，停止本次托管范围: ${KEEPALIVE_STOP_ARGS[*]}"
   # The owner manifest is populated by start/restart before their inherited
   # lock is released.  Stop only processes created by this keepalive owner.
   # Pre-existing services remain untouched even when the requested scope is
   # broad, which prevents one session from tearing down another session's
   # healthy runtime.
   ADDP_LIFECYCLE_CLEANUP_OWNED_ONLY=1 \
+    ADDP_LIFECYCLE_REQUEST_PROCESSING=1 \
     "${SCRIPT_DIR}/stop.sh" "${KEEPALIVE_STOP_ARGS[@]}" || true
   addp_release_lifecycle_lock || true
   exit "$exit_code"
 }
 
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+preserve_on_exit() {
+  local exit_code=$?
+  trap - EXIT INT TERM
+  echo ""
+  echo "ℹ️ keepalive 退出，保留已托管服务；如需停止请显式执行 scripts/dev/stop.sh"
+  addp_release_lifecycle_lock || true
+  exit "$exit_code"
+}
+
+preserve_on_term() {
+  trap - EXIT INT TERM
+  echo ""
+  echo "ℹ️ keepalive 收到宿主 TERM，保留已托管服务并释放生命周期锁"
+  addp_release_lifecycle_lock || true
+  exit 143
+}
+
+trap preserve_on_exit EXIT
+trap cleanup_on_interrupt INT
+trap preserve_on_term TERM
 
 echo ""
 echo "✅ ADDP 开发环境已启动，keepalive 正在前台保活。"
@@ -102,6 +120,10 @@ echo "   按 Ctrl+C 退出并停止开发服务。"
 
 while true; do
   addp_process_keepalive_requests
+  if [ "${ADDP_KEEPALIVE_STOP_REQUESTED:-0}" = 1 ]; then
+    echo "ℹ️ 已完成显式 stop 请求，keepalive 退出并保留锁清理结果"
+    exit 0
+  fi
   sleep 1 &
   wait $!
 done
