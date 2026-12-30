@@ -352,6 +352,7 @@ async function submitApproval() {
 }
 .format-plugins__header h2 {
   margin: 0;
+  color: var(--addp-text-primary);
 }
 .format-plugins__filters {
   display: flex;

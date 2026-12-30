@@ -67,27 +67,47 @@ func FileDetectedInput(
 	connInfo plugin.ConnectionInfo,
 	scanDepth string,
 ) input {
+	return FileDetectedInputWithCatalogPath(resource, tenantID, parentNode, itemPlan, detected, contentReader, connInfo, scanDepth, plugin.FileItemPath(resource.ID, itemPlan.FullName))
+}
+
+func FileDetectedInputWithCatalogPath(
+	resource *commonModels.Engine,
+	tenantID uint,
+	parentNode *models.MetaNode,
+	itemPlan scanresource.FileDetectedItemPlan,
+	detected *metaitem.DetectedItem,
+	contentReader plugin.ContentReadableProvider,
+	connInfo plugin.ConnectionInfo,
+	scanDepth string,
+	catalogPath plugin.EngineCatalogPath,
+) input {
 	return input{
-		ClaimedFullNames:     detected.ClaimPaths,
-		Resource:             resource,
-		TenantID:             tenantID,
-		EngineID:             resource.ID,
-		ParentNode:           parentNode,
-		ItemType:             itemPlan.ItemType,
-		ItemName:             itemPlan.ItemName,
-		FullName:             itemPlan.FullName,
-		Attributes:           itemPlan.Attributes,
-		Detected:             detected,
-		ContentReader:        contentReader,
-		ConnInfo:             connInfo,
-		EngineCatalogPathFor: plugin.FileItemPathForEngine(resource.ID),
-		PhysicalPath:         detectedItemContentPath(detected, itemPlan.FullName),
-		IndexPath:            itemPlan.FullName,
-		IndexRelativePath:    itemPlan.FullName,
-		SizeBytes:            itemPlan.SizeBytes,
-		ScanDepth:            scanDepth,
-		IncludeAccessIndex:   true,
-		StrictDeepEnrich:     true,
+		ClaimedFullNames:  detected.ClaimPaths,
+		Resource:          resource,
+		TenantID:          tenantID,
+		EngineID:          resource.ID,
+		ParentNode:        parentNode,
+		ItemType:          itemPlan.ItemType,
+		ItemName:          itemPlan.ItemName,
+		FullName:          itemPlan.FullName,
+		Attributes:        itemPlan.Attributes,
+		Detected:          detected,
+		ContentReader:     contentReader,
+		ConnInfo:          connInfo,
+		EngineCatalogPath: catalogPath,
+		EngineCatalogPathFor: func(rawPath string) plugin.EngineCatalogPath {
+			if strings.Trim(rawPath, "/") == strings.Trim(itemPlan.FullName, "/") {
+				return catalogPath
+			}
+			return plugin.FileItemPath(resource.ID, rawPath)
+		},
+		PhysicalPath:       detectedItemContentPath(detected, itemPlan.FullName),
+		IndexPath:          itemPlan.FullName,
+		IndexRelativePath:  itemPlan.FullName,
+		SizeBytes:          itemPlan.SizeBytes,
+		ScanDepth:          scanDepth,
+		IncludeAccessIndex: true,
+		StrictDeepEnrich:   true,
 	}
 }
 

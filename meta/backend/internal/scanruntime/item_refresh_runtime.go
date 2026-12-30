@@ -75,7 +75,7 @@ func (r *ItemRefreshRuntime) ReadDocumentSecuritySampleByIDWithPlugin(
 		return nil, fmt.Errorf("document text reader is unavailable: %w", err)
 	}
 	physicalPath := scanflow.KnownItemPhysicalPath(descriptor, item)
-	catalogPathFor := scanflow.KnownItemCatalogPathResolver(resource.ID, p, descriptor)
+	catalogPathFor := scanflow.KnownItemCatalogPathResolverWithAttributes(resource.ID, p, descriptor, item.Attributes)
 	content, err := contentReader.OpenContent(ctx, plugin.ConnectionInfo(resource.ConnectionInfo), catalogPathFor(physicalPath), plugin.ReadOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("open document security sample: %w", err)
@@ -208,7 +208,7 @@ func (r *ItemRefreshRuntime) RefreshKnownItemWithPlugin(
 	}
 
 	connInfo := plugin.ConnectionInfo(resource.ConnectionInfo)
-	catalogPathFor := scanflow.KnownItemCatalogPathResolver(resource.ID, p, descriptor)
+	catalogPathFor := scanflow.KnownItemCatalogPathResolverWithAttributes(resource.ID, p, descriptor, item.Attributes)
 	physicalPath := scanflow.KnownItemPhysicalPath(descriptor, &item)
 	if descriptor.Format == "parquet" || scanresource.ParquetPath(physicalPath) {
 		dir := physicalPath

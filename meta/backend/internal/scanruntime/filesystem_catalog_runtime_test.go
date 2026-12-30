@@ -11,15 +11,52 @@ import (
 	"testing"
 
 	"github.com/addp/common/engine/plugin"
+	gitplugin "github.com/addp/common/engine/plugins/git"
 	_ "github.com/addp/common/format/builtin"
 	commonJSON "github.com/addp/common/jsonmap"
 	commonModels "github.com/addp/common/models"
+	"github.com/addp/common/resourcetree"
 	"github.com/addp/meta/internal/models"
 	metaRepo "github.com/addp/meta/internal/repository"
 	"github.com/addp/meta/internal/scanflow"
 	"github.com/addp/meta/internal/scanresource"
 	"gorm.io/gorm"
 )
+
+func TestGitStructuredDirectoryListingAndMetaNodesRetainCatalogPath(t *testing.T) {
+	db := openObjectCatalogScanTestDB(t)
+	repo := metaRepo.NewScanRepository(db)
+	runtime := NewFilesystemCatalogRuntime(db, slog.New(slog.NewTextHandler(io.Discard, nil)), repo, nil)
+	ref := gitplugin.RefPath(91, []string{"group"}, "demo", gitplugin.KindBranch, "feature/api")
+	directory := gitplugin.DirectoryPath(ref, "docs")
+	file := gitplugin.FilePath(directory, "guide.md")
+	size := int64(7)
+	provider := filesystemScanTestProvider{entriesByPath: map[string][]plugin.EngineCatalogEntry{
+		directory.StringPath(): {{Name: "guide.md", Path: file, Term: gitplugin.TermFile, Kind: gitplugin.KindFile, Role: plugin.EngineCatalogRoleLeaf, Storage: &plugin.EngineCatalogStorageFacts{Path: "docs/guide.md", SizeBytes: &size}}},
+	}}
+	files, dirs, _, err := runtime.listDirectoryWithCatalogPath(t.Context(), &commonModels.Engine{ID: 91, EngineType: gitplugin.Type}, provider, nil, directory.StringPath(), directory)
+	if err != nil {
+		t.Fatalf("listDirectoryWithCatalogPath() error = %v", err)
+	}
+	if len(files) != 1 || files[0].EngineCatalogPath.StringPath() != file.StringPath() {
+		t.Fatalf("files = %#v, want exact Git file path", files)
+	}
+	if len(dirs) != 0 {
+		t.Fatalf("dirs = %#v, want no child directories", dirs)
+	}
+	resource := &commonModels.Engine{ID: 91, Name: "Git demo", EngineType: gitplugin.Type}
+	_, node, err := runtime.ensureFilesystemScanRootWithCatalogPath(1, resource, gitplugin.NewWithHTTPClient(nil), directory.StringPath(), directory)
+	if err != nil {
+		t.Fatalf("ensureFilesystemScanRootWithCatalogPath() error = %v", err)
+	}
+	if node.NodeType != "dir" || node.Name != "docs" {
+		t.Fatalf("node = %#v, want Git directory node", node)
+	}
+	got, ok := resourcetree.CatalogPathFromAttributes(node.Attributes)
+	if !ok || got.StringPath() != directory.StringPath() {
+		t.Fatalf("node catalog_path = %#v, want %s", node.Attributes, directory.StringPath())
+	}
+}
 
 func TestEnsureFilesystemScanRootUsesDirectoryNodeForNonRootPath(t *testing.T) {
 	db := openObjectCatalogScanTestDB(t)
