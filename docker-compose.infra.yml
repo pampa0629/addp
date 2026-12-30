@@ -14,6 +14,7 @@ services:
   postgres:
     # 以镜像内 postgres 用户运行，避免 ARM64 Linux 上 root 入口切换时的信号转发异常。
     user: "999:999"
+    entrypoint: ["/addp/postgres-entrypoint.sh"]
     # 使用预构建镜像，无需每次构建（节省启动时间）
     # 默认使用 Docker Hub 远程镜像，新环境自动拉取，无需配置
     # 如需使用本地镜像，设置环境变量: POSTGRES_IMAGE=addp-postgres-pgvector:latest
@@ -37,6 +38,7 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./scripts/infra/infra-postgresql.conf:/addp/infra-postgresql.conf:ro
+      - ./scripts/infra/postgres-entrypoint.sh:/addp/postgres-entrypoint.sh:ro
     ports:
       - "${INFRA_BIND_HOST:-0.0.0.0}:${POSTGRES_PORT:-15432}:5432"
     networks:
