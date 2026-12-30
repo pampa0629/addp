@@ -20,7 +20,7 @@ _manifest = importlib.util.module_from_spec(_manifest_spec)
 _manifest_spec.loader.exec_module(_manifest)
 
 
-def check(repository: Path, host: str, timeout: float) -> list[dict[str, object]]:
+def check(repository: Path, host: str, timeout: float, routes: bool = False) -> list[dict[str, object]]:
     value = _manifest.load(repository)
     resolved_ports = {}
     state = repository / ".dev-state/ports.env"
@@ -42,7 +42,17 @@ def check(repository: Path, host: str, timeout: float) -> list[dict[str, object]
                     raise urllib.error.URLError(f"HTTP {response.status}")
         except (OSError, urllib.error.URLError, ValueError) as error:
             missing.append({"key": entry["key"], "port_env": env_name, "url": url,
-                            "reason": str(error)[:160]})
+                            "reason": str(error)[:160], "check": "root"})
+            continue
+        if routes and entry.get("console_key") and entry.get("url_segment"):
+            route_url = f"http://{host}:{port}/module-ui/{entry['url_segment']}/"
+            try:
+                with urllib.request.urlopen(route_url, timeout=timeout) as response:
+                    if response.status < 200 or response.status >= 400:
+                        raise urllib.error.URLError(f"HTTP {response.status}")
+            except (OSError, urllib.error.URLError, ValueError) as error:
+                missing.append({"key": entry["key"], "port_env": env_name, "url": route_url,
+                                "reason": str(error)[:160], "check": "module-ui"})
     return missing
 
 
@@ -52,11 +62,12 @@ def main() -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--timeout", type=float, default=1.5)
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--routes", action="store_true", help="also probe Console module-ui routes")
     args = parser.parse_args()
     if not args.host or args.timeout <= 0:
         parser.error("host and timeout must be positive")
     try:
-        missing = check(args.repository.resolve(), args.host, args.timeout)
+        missing = check(args.repository.resolve(), args.host, args.timeout, routes=args.routes)
     except (OSError, ValueError, json.JSONDecodeError) as error:
         print(f"frontend readiness manifest check failed: {error}", file=sys.stderr)
         return 2
