@@ -468,20 +468,13 @@ class Knowledge:
         # for the existing library-scope contract and never reaches Meta or a
         # source reader.
         await access.require_library(Document(tenant, library, 1, 1), "read")
-        # Keep the first query metadata-only. Plaintext parts are loaded only
-        # after the current source and library grant have been rechecked for a
-        # candidate generation.
-        rows = await (
-            await self.db.execute(
-                "SELECT generation,engine,item,digest,source_format FROM pdf_generation "
-                "WHERE tenant=%s AND library=%s AND state='active'",
-                (tenant, library),
-            )
-        ).fetchall()
-        active = {
-            generation.hex: (Document(tenant, library, engine, item), digest, generation, source_format)
-            for generation, engine, item, digest, source_format in rows
-        }
+        # Keep candidate discovery metadata-only.  The index already returns
+        # generation identities, so loading every active generation in a large
+        # library is unnecessary.  Candidate generations are fetched in small
+        # batches as pages arrive, then source and membership checks happen
+        # before indexed parts are loaded.
+        active: dict[str, tuple[Document, str, UUID, str]] = {}
+        looked_up: set[UUID] = set()
         hits = []
         loaded: dict[UUID, tuple[Document, str, object, str]] = {}
         denied: set[UUID] = set()
@@ -493,10 +486,38 @@ class Knowledge:
             if not ids:
                 break
             offset += len(ids)
+            candidate_generations: list[UUID] = []
             for candidate in ids:
                 if candidate in seen:
                     continue
                 seen.add(candidate)
+                generation_hex, separator, part_text = candidate.rpartition("_")
+                if not separator or not part_text.isdigit():
+                    continue
+                try:
+                    generation = UUID(hex=generation_hex)
+                except (ValueError, AttributeError):
+                    continue
+                if generation not in looked_up:
+                    looked_up.add(generation)
+                    candidate_generations.append(generation)
+            if candidate_generations:
+                placeholders = ",".join(["%s"] * len(candidate_generations))
+                rows = await (
+                    await self.db.execute(
+                        "SELECT generation,engine,item,digest,source_format FROM pdf_generation "
+                        "WHERE tenant=%s AND library=%s AND state='active' "
+                        f"AND generation IN ({placeholders})",
+                        (tenant, library, *candidate_generations),
+                    )
+                ).fetchall()
+                active.update(
+                    {
+                        generation.hex: (Document(tenant, library, engine, item), digest, generation, source_format)
+                        for generation, engine, item, digest, source_format in rows
+                    }
+                )
+            for candidate in ids:
                 generation_hex, separator, part_text = candidate.rpartition("_")
                 if not separator or not part_text.isdigit() or generation_hex not in active:
                     continue
