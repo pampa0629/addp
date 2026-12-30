@@ -1,3 +1,14 @@
+# Docker discovery is optional preparation. A wedged `docker ps` must not leave
+# restart in a half-stopped state, so all inventory enumeration uses a bounded
+# process group.
+addp_bounded_docker_query() {
+  local timeout_seconds="${ADDP_DOCKER_QUERY_TIMEOUT_SECONDS:-10}"
+  local root="${ROOT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
+  [[ "$timeout_seconds" =~ ^[1-9][0-9]*$ ]] || timeout_seconds=10
+  python3 "$root/scripts/utils/run-with-timeout.py" \
+    --timeout "$timeout_seconds" -- docker "$@"
+}
+
 # Invoke a module's installation commands through its native or Compose launcher.
 # System and Common must both be ready before System serves other modules.
 addp_prepare_module_database() {
@@ -40,7 +51,7 @@ addp_select_release_database() {
     *) echo "未知的生产发布范围 $scope。" >&2; return 1 ;;
   esac
   local ids id provider selected="" binding
-  ids=$(docker ps -aq --filter "label=com.docker.compose.project=$project" \
+  ids=$(addp_bounded_docker_query ps -aq --filter "label=com.docker.compose.project=$project" \
     --filter 'label=com.docker.compose.service=system-backend' \
     --filter 'label=com.docker.compose.oneoff=False') || return 1
   for id in $ids; do
@@ -78,7 +89,7 @@ addp_select_release_database() {
 # manages the other Infra services and connects to its pre-provisioned database.
 addp_select_managed_database() {
   local inventory service selected=""
-  inventory=$(docker ps -a --filter label=com.docker.compose.project=addp-infra \
+  inventory=$(addp_bounded_docker_query ps -a --filter label=com.docker.compose.project=addp-infra \
     --filter "label=com.docker.compose.project.working_dir=$1" \
     --format '{{.Label "com.docker.compose.service"}}') || return 1
   while IFS= read -r service; do
