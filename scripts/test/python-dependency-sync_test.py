@@ -98,6 +98,21 @@ class PythonDependencySyncTest(unittest.TestCase):
         self.assertNotIn("--no-build-isolation", installs[0])
         self.assertIn("保留 pip 构建隔离", result.stderr)
 
+    def test_preserves_isolation_for_external_source_packages(self):
+        metadata = self.fake_site / "setuptools-84.2.1.dist-info"
+        metadata.mkdir()
+        (metadata / "METADATA").write_text("Name: setuptools\nVersion: 84.2.1\n")
+        (self.temporary / "engines/ai-workflow/requirements.txt").write_text(
+            "deerflow-extension-api @ https://github.com/bytedance/deer-flow/archive/fixed.tar.gz#subdirectory=backend/packages/extension-api\n"
+        )
+
+        result, installs = self.run_sync()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(installs), 1)
+        self.assertNotIn("--no-build-isolation", installs[0])
+        self.assertIn("requirements 含外部源码包", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
