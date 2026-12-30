@@ -4,7 +4,7 @@
 
 本页按本机、实源 T2、受控 T3 和正式 Hosted 分层保留跨主题结论、代表性证据、失败和未覆盖项。早期逐轮轮询与已闭环准备不再重复。
 
-[业务覆盖](#跨主题业务覆盖) · [实源 T2](#metrics-分组的实源-t2) · [前端门禁](#前端门禁与超时结论) · [构建与隔离](#构建与隔离工具) · [后续待办](#后续待办)
+[业务覆盖](#跨主题业务覆盖) · [实源 T2](#metrics-分组的实源-t2) · [前端门禁](#前端门禁与超时结论) · [Monitor → Manager GLB 页面验收](#monitor-manager-glb-页面验收-2026-12-30) · [构建与隔离](#构建与隔离工具) · [后续待办](#后续待办)
 
 <a id="节点实例与资源告警"></a>\n<a id="平台资源与主机接入专项"></a>\n<a id="desktop-七采集器"></a>\n<a id="时段比较与资源告警"></a>\n<a id="metrics-原生-ci-预算与互补分组"></a>\n<a id="原单-job-的取消与分组验证"></a>\n<a id="固定版本的-linux-三分组终态"></a>\n<a id="当时的取消跳过与验收边界"></a>\n<a id="最新-linux-metrics-三分组人工复核"></a>\n<a id="linux-metrics-后续输入复核f09c1ecf9"></a>\n<a id="五项列表热力面板与服务环比的-linux-前端复核2026-10-24"></a>\n<a id="monitor-前端整套门禁超时复核2026-11-010e69a25b1"></a>\n<a id="后续本机浏览器三项失败的独立诊断2026-11-02"></a>\n<a id="monitor-40-分钟门禁的无关页面预载修正2026-11-15"></a>\n<a id="固定修复-b14bd9e39-的自然-linux-完整门禁"></a>\n<a id="redis-必填认证与-minio-隔离构建闭包修复2026-11-01"></a>\n<a id="92dcfe06f-的-minio-linux-实际构建回传"></a>\n<a id="独立引擎-cli-临时树依赖闭包修复2026-11-01"></a>\n<a id="分项与未通过范围"></a>
 
@@ -30,6 +30,21 @@ Owner 逐请求重认证、历史/本人一次性执行、撤权、父子隔离�
 - b14bd9e39cee37c3d19eb41cb655c8b84539a17d 的 Run 43687777574 在自然 push 中通过 156 单元、865 浏览器、构建和清理，耗时 31 分 06 秒。条件跳过不计验证，不外推当前 HEAD、业务 T4 或长期耗时保证。
 
 稳定唤醒后的三项定向通过和 Linux Job 125102562739 独立认定，不能改判原本机失败。热力实源、完整 Safari、长期窗口和真实权限矩阵仍缺证据。
+
+<a id="monitor-manager-glb-页面验收-2026-12-30"></a>
+
+## Monitor → Manager GLB 页面验收（2026-12-30）
+
+本次页面验收使用本机已登录浏览器，未重跑任务、未重启服务、未触发 Hosted。执行记录为 `b95f82ac-8ede-475a-ba53-2cfea1c9f7fc`，任务为“九龙塘 09 生成示意立面”，成功输出为 `exports/kowloon-20261217/09-facade-20261229-exec1.glb`。
+
+- Monitor 执行详情中的输出卡片显示“在数据探查中查看”。点击后跳转到 Manager 数据探查，初始 locator 为 `addp://engine/14/path/exports/kowloon-20261217/09-facade-20261229-exec1.glb?type=file`。
+- Manager 通过 Meta 按引擎和目录路径回填 `item_id=49910`，地址栏随后带上 `item_id=49910`，资源树定位到该 GLB。
+- Manager 预览成功加载 `GLB 文件`，类型为 `mesh_scene`，顶点数 `2,426`，三角形数 `398`，页面存在一个预览 canvas。资源治理状态显示“已发现”和“来源有效”。
+- 成功加载时观测到以下请求均返回 200，包括 `meta/items/by-catalog-path`、`meta/resource-tree`、`manager/preview-state`、`manager/preview`、`manager/resource-actions`、`catalog/entries` 和带 locator、`item_id`、`storage_ref` 的 `manager/storage-stream`。GLB 相关 blob 请求也返回 200。
+
+首次从 Monitor 导航到 Manager 的短暂观察窗口出现“预览服务暂时不可用”，开发者日志同时记录了加载资源动作能力、预览、节点数据和预览设置的 Axios 错误。随后刷新同一 Manager 地址，Meta 回填和预览请求全部成功，页面无错误或警告，GLB 正常渲染。现有证据支持首次加载存在前端异步竞态或过早观察窗口，尚不足以判定后端预览服务故障。当前运行环境没有可关联到这次 UUID 的 Manager 日志流，旧的本地日志文件也早于本次运行，根因仍待下一次可复现时取证。
+
+本条证据只覆盖本机登录态、该执行 UUID 和该 GLB 输出。它确认了 Monitor 输出入口、locator 传递、Meta `item_id` 回填和 Manager GLB 预览链路，不能外推到其他格式、其他账号或 Hosted 环境。
 
 ## 构建与隔离工具
 
