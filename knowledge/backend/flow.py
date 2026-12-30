@@ -459,9 +459,19 @@ class Knowledge:
         return hits
 
     async def _search_scope(
-        self, access: Access, tenant: int, library: int | None, query: str
+        self,
+        access: Access,
+        tenant: int,
+        library: int | None,
+        query: str,
+        limit: int = 20,
+        offset: int = 0,
     ) -> list[Hit]:
         """Search active generations and recheck each source grant."""
+        if type(limit) is not int or not 1 <= limit <= 20:
+            raise ValueError("search limit exceeded")
+        if type(offset) is not int or offset < 0:
+            raise ValueError("invalid search offset")
         if access.user.tenant_id != tenant or (
             library is not None and (type(library) is not int or library <= 0)
         ):
@@ -484,8 +494,7 @@ class Knowledge:
         loaded: dict[UUID, tuple[Document, str, object, str]] = {}
         denied: set[UUID] = set()
         seen: set[str] = set()
-        offset = 0
-        page_size = 20
+        page_size = limit
         while len(hits) < page_size:
             ids = await (
                 self.index.search_tenant(tenant, query, page_size, offset)
@@ -636,11 +645,15 @@ class Knowledge:
             valid.add(generation)
         return [hit for hit in hits if hit.citation.generation in valid]
 
-    async def search_library(self, access: Access, tenant: int, library: int, query: str) -> list[Hit]:
-        return await self._search_scope(access, tenant, library, query)
+    async def search_library(
+        self, access: Access, tenant: int, library: int, query: str, limit: int = 20, offset: int = 0
+    ) -> list[Hit]:
+        return await self._search_scope(access, tenant, library, query, limit, offset)
 
-    async def search_tenant(self, access: Access, tenant: int, query: str) -> list[Hit]:
-        return await self._search_scope(access, tenant, None, query)
+    async def search_tenant(
+        self, access: Access, tenant: int, query: str, limit: int = 20, offset: int = 0
+    ) -> list[Hit]:
+        return await self._search_scope(access, tenant, None, query, limit, offset)
 
     async def open(self, access: Access, citation: Citation):
         doc = citation.document

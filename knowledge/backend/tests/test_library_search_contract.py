@@ -135,6 +135,31 @@ def _parts():
 
 
 class TestLibrarySearchContract(unittest.IsolatedAsyncioTestCase):
+    async def test_search_forwards_requested_limit_and_offset(self):
+        generation = uuid4()
+        db = _Database(generation, _parts())
+        index = _Index([])
+        access = _Access("a" * 64)
+
+        hits = await Knowledge(db, None, None, "", index).search_library(
+            access, 1, 9, "missing", limit=3, offset=40
+        )
+
+        self.assertEqual(hits, [])
+        self.assertEqual(index.calls, [(1, 9, "missing", 3, 40)])
+
+    async def test_search_rejects_invalid_pagination(self):
+        generation = uuid4()
+        db = _Database(generation, _parts())
+        index = _Index([])
+        access = _Access("a" * 64)
+        service = Knowledge(db, None, None, "", index)
+
+        with self.assertRaises(ValueError):
+            await service.search_library(access, 1, 9, "query", limit=0)
+        with self.assertRaises(ValueError):
+            await service.search_library(access, 1, 9, "query", offset=-1)
+
     async def test_no_candidates_does_not_load_plaintext_parts(self):
         generation = uuid4()
         db = _Database(generation, _parts())
