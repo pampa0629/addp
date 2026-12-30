@@ -33,7 +33,7 @@ func RegisterFormatPluginRoutes(api *gin.RouterGroup, runtime *IAMRuntime, h *Fo
 	t.DELETE("/:format", h.Disable)
 	t.DELETE("/engines/:id", h.DisableEngine)
 	bindings := api.Group("/runtime/format-bindings")
-	bindings.Use(runtime.Authentication, runtime.ServiceCredential, serviceTenant, sharedauth.MustNewPermissionGuard(authorization.PermissionSystemEngineDescriptorRead), sharedauth.MustNewServiceClientGuard("addp-meta", "addp-manager", "addp-transfer"))
+	bindings.Use(runtime.Authentication, runtime.ServiceCredential, serviceTenant, sharedauth.MustNewPermissionGuard(authorization.PermissionSystemEngineDescriptorRead), sharedauth.MustNewServiceClientGuard("addp-geopython", "addp-meta", "addp-manager", "addp-transfer"))
 	bindings.GET("/:format", h.Resolve)
 	bindings.GET("", h.Candidates)
 	return nil
