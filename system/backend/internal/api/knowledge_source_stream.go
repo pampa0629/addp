@@ -49,6 +49,8 @@ func RegisterKnowledgeSourceStreamRoutes(api *gin.RouterGroup, runtime *IAMRunti
 // Stream reads a single protected object or file after the same current-source
 // authorization observation used by Manager. It never accepts engine
 // credentials from the caller and fails closed for unsupported resource kinds.
+// A catalog_path query parameter may carry a base64url-encoded EngineCatalogPath
+// for providers whose flat ResourceLocator path cannot preserve segment kinds.
 func (h *KnowledgeSourceStreamHandler) Stream(c *gin.Context) {
 	locatorValue := strings.TrimSpace(c.Query("locator"))
 	storageRef := strings.TrimSpace(c.Query("storage_ref"))
@@ -66,19 +68,32 @@ func (h *KnowledgeSourceStreamHandler) Stream(c *gin.Context) {
 		return
 	}
 	var target plugin.EngineCatalogPath
-	switch locator.Type {
-	case resourcetree.TypeObject:
-		bucket, objectPath, splitErr := plugin.SplitObjectRefPath(storageRef)
-		if splitErr != nil {
-			respondIAMError(c, commonapi.ErrBadRequest)
+	if locator.CatalogPath != nil {
+		target = *locator.CatalogPath
+		if target.EngineID != locator.EngineID || target.Version != plugin.EngineCatalogPathVersion || len(target.Segments) == 0 || target.StringPath() != strings.Trim(storageRef, "/") {
+			respondIAMError(c, commonapi.ErrForbidden)
 			return
 		}
-		target = plugin.ObjectItemPath(locator.EngineID, bucket, objectPath)
-	case resourcetree.TypeFile:
-		target = plugin.FileItemPath(locator.EngineID, storageRef)
-	default:
-		respondIAMError(c, commonapi.ErrForbidden)
-		return
+		last := target.Segments[len(target.Segments)-1]
+		if last.Kind != plugin.EngineCatalogKindFile && last.Kind != plugin.EngineCatalogKindObject {
+			respondIAMError(c, commonapi.ErrForbidden)
+			return
+		}
+	} else {
+		switch locator.Type {
+		case resourcetree.TypeObject:
+			bucket, objectPath, splitErr := plugin.SplitObjectRefPath(storageRef)
+			if splitErr != nil {
+				respondIAMError(c, commonapi.ErrBadRequest)
+				return
+			}
+			target = plugin.ObjectItemPath(locator.EngineID, bucket, objectPath)
+		case resourcetree.TypeFile:
+			target = plugin.FileItemPath(locator.EngineID, storageRef)
+		default:
+			respondIAMError(c, commonapi.ErrForbidden)
+			return
+		}
 	}
 	credential := sharedauth.CanonicalBearerToken(c.GetHeader("Authorization"))
 	if credential == "" {

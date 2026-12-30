@@ -38,7 +38,7 @@ func CatalogModel() plugin.EngineCatalogModelSpec {
 			{Term: TermNamespace, Kinds: []string{KindNamespace}, Role: plugin.EngineCatalogRoleBranch, Repeated: true, I18nKey: plugin.EngineCatalogTermI18nKey(TermNamespace)},
 			{Term: TermRepository, Kinds: []string{KindRepository}, Role: plugin.EngineCatalogRoleBranch, I18nKey: plugin.EngineCatalogTermI18nKey(TermRepository)},
 			{Term: TermRef, Kinds: []string{KindBranch, KindTag, KindCommit}, Role: plugin.EngineCatalogRoleBranch, I18nKey: plugin.EngineCatalogTermI18nKey(TermRef)},
-			{Term: TermDirectory, Kinds: []string{KindDirectory}, Role: plugin.EngineCatalogRoleBranch, Optional: true, I18nKey: plugin.EngineCatalogTermI18nKey(TermDirectory)},
+			{Term: TermDirectory, Kinds: []string{KindDirectory}, Role: plugin.EngineCatalogRoleBranch, Optional: true, Repeated: true, I18nKey: plugin.EngineCatalogTermI18nKey(TermDirectory)},
 			{Term: TermFile, Kinds: []string{KindFile}, Role: plugin.EngineCatalogRoleLeaf, I18nKey: plugin.EngineCatalogTermI18nKey(TermFile)},
 		},
 	}
