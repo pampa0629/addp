@@ -112,6 +112,7 @@ const (
 	MsgEngineCatalogEntryNotFound        = "system.engine_catalog.entry_not_found"
 	MsgEngineCatalogOperationUnsupported = "system.engine_catalog.operation_unsupported"
 	MsgEngineCatalogEngineUnavailable    = "system.engine_catalog.engine_unavailable"
+	MsgKnowledgeSourceTooLarge           = "system.knowledge.source_too_large"
 	MsgEngineCatalogTimeout              = "system.engine_catalog.timeout"
 
 	MsgCleanupManagerScopeRequired   = "system.cleanup.manager_scope_required"

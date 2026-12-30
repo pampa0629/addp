@@ -71,6 +71,9 @@ other = "当前引擎不支持该目录操作"
 [system.engine_catalog.engine_unavailable]
 other = "引擎当前不可用"
 
+[system.knowledge.source_too_large]
+other = "文档来源超过读取上限，未返回截断内容"
+
 [system.engine_catalog.timeout]
 other = "目录读取超时"
 
