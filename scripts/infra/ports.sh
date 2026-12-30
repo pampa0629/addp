@@ -182,6 +182,36 @@ addp_infra_resolve_ports() {
   addp_infra_apply_endpoints
 }
 
+addp_infra_persist_actual_ports() {
+  local root state_tmp existing infra_vars pattern variable value
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+  mkdir -p "${root}/.dev-state"
+  state_tmp=$(mktemp "${root}/.dev-state/ports.env.XXXXXX") || return 1
+  existing="${root}/.dev-state/ports.env"
+  infra_vars=""
+  while read -r _service variable _internal _preferred _container; do
+    infra_vars+="${variable}|"
+  done < <(addp_infra_port_specs)
+  if [ -f "$existing" ]; then
+    while IFS= read -r line; do
+      variable=${line%%=*}
+      case "$variable" in
+        '') continue ;;
+      esac
+      case "|${infra_vars}" in
+        *"|${variable}|"*) continue ;;
+      esac
+      printf '%s\n' "$line" >> "$state_tmp"
+    done < "$existing"
+  fi
+  while read -r _service variable _internal _preferred _container; do
+    value=${!variable:-}
+    [ -n "$value" ] || continue
+    printf '%s=%s\n' "$variable" "$value" >> "$state_tmp"
+  done < <(addp_infra_port_specs)
+  mv "$state_tmp" "$existing"
+}
+
 addp_infra_read_actual_ports() {
   local service variable internal preferred container mapped
   while read -r service variable internal preferred container; do
@@ -207,6 +237,7 @@ addp_infra_read_actual_ports() {
     export MANAGER_SEARCH_REDIS_PASSWORD_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/.dev-state/manager-search.key"
   fi
   addp_infra_apply_endpoints
+  addp_infra_persist_actual_ports || return 1
 }
 
 addp_infra_connect_get() {

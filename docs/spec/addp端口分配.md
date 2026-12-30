@@ -8,7 +8,7 @@
 
 `docker-compose.infra.yml` 管理 PostgreSQL、Redis、FalkorDB、MinIO、Meilisearch、Kafka 与 Connect。本地 `scripts/infra/up.sh` 保持本工作区运行容器的映射，首次按根 `.env` 选宿主端口，占用则另选并报告。开发进程从 Compose 实际映射构造地址，容器间用服务名和内部端口。须核 Compose 归属及健康，不能复用其他监听者。
 
-新会话或门禁先用 `bash scripts/infra/status.sh` 核映射，不回写 `.env` 或另建 Infra 状态文件。本地测试 DSN 须显式使用已核 PG 端口和允许的测试库，禁回退至 `15432`。CI 独占 PostgreSQL Service 另取显式端口。
+新会话或门禁先用 `bash scripts/infra/status.sh` 核映射。实际 Infra 宿主映射会由标准端口入口持久化到 `.dev-state/ports.env`，不回写 `.env`；开发进程和诊断脚本必须优先使用该实际状态。本地测试 DSN 须显式使用已核 PG 端口和允许的测试库，禁回退至 `15432`。CI 独占 PostgreSQL Service 另取显式端口。
 
 `INFRA_BIND_HOST` 只控制宿主发布，生产示例默认 `127.0.0.1`，生产安全预检拒绝将 PostgreSQL、Redis、对象存储、搜索和消息队列绑定到非回环地址。开发环境如需其他主机访问，须显式按环境配置并确认防火墙范围。FalkorDB 始终仅回环。
 
@@ -99,7 +99,7 @@ make ports-validate
 | 读取范围 | 实际行为 |
 | --- | --- |
 | Business PostgreSQL、MySQL、MinIO API／Console | 存在时加载 `business/.env`，未设变量沿用继承环境或脚本缺省值；读取 `business/.business-state/ports.env` 固定值，并查询指定容器的首个 TCP 宿主机映射。 |
-| System／Infra | 展示脚本内置的参考首选值和指定容器的 `docker port` 查询结果；这不是全量模块／Runtime 端口检查，也不读取 `.dev-state/ports.env`。 |
+| System／Infra | 先查询当前工作区指定容器的 `docker port` 实际映射并写入 `.dev-state/ports.env`，再供启动和诊断脚本复用；根 `.env` 仅提供容器首次创建时的首选值。这不是全量模块／Runtime 端口检查。 |
 | 末尾容器列表 | `docker ps` 仅筛选名称含 `minio` 或 `postgres` 的记录；输出标题中的 Runtime 不表示已枚举全部 Runtime。 |
 
 脚本明确标记策略不一致的条件只有两类：Business 固定值和实际映射均非空且不相等；或 Business MinIO API／Console 的首选值使用 `19000`、`19001`。这些条件最终使脚本非零退出，`make` 传播失败；其他读取或 Shell 执行错误也可能提前非零退出，不能一概解释为端口占用。
@@ -190,7 +190,7 @@ System 连接测试只验证发起方在当时配置下的连接结果；其他 
 
 ## 端口分配规则
 
-[标准开发端口解析](../../scripts/dev/ports.sh)按[端口分配](#端口分配)和根 `.env` 取首选。Infra 就绪后 `scripts/dev/start.sh` 检查监听，本工作区在运行服务沿用原端口，其他占用则避让。结果注入进程、Gateway URL、Console 代理、iframe、CORS 和 Vite HMR，以启动输出和未纳管的 `.dev-state/ports.env` 为准，不回写根配置。
+[标准开发端口解析](../../scripts/dev/ports.sh)按[端口分配](#端口分配)和根 `.env` 取首选。Infra 就绪后 `scripts/dev/start.sh` 检查监听，本工作区在运行服务沿用原端口，其他占用则避让。结果注入进程、Gateway URL、Console 代理、iframe、CORS 和 Vite HMR，以启动输出和未纳管的 `.dev-state/ports.env` 为准，不回写根配置。Infra 容器的实际映射同样写入该状态文件，避免已有容器仍使用动态宿主端口时回退到根 `.env` 的首选值。
 
 ### 后端端口规则
 
