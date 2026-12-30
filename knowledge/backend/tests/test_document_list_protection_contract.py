@@ -31,7 +31,7 @@ class _Database:
         self.calls.append((statement, params))
         if statement.startswith("SELECT owner_membership FROM library"):
             return _Result((self.owner,))
-        if statement.startswith("SELECT g.engine,g.item,generation,g.state,d.directory,d.name"):
+        if statement.startswith("SELECT g.engine,g.item,generation,g.state,b.directory,d.name"):
             return _Result(rows=((4, 7, uuid4(), "active", None, None),))
         raise AssertionError(statement)
 
