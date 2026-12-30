@@ -15,6 +15,8 @@
     "loadFailed": "Could not load libraries. Refresh to retry.",
     "empty": "No libraries available",
     "libraryId": "Library ID {id}",
+    "renameLibrary": "Rename library",
+    "libraryRenameFailed": "Could not rename the library. Try again.",
     "members": "Members and roles",
     "directories": "Directory tree",
     "membership": "Membership ID",

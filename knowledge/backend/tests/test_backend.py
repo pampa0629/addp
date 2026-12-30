@@ -425,6 +425,16 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         await self.call(1, "GET", BASE, 403)
         self.assertEqual(self.reads, 0)
 
+    async def test_library_name_can_be_renamed_by_owner_or_editor(self):
+        renamed = await self.call(1, "PATCH", self.library, 200, json={"name": "汛期档案"})
+        self.assertEqual(renamed.json(), {"id": self.library.rsplit("/", 1)[-1], "name": "汛期档案"})
+        await self.call(2, "PATCH", self.library, 403, json={"name": "未授权名称"})
+        await self.call(1, "PUT", self.library + "/members/2", 204, json={"role": "editor"})
+        edited = await self.call(2, "PATCH", self.library, 200, json={"name": "编辑后的档案"})
+        self.assertEqual(edited.json()["name"], "编辑后的档案")
+        self.assertEqual((await self.call(1, "GET", self.library, 200)).json()["name"], "编辑后的档案")
+        await self.call(2, "PATCH", self.library, 400, json={"name": "   "})
+
     async def test_join_request_is_reviewed_by_library_owner(self):
         await self.call(2, "POST", self.library + "/join-requests", 201)
         await self.call(2, "GET", self.library + "/join-requests", 403)
