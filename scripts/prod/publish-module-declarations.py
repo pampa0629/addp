@@ -31,7 +31,9 @@ def _transient_publish_failure(output):
     """Return true only for the platform's explicitly retryable responses."""
     text = output.decode("utf-8", "replace") if isinstance(output, bytes) else str(output or "")
     text = text.lower()
-    return any(marker in text for marker in ("503", "module_not_ready", "temporarily_unavailable"))
+    return any(marker in text for marker in (
+        "503", "module_not_ready", "temporarily_unavailable", "service_token_unavailable",
+    ))
 
 
 def _record_pending_publication(command, output):
@@ -42,7 +44,17 @@ def _record_pending_publication(command, output):
     action = next((value for value in command if value in ("publish-module-declaration", "provision-module-publisher")), "unknown")
     module = command[-1] if command else "unknown"
     target = pending_dir / f"{module}-{action}.json"
-    target.write_text(json.dumps({"module": module, "action": action, "output": output.decode("utf-8", "replace") if isinstance(output, bytes) else str(output)}, ensure_ascii=False) + "\n")
+    rendered = output.decode("utf-8", "replace") if isinstance(output, bytes) else str(output)
+    target.write_text(json.dumps({"module": module, "action": action, "output": rendered}, ensure_ascii=False) + "\n")
+    status = pending_dir.parent / "module-publish-status.json"
+    status.write_text(json.dumps({
+        "state": "recovering",
+        "module": module,
+        "action": action,
+        "reason": "transient_publish_failure",
+        "output": rendered,
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }, ensure_ascii=False) + "\n")
 
 
 def run_publish_command(command, *, input_data):

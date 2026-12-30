@@ -208,7 +208,7 @@ test_lifecycle_lock_reclaims_dead_owner() {
   mkdir -p "$workspace/.dev-state/lifecycle.lock"
   printf 'pid=99999999\noperation=keepalive\nstarted_at=2026-08-13T00:00:00Z\npid_start=missing\n' > "$workspace/.dev-state/lifecycle.lock/owner"
 
-  ROOT_DIR="$workspace" bash -c 'source "$1"; addp_acquire_lifecycle_lock contender; printf "acquired=1\n" > "$ROOT_DIR/acquired"' _ "$LOCK_SCRIPT"
+  ROOT_DIR="$workspace" bash -u -c 'source "$1"; addp_acquire_lifecycle_lock contender; printf "acquired=1\n" > "$ROOT_DIR/acquired"' _ "$LOCK_SCRIPT"
   [ -f "$workspace/acquired" ] || fail "dead-owner lifecycle lock was not reclaimed"
   [ ! -d "$workspace/.dev-state/lifecycle.lock" ] || fail "reclaimed lock directory remained"
   [ "$(find "$workspace/.dev-state/lifecycle-stale" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d " ")" -eq 1 ] || fail "stale lock evidence was not quarantined"
@@ -219,7 +219,7 @@ test_lifecycle_lock_reclaims_stale_lock() {
   mkdir -p "$workspace/.dev-state/lifecycle.lock"
   printf 'pid=99999999\noperation=stale\nstarted_at=2026-08-13T00:00:00Z\n' > "$workspace/.dev-state/lifecycle.lock/owner"
 
-  ROOT_DIR="$workspace" bash -c 'source "$1"; addp_acquire_lifecycle_lock contender; printf acquired > "$ROOT_DIR/acquired"' _ "$LOCK_SCRIPT"
+  ROOT_DIR="$workspace" bash -u -c 'source "$1"; addp_acquire_lifecycle_lock contender; printf acquired > "$ROOT_DIR/acquired"' _ "$LOCK_SCRIPT"
   [ -f "$workspace/acquired" ] || fail "stale lock was not reclaimed"
   [ ! -d "$workspace/.dev-state/lifecycle.lock" ] || fail "reclaimed stale lock remained"
   [ "$(find "$workspace/.dev-state/lifecycle-stale" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d " ")" -eq 1 ] || fail "stale lock evidence was not quarantined"

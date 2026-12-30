@@ -380,11 +380,15 @@ addp_startup_metrics_summary
                             + block
                         )
                         result=subprocess.run(['bash','-eu','-c',command],env=dict(os.environ,START_ALL=full,ADDP_ONLINE_HOST=online),capture_output=True,text=True,timeout=5)
-                        expected=int(bool(previous or selected and failure))
+                        # The final summary is read-only.  Its Docker/metrics
+                        # observation failure must not change the business
+                        # startup result.  Earlier optional recovery failures
+                        # still retain their existing exit semantics.
+                        expected=int(bool(previous))
                         self.assertEqual(result.returncode,expected,result.stdout+result.stderr)
                         self.assertEqual('SUMMARY' in result.stdout,selected)
                         self.assertEqual('业务已启动' in result.stderr,bool(selected and expected))
-                        self.assertEqual('启动命令因上述步骤返回非零退出码' in result.stderr,bool(selected and expected))
+                        self.assertEqual('启动命令因上述步骤返回非零退出码' in result.stderr,bool(selected and previous))
                         self.assertEqual('采集来源恢复' in result.stderr,bool(selected and previous))
                         self.assertEqual('末尾监控摘要' in result.stderr,bool(selected and failure))
 

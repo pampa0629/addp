@@ -2832,8 +2832,9 @@ require_started_backends || exit 1
 # Full local startup monitoring summary; partial and Hosted launches stay scoped.
 if [[ "$START_ALL" == true && "${ADDP_ONLINE_HOST:-0}" != 1 ]]; then
   if ! addp_startup_metrics_summary; then
-    infra_optional_result=1
-    infra_optional_failures+=('末尾监控摘要')
+    # The summary is a read-only observation.  Docker/metrics API timeouts
+    # must remain visible while leaving already healthy business processes up.
+    echo '⚠ 末尾监控摘要未完成；仅记录观测失败，不阻断已启动业务' >&2
   fi
   if [[ "$infra_optional_result" != 0 ]]; then
     echo '业务已启动。以下观测步骤未通过，详情见对应步骤的输出。' >&2
