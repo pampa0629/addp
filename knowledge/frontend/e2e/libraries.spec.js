@@ -11,9 +11,9 @@ const textGeneration = textSource + '/text-generations/' + textRevision
 const read = 'knowledge.library.read', create = 'knowledge.library.create', meta = 'meta.catalog.read'
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 
-async function visit(page, permissions, lang = 'zh-cn', format = 'pdf') {
+async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membership = '23') {
   const state = { unexpected: [], calls: [], previewRefs: [], denied: false, previewDenied: false, searchDenied: false, down: false, engineDown: false }
-  const context = { type: 'tenant', tenant_id: '3', tenant_membership_id: '23' }
+  const context = { type: 'tenant', tenant_id: '3', tenant_membership_id: membership }
   const rows = [{ id: '2', name: '水利工程档案' }]
   let linked = false
   state.setLinked = value => { linked = value }
@@ -278,6 +278,19 @@ test('library search stays library-scoped after selecting one document', async (
   await expect(page.getByRole('button', { name: 'manual.pdf' })).toBeVisible()
   await page.getByRole('button', { name: 'manual.pdf' }).click()
   await page.keyboard.press('Escape')
+  await page.getByPlaceholder('输入关键词，检索当前知识库').fill('巡检')
+  await button(page, '检索').click()
+  await expect(page.getByText(/汛期应增加巡检/)).toBeVisible()
+  await expect(page.getByText(/设计阶段应保留巡检/)).toBeVisible()
+  expect(state.calls).toContain('POST /api/v1/knowledge/libraries/2/search')
+  expect(state.calls.some(call => call.includes('/engines/4/items/'))).toBe(false)
+  expect(state.unexpected).toEqual([])
+})
+
+test('a library member can search every linked document without selecting one', async ({ page }) => {
+  const state = await visit(page, [read, meta], 'zh-cn', 'pdf', '24')
+  state.setLinked(true)
+  await expect(page.getByRole('heading', { name: '水利工程档案' })).toBeVisible()
   await page.getByPlaceholder('输入关键词，检索当前知识库').fill('巡检')
   await button(page, '检索').click()
   await expect(page.getByText(/汛期应增加巡检/)).toBeVisible()
