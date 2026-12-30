@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from urllib.parse import quote
 
+import httpx
 from addp_common.auth import (
     AuthorizationContext,
     allows_permissions,
@@ -11,13 +12,14 @@ from addp_common.auth import (
 )
 from addp_common.client.meta import MetaClient
 from addp_common.client.system import SystemClient
+from addp_common.httptrace.client import trace_transport
 from authorization_permissions_generated import (
     KNOWLEDGE_LIBRARY_READ,
     KNOWLEDGE_LIBRARY_UPDATE,
 )
 from flow import Document
 from format_facts import FormatFacts
-from source import SourceReader
+from source import SourceAuthorizationRequired, SourceReader
 from protection import ProjectionStore, apply_projection, snapshot_hash
 
 
@@ -198,6 +200,41 @@ class RequestAccess:
             item = await meta.get(f"/api/v1/meta/items/{doc.item}")
         target = document_target(doc, item, allowed_formats)
         return target["format"]
+
+    async def check_source_read(self, doc: Document, source_format: str) -> None:
+        """Observe current source read authorization without opening bytes.
+
+        System owns the source Grant decision.  The HEAD probe reuses the same
+        locator and storage reference as ``knowledge/source-stream`` and only
+        returns authorization facts, so library search does not repeatedly read
+        Business originals merely to decide whether indexed passages may be
+        delivered.
+        """
+        await self.require_library(doc, "read")
+        async with MetaClient(self.settings.meta_url, user_token=self._token) as meta:
+            item = await meta.get(f"/api/v1/meta/items/{doc.item}")
+        target = document_target(doc, item, (source_format,))
+        origin = self.settings.system_url
+        async with httpx.AsyncClient(
+            base_url=origin, transport=trace_transport(origin), trust_env=False, timeout=30
+        ) as client:
+            response = await client.head(
+                "/api/v1/system/knowledge/source-stream",
+                params={"locator": target["locator"], "storage_ref": target["storage_ref"]},
+                headers={"Authorization": "Bearer " + self._token},
+            )
+        if response.status_code in (401, 403):
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = {}
+            if payload.get("error_code") == SourceAuthorizationRequired.error_code:
+                raise SourceAuthorizationRequired
+            raise PermissionError("source read denied")
+        if response.status_code != 204:
+            response.raise_for_status()
+            raise PermissionError("source read check unavailable")
+        await self.require_library(doc, "read")
 
     async def require_unlink(self, doc):
         await self.require_library(doc, "index")

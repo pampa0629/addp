@@ -63,6 +63,9 @@ class _Access:
     async def authorize_document(self, doc, allowed_formats):
         return next(iter(allowed_formats))
 
+    async def check_source_read(self, doc, source_format):
+        return None
+
 
 class TestSearchFilter(unittest.IsolatedAsyncioTestCase):
     async def test_format_filter_is_applied_before_parts_are_loaded(self):

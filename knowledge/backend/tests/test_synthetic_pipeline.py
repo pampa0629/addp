@@ -190,6 +190,10 @@ class _Access:
             raise PermissionError("source revoked")
         return "pdf"
 
+    async def check_source_read(self, doc, source_format):
+        if self.revoked:
+            raise PermissionError("source revoked")
+
     async def current_digest(self, doc, operation):
         if self.revoked:
             raise PermissionError("source revoked")

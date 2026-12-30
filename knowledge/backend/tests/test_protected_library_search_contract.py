@@ -69,6 +69,9 @@ class _Access:
         self.authorization_calls += 1
         return "pdf"
 
+    async def check_source_read(self, doc, source_format):
+        return None
+
     async def require_protected_generation(self, doc, generation):
         self.protection_calls.append(generation)
         if self.fail or (self.fail_after is not None and len(self.protection_calls) > self.fail_after):

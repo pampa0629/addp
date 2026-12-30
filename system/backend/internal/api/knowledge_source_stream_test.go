@@ -98,6 +98,49 @@ func TestKnowledgeSourceStreamUsesCatalogPermissionBeforeSourceGrant(t *testing.
 	}
 }
 
+func TestKnowledgeSourceCheckUsesSameStableRequestCode(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	projection := testIAMActorContext("tenant")
+	projection.Authorization.RoleAssignments = []shared.RoleAssignment{{
+		AssignmentID: "1",
+		RoleKey:      "custom.catalog",
+		SourceType:   "manual",
+		ValidFrom:    time.Now().Add(-time.Minute),
+		Scope:        shared.AssignmentScope{Type: "tenant", TenantID: projection.Context.TenantID},
+		Permissions:  []string{engineaccess.MetaCatalogReadPermission},
+	}}
+	authentication, err := middleware.NewIAMAuthenticationMiddleware(iamActorResolver{authContext: &projection})
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential, err := middleware.NewIAMCredentialGuard(middleware.IAMTokenTypeFirstPartyAccess, middleware.IAMTokenTypeOAuthAccess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := gin.New()
+	handler := &KnowledgeSourceStreamHandler{
+		observe: knowledgeSourceStreamObserverFunc(func(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error) {
+			return nil, commonapi.ErrForbidden
+		}),
+		engines: &service.EngineService{},
+	}
+	if err := RegisterKnowledgeSourceStreamRoutes(router.Group("/api/v1/system"), &IAMRuntime{Authentication: authentication, UserAccessCredential: credential}, handler); err != nil {
+		t.Fatal(err)
+	}
+	response := engineDelegationTestRequest(t, router, http.MethodHead,
+		"/api/v1/system/knowledge/source-stream?locator="+url.QueryEscape("addp://engine/39/path/docs/manual.pdf?type=file&item_id=49855")+"&storage_ref=docs/manual.pdf", nil,
+		http.StatusForbidden)
+	var payload struct {
+		ErrorCode string `json:"error_code"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.ErrorCode != knowledgeSourceAuthorizationRequiredCode {
+		t.Fatalf("error_code = %q, want %q", payload.ErrorCode, knowledgeSourceAuthorizationRequiredCode)
+	}
+}
+
 type knowledgeSourceStreamObserverFunc func(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
 
 func (f knowledgeSourceStreamObserverFunc) ObserveCurrentSourceRead(ctx context.Context, credential string, request engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error) {
