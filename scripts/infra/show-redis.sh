@@ -30,7 +30,25 @@ else
     exit 1
 fi
 
-# 从环境变量获取 Redis 配置
+# 先读取持久化的实际状态，再用运行中 Redis 容器的映射做最终覆盖。
+# 根 .env 里的 REDIS_PORT 只是首次创建时的首选值，不能覆盖已运行容器的实际映射。
+if [ -f "${PROJECT_ROOT}/.dev-state/ports.env" ]; then
+    set -a
+    # shellcheck disable=SC1091
+    source "${PROJECT_ROOT}/.dev-state/ports.env" || true
+    set +a
+fi
+if [ -f "${PROJECT_ROOT}/scripts/infra/ports.sh" ]; then
+    source "${PROJECT_ROOT}/scripts/infra/ports.sh"
+    if command -v docker >/dev/null 2>&1 && docker inspect addp-redis >/dev/null 2>&1 \
+        && [ "$(docker inspect --format '{{.State.Running}}' addp-redis 2>/dev/null)" = true ] \
+        && addp_infra_verify_container redis addp-redis; then
+        actual_redis_port=$(addp_infra_mapped_port addp-redis 6379 || true)
+        if [ -n "$actual_redis_port" ]; then
+            REDIS_PORT="$actual_redis_port"
+        fi
+    fi
+fi
 REDIS_HOST="${REDIS_HOST:-localhost}"
 REDIS_PORT="${REDIS_PORT:-16379}"
 REDIS_PASSWORD="${REDIS_PASSWORD:-}"
