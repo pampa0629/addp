@@ -804,7 +804,10 @@ def metadata_identity(reader, tenant, engine, name, facts, *, expected_id=None):
             'metadata list leaked an adjacent identity or omitted the approved DataItem')
     row = rows[0]
     detail = reader.request('GET', f'/api/v1/meta/items/{row["id"]}', (200,)).payload
-    root_keys = {'id', 'tenant_id', 'engine_id', 'node_id', 'item_type', 'name', 'full_name',
+    # Visible item details may include the registered engine display name.
+    # This is structural context from the tenant's engine registry, not source
+    # content or statistics, so keep it in the explicit allow-list.
+    root_keys = {'id', 'tenant_id', 'engine_id', 'engine_name', 'node_id', 'item_type', 'name', 'full_name',
                  'fingerprint', 'scanned_at', 'scanned_depth', 'attributes'}
     forbidden = {'row_count', 'size_bytes', 'data_updated_at', 'statistics', 'samples', 'sample_data',
                  'description', 'comment', 'default', 'default_value', 'expression', 'generated_expression',
