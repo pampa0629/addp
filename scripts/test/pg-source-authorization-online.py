@@ -1381,7 +1381,9 @@ class PGCollectionReadBarrier:
                 'category',CASE WHEN sql IN (';','-- ping') THEN 'protocol_empty'
                   WHEN sql LIKE '%FROM information_schema.tables t%' AND sql LIKE '%pg_total_relation_size%'
                   THEN 'tables' WHEN sql LIKE '%pg_catalog.pg_namespace) s%' THEN 'namespaces'
-                  WHEN sql LIKE '%SELECT COUNT(*)%' AND sql LIKE '%lower(table_name) IN%' THEN 'workspace_detection'
+                  WHEN (sql LIKE '%SELECT COUNT(*)%' AND sql LIKE '%lower(table_name) IN%')
+                    OR (sql LIKE '%COUNT(DISTINCT lower(c.relname))%' AND sql LIKE '%lower(c.relname) IN%')
+                  THEN 'workspace_detection'
                   ELSE 'other' END) ORDER BY ordinal) FROM (SELECT * FROM completed ORDER BY ordinal LIMIT 257) bounded),'[]'::json));""")
             require(type(sample) is dict and set(sample) == {'bytes', 'complete', 'count', 'events'}
                     and type(sample.get('complete')) is bool
@@ -1474,7 +1476,9 @@ class PGCollectionReadBarrier:
               CASE WHEN btrim(query) = 'SELECT version()' THEN 'version_probe' ELSE 'unclassified' END AS kind,
               CASE WHEN query LIKE '%FROM information_schema.tables t%' AND query LIKE '%pg_total_relation_size%'
               THEN 'tables' WHEN query LIKE '%pg_catalog.pg_namespace) s%' THEN 'namespaces'
-              WHEN query LIKE '%SELECT COUNT(*)%' AND query LIKE '%lower(table_name) IN%' THEN 'workspace_detection'
+              WHEN (query LIKE '%SELECT COUNT(*)%' AND query LIKE '%lower(table_name) IN%')
+                OR (query LIKE '%COUNT(DISTINCT lower(c.relname))%' AND query LIKE '%lower(c.relname) IN%')
+              THEN 'workspace_detection'
               ELSE 'other' END AS category
             FROM addp_observer.pg_stat_statements WHERE userid=(SELECT oid FROM pg_roles WHERE rolname='metric_reader')
               AND dbid=(SELECT oid FROM pg_database WHERE datname=current_database()))

@@ -77,12 +77,17 @@ class _Access:
         self.digest = digest
         self.calls = 0
         self.fail_after = fail_after
+        self.source_checks = 0
 
     async def authorize_document(self, doc, allowed_formats):
         self.calls += 1
         if self.fail_after is not None and self.calls > self.fail_after:
             raise PermissionError("source revoked")
         return "pdf"
+
+    async def check_source_read(self, doc, source_format):
+        self.source_checks += 1
+        return None
 
     async def current_digest(self, doc, operation):
         self.calls += 1
@@ -253,7 +258,25 @@ class TestLibrarySearchContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0].text, "protected text")
         self.assertEqual(access.calls, 2)
+        self.assertEqual(access.source_checks, 2)
         self.assertEqual(sum(statement.startswith("SELECT parts FROM") for statement in db.statements), 1)
+
+    async def test_source_revoke_after_candidate_load_filters_delivery(self):
+        generation = uuid4()
+        db = _Database(generation, _parts())
+        index = _Index([f"{generation.hex}_0"])
+        access = _Access("a" * 64)
+
+        async def revoke_after_candidate(doc, source_format):
+            access.source_checks += 1
+            if access.source_checks > 1:
+                raise PermissionError("source revoked")
+
+        access.check_source_read = revoke_after_candidate
+        hits = await Knowledge(db, None, None, "", index).search_library(access, 1, 9, "query")
+
+        self.assertEqual(hits, [])
+        self.assertEqual(access.source_checks, 2)
 
     async def test_library_search_fetches_only_index_candidates_from_database(self):
         generation = uuid4()

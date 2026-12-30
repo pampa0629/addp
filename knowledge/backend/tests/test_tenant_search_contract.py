@@ -78,6 +78,9 @@ class _Access:
         self.authorized.append(doc.library)
         return "pdf"
 
+    async def check_source_read(self, doc, source_format):
+        return None
+
 
 def _parts(text):
     return [{"text": text, "location": {"type": "pdf", "page": 1}}]

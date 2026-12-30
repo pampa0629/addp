@@ -68,6 +68,10 @@ class Access(Protocol):
         """Recheck Meta catalog visibility without reading source bytes."""
         ...
 
+    async def check_source_read(self, doc: Document, source_format: str) -> None:
+        """Observe current source read authorization without opening bytes."""
+        ...
+
     async def current_digest(self, doc: Document, operation: Literal["index", "read"]) -> str:
         """Recheck action, current content grant and protection, or raise PermissionError."""
         ...
@@ -504,6 +508,7 @@ class Knowledge:
         hits = []
         loaded: dict[UUID, tuple[Document, str, object, str]] = {}
         denied: set[UUID] = set()
+        source_denied = False
         seen: set[str] = set()
         page_size = limit
         while len(hits) < page_size:
@@ -609,12 +614,22 @@ class Knowledge:
                         # format. Search must not reopen every original document.
                         if await access.authorize_document(doc, (source_format,)) != source_format:
                             raise PermissionError("source format changed")
+                        # System observes the current source Grant without
+                        # opening Business bytes. This keeps library search
+                        # permission-equivalent to citation delivery while
+                        # avoiding repeated original reads per candidate.
+                        await access.check_source_read(doc, source_format)
                         if getattr(getattr(access, "protection", None), "enabled", False):
                             verifier = getattr(access, "require_protected_generation", None)
                             if verifier is None:
                                 raise PermissionError("protected generation verifier unavailable")
                             await verifier(doc, generation)
-                    except (PermissionError, ValueError):
+                    except PermissionError as exc:
+                        if getattr(exc, "error_code", "") == "source_authorization_required":
+                            source_denied = True
+                        denied.add(generation)
+                        continue
+                    except ValueError:
                         denied.add(generation)
                         continue
                     row = await (
@@ -659,6 +674,11 @@ class Knowledge:
             try:
                 if await access.authorize_document(doc, (source_format,)) != source_format:
                     raise PermissionError("source format changed")
+                # Reobserve the source Grant at the delivery boundary too.
+                # A grant can be revoked after candidate loading, and the
+                # indexed passage must not remain visible until the next
+                # request merely because the original was not reopened.
+                await access.check_source_read(doc, source_format)
                 if getattr(getattr(access, "protection", None), "enabled", False):
                     verifier = getattr(access, "require_protected_generation", None)
                     if verifier is None:
@@ -675,10 +695,22 @@ class Knowledge:
                     )
                 ).fetchone():
                     raise PermissionError("inactive generation")
-            except (PermissionError, ValueError):
+            except PermissionError as exc:
+                if getattr(exc, "error_code", "") == "source_authorization_required":
+                    source_denied = True
+                continue
+            except ValueError:
                 continue
             valid.add(generation)
-        return [hit for hit in hits if hit.citation.generation in valid]
+        result = [hit for hit in hits if hit.citation.generation in valid]
+        if not result and source_denied:
+            # Give the caller the stable request-entry error when every
+            # candidate is blocked by source permission. Mixed libraries still
+            # return permitted hits while hiding denied candidates.
+            from source import SourceAuthorizationRequired
+
+            raise SourceAuthorizationRequired
+        return result
 
     async def search_library(
         self,

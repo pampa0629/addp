@@ -349,7 +349,11 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             if self.unavailable:
                 return httpx.Response(503)
             if member not in self.allowed:
+                if request.method == "HEAD":
+                    return httpx.Response(403, json={"error_code": "source_authorization_required"})
                 return httpx.Response(403)
+            if request.method == "HEAD":
+                return httpx.Response(204)
             self.source_requests += 1
             self.reads += 1
             return httpx.Response(
@@ -682,6 +686,17 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
 
         await self.call(1, "DELETE", self.library + "/readers/2", 204)
         await self.call(2, "POST", self.library + "/search", 403, json={"query": "day"})
+
+    async def test_library_search_offers_source_read_request_without_reopening_original(self):
+        link = await self.call(1, "POST", self.path, 201)
+        await self.call(1, "PUT", self.library + "/readers/2", 204)
+        before = self.reads
+        response = await self.call(2, "POST", self.library + "/search", 403, json={"query": "Friday"})
+        self.assertEqual(response.json()["error_code"], "source_authorization_required")
+        # The authorization-only HEAD probe is enough to distinguish a missing
+        # source Grant. Search must not reopen Business bytes just to decide
+        # whether the indexed passage can be delivered.
+        self.assertEqual(self.reads, before)
 
     async def test_file_storage_uses_library_and_source_permissions(self):
         file_path = self.library + "/engines/4/items/8"
