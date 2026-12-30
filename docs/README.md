@@ -118,6 +118,7 @@ AI 模型接入、在线厂商账号、内网模型服务、模型档案、场�
 - [元数据 attributes 规范](spec/addp元数据attributes规范.md)
 - [Manager 数据预览与资源树实现规范](../manager/docs/数据预览与资源树实现规范.md)
 - [Manager 数据预览语义协议](../manager/docs/数据预览语义协议.md)
+- [Git 版本化文件存储引擎接入设计](plan/Git版本化文件存储引擎接入设计.md)
 - [Manager 数据剖析规范](../manager/docs/数据剖析规范.md)
 - [Manager 快显概念说明](../manager/docs/快显概念说明.md)
 - [Manager 快显实现规范](../manager/docs/快显实现规范.md)
