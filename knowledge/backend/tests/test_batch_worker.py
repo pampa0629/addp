@@ -62,6 +62,9 @@ class TestBatchWorkerTransitions(unittest.TestCase):
         completed = complete_item(claimed, key, "succeeded")
         self.assertEqual(completed.item_states[key], "succeeded")
         self.assertEqual(complete_item(completed, key, "succeeded"), completed)
+        uncertain = complete_item(completed, key, "succeeded", remote_write_state="unknown")
+        self.assertTrue(uncertain.unknown_remote_writes)
+        self.assertEqual(uncertain.state, "running")
         with self.assertRaisesRegex(BatchWorkerConflict, "already terminal"):
             complete_item(completed, key, "failed")
 
@@ -87,9 +90,15 @@ class TestBatchWorkerTransitions(unittest.TestCase):
         record = self.record()
         key = record.plan.entries[0].idempotency_key
         claimed = claim_next(record, item_key=key).record
+        with self.assertRaisesRegex(BatchWorkerConflict, "not requested"):
+            complete_item(claimed, key, "canceled")
+        canceled_request = self.record(cancel_requested=True, state="running", states={
+            key: "building",
+            self.plan().entries[1].idempotency_key: "pending",
+        })
         with self.assertRaisesRegex(BatchWorkerConflict, "unknown remote"):
-            complete_item(claimed, key, "canceled", remote_write_state="unknown")
-        canceled = complete_item(claimed, key, "canceled")
+            complete_item(canceled_request, key, "canceled", remote_write_state="unknown")
+        canceled = complete_item(canceled_request, key, "canceled")
         self.assertEqual(canceled.item_states[key], "canceled")
 
     def test_retry_selects_only_failed_items_and_never_uncertain_work(self):

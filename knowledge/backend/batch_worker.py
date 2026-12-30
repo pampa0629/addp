@@ -99,15 +99,26 @@ def complete_item(
     if remote_write_state not in {"confirmed", "unknown"}:
         raise ValueError("invalid remote write state")
 
-    current = record.item_states[item_key]
-    if current in _TERMINAL_ITEM_STATES:
-        if current == outcome:
-            return record
-        raise BatchWorkerConflict("batch work item is already terminal")
-    if current != "building":
-        raise BatchWorkerConflict("batch work item must be claimed before completion")
+    if outcome == "canceled" and not record.cancel_requested:
+        raise BatchWorkerConflict("batch cancellation was not requested")
     if outcome == "canceled" and remote_write_state != "confirmed":
         raise BatchWorkerConflict("cannot cancel with unknown remote write")
+
+    current = record.item_states[item_key]
+    if current in _TERMINAL_ITEM_STATES:
+        if current != outcome:
+            raise BatchWorkerConflict("batch work item is already terminal")
+        if remote_write_state == "unknown":
+            state = aggregate_batch_state(
+                tuple(record.item_states.values()),
+                started=True,
+                cancel_requested=record.cancel_requested,
+                unknown_remote_writes=True,
+            )
+            return replace(record, state=state, unknown_remote_writes=True)
+        return record
+    if current != "building":
+        raise BatchWorkerConflict("batch work item must be claimed before completion")
 
     states = dict(record.item_states)
     states[item_key] = outcome
