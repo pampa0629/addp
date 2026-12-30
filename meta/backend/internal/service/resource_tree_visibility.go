@@ -175,6 +175,23 @@ func filterMetadataResourceTree(ctx context.Context, root *resourcetree.TreeNode
 				safe.Metadata[key] = value
 			}
 		}
+		// Extraction facts are safe capability metadata. Keep only the fields
+		// needed by consumers to distinguish an identified document from one
+		// that has no complete text reader result. Never copy excerpts, errors,
+		// or arbitrary capability attributes into a user resource tree.
+		if capabilities, ok := node.Metadata["capabilities"].(map[string]interface{}); ok {
+			if extraction, ok := capabilities["extraction"].(map[string]interface{}); ok {
+				projected := map[string]interface{}{}
+				for _, key := range []string{"status", "extractor_available", "text_extracted", "text_truncated"} {
+					if value, exists := extraction[key]; exists {
+						projected[key] = value
+					}
+				}
+				if len(projected) > 0 {
+					safe.Metadata["capabilities"] = map[string]interface{}{"extraction": projected}
+				}
+			}
+		}
 		if !isItem {
 			safe.Metadata["item_count"] = count
 		}

@@ -139,7 +139,7 @@ func TestPGUserResourceTreeFiltersBeforeDepthSearchAndAncestors(t *testing.T) {
 
 func TestPGTreeWhitelistAndIncompleteDecisionFailClosed(t *testing.T) {
 	itemID := uint(1)
-	leaf := &resourcetree.TreeNode{ID: "item", Label: "table", Type: "table", Locator: (&resourcetree.ResourceLocator{EngineID: 9, Path: []string{"public", "table"}, Type: resourcetree.TypeTable, ItemID: &itemID}).ToURI(), Metadata: map[string]interface{}{"row_count": 999, "sample": "private", "comment": "private", "statistics": "private", "physical_path": "private", "item_count": 99, "item_id": 1, "full_name": "public.table"}}
+	leaf := &resourcetree.TreeNode{ID: "item", Label: "table", Type: "table", Locator: (&resourcetree.ResourceLocator{EngineID: 9, Path: []string{"public", "table"}, Type: resourcetree.TypeTable, ItemID: &itemID}).ToURI(), Metadata: map[string]interface{}{"row_count": 999, "sample": "private", "comment": "private", "statistics": "private", "physical_path": "private", "item_count": 99, "item_id": 1, "full_name": "public.table", "capabilities": map[string]interface{}{"extraction": map[string]interface{}{"status": "completed", "extractor_available": true, "text_extracted": true, "text_truncated": false, "secret": "private"}}}}
 	root := &resourcetree.TreeNode{ID: "root", Type: "server", Locator: resourcetree.EngineRootLocatorForType(9, resourcetree.TypeServer), Children: []*resourcetree.TreeNode{leaf}, Metadata: map[string]interface{}{"item_count": 88, "secret": "private"}}
 	for _, mode := range []string{"allow", "error", "wrong-target", "missing"} {
 		t.Run(mode, func(t *testing.T) {
@@ -168,6 +168,14 @@ func TestPGTreeWhitelistAndIncompleteDecisionFailClosed(t *testing.T) {
 			}
 			if _, exists := result.Children[0].Metadata["item_count"]; exists {
 				t.Fatalf("visible leaf has a node count: %s", encoded)
+			}
+			capabilities, ok := result.Children[0].Metadata["capabilities"].(map[string]interface{})
+			if !ok {
+				t.Fatalf("document extraction capability was not projected: %s", encoded)
+			}
+			extraction, ok := capabilities["extraction"].(map[string]interface{})
+			if !ok || extraction["status"] != "completed" || extraction["text_extracted"] != true || extraction["secret"] != nil {
+				t.Fatalf("unsafe or incomplete extraction capability: %#v", capabilities)
 			}
 			if root.Metadata["item_count"] != 88 || leaf.Metadata["row_count"] != 999 {
 				t.Fatal("shared facts mutated")
