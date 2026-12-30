@@ -230,7 +230,11 @@ func TestIcebergReadHandoff(t *testing.T) {
 				t.Fatal(err)
 			}
 			redeem := client.IcebergReadRedemption{IcebergReadReference: *ref, OwnerClientID: "addp-develop", SupportsAggregation: true, MaxGroupKeys: client.IcebergMaxGroupKeys, SupportsFieldSelection: capacity > 0 || projected.Filter != nil, MaxFilterGroups: capacity}
-			redeem.IntegerStats = client.IcebergIntegerStatsV1
+			if projected.Aggregate != nil && projected.Aggregate.DecimalStats != "" {
+				redeem.DecimalStats = client.IcebergDecimalStatsV1
+			} else {
+				redeem.IntegerStats = client.IcebergIntegerStatsV1
+			}
 			if capacity == 0 || projected.Filter != nil && uint(len(projected.Filter.Groups)) > capacity {
 				deny(tenant, "addp-duckdb", redeem)
 				return nil
@@ -275,7 +279,11 @@ func TestIcebergReadHandoff(t *testing.T) {
 				t.Fatal(err)
 			}
 			redeem := client.IcebergReadRedemption{IcebergReadReference: *reference, OwnerClientID: "addp-develop", SupportsAggregation: true, MaxGroupKeys: client.IcebergMaxGroupKeys, SupportsFieldSelection: true, MaxFilterGroups: client.IcebergMaxFilterGroups}
-			redeem.IntegerStats = client.IcebergIntegerStatsV1
+			if intent.Aggregate != nil && intent.Aggregate.DecimalStats != "" {
+				redeem.DecimalStats = client.IcebergDecimalStatsV1
+			} else {
+				redeem.IntegerStats = client.IcebergIntegerStatsV1
+			}
 			deny(tenant, "addp-duckdb", redeem)
 			read, err := broker.Redeem(t.Context(), tenant, "addp-spark", redeem)
 			if err != nil || read.TargetEngineID != "13" || read.TargetVersion != "5" || read.TableUUID != intent.TableUUID || (version != nil && read.Version != *version) {
@@ -349,7 +357,39 @@ func TestIcebergReadHandoff(t *testing.T) {
 			}
 			leases["decimal"] = sparkLease(&first.DecimalVersion)
 			writeRead(filepath.Join(filepath.Dir(file), "decimal-lease.json"), duckLease(intent, 1))
+			// Keep Decimal GROUP BY in the native prototype only. Develop does not
+			// receive this intent yet, while System still seals the key identity,
+			// Decimal capability and snapshot before either runtime can redeem it.
+			decimalGroup := intent
+			decimalGroup.Aggregate = &client.IcebergAggregate{
+				DecimalStats: client.IcebergDecimalStatsV1,
+				Keys:         client.IcebergGroupKeys{intent.SourceFields[0]},
+				Measures: []client.IcebergMeasure{
+					{Op: "sum", Field: &intent.SourceFields[1], Alias: "total"},
+					{Op: "avg", Field: &intent.SourceFields[1], Alias: "mean"},
+				},
+			}
+			decimalGroup.GroupLimit, decimalGroup.Filter = 4, nil
+			decimalGroup.FieldSelection, decimalGroup.ExplicitProjection = nil, false
+			intent = decimalGroup
+			groupRef, err := broker.Issue(t.Context(), tenant, "addp-develop", decimalGroup)
+			if err != nil {
+				t.Fatal(err)
+			}
+			groupDenied := client.IcebergReadRedemption{IcebergReadReference: *groupRef, OwnerClientID: "addp-develop", SupportsAggregation: true, MaxGroupKeys: 1, DecimalStats: client.IcebergDecimalStatsV1}
+			decision.denied = true
+			deny(tenant, "addp-spark", groupDenied)
+			decision.denied = false
+			groupRef, err = broker.Issue(t.Context(), tenant, "addp-develop", decimalGroup)
+			if err != nil {
+				t.Fatal(err)
+			}
+			groupDenied.IcebergReadReference = *groupRef
+			if read, err := broker.Redeem(t.Context(), tenant, "addp-spark", groupDenied); err != nil || read.Aggregate == nil || read.Aggregate.DecimalStats != client.IcebergDecimalStatsV1 || len(read.Aggregate.Keys) != 1 || read.Aggregate.Keys[0].FieldID != 1 {
+				t.Fatalf("Decimal grouping handoff failed: err=%v read=%+v source=%+v schema=%+v aggregate=%+v develop=%+v protection=%+v", err, read, decimalGroup.SourceFields, decimalGroup.SourceSchema(), decimalGroup.Aggregate, decimalGroup.Develop, decimalGroup.Protection)
+			}
 			intent = aliasIntent
+			writeRead(filepath.Join(filepath.Dir(file), "decimal-group-lease.json"), duckLease(decimalGroup, client.IcebergMaxFilterGroups))
 			intent.TableUUID = first.ProjectionUUID
 			intent.Target.Segments = slices.Clone(intent.Target.Segments)
 			intent.Target.Segments[2].Name = "projections"
