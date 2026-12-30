@@ -1417,6 +1417,23 @@
         "resolveFailed": "无法核对所选数据项，请确认目录权限或直接输入数据项 ID。",
         "readFailed": "无法读取服务来源授权，请检查数据授权查看权限后重试。"
       },
+      "sourceReadRequests": {
+        "tab": "读取申请",
+        "title": "原件读取申请",
+        "boundary": "这里只显示当前租户待办理的申请摘要，不读取原件，也不返回源凭据。审批后申请人仍需通过实际读取权限核验。",
+        "requester": "申请账号",
+        "document": "文档来源",
+        "reason": "申请理由",
+        "requestedAt": "申请时间",
+        "actions": "办理",
+        "approve": "批准并授权",
+        "reject": "拒绝",
+        "approveEffect": "批准会签发该文档的精确读取授权，并与申请状态在同一事务提交。",
+        "decisionReason": "办理原因",
+        "empty": "当前没有待办理的原件读取申请",
+        "loadFailed": "无法读取原件读取申请，请检查授权办理权限后重试。",
+        "decisionFailed": "办理结果未确认，请刷新申请列表核对。"
+      },
       "dataAuthorization": {
         "newAuthorization": "新增授权",
         "title": "数据授权",

@@ -1417,6 +1417,23 @@
         "resolveFailed": "Could not verify the item. Check catalog access or enter the item ID.",
         "readFailed": "Could not load service source grants. Check your access and try again."
       },
+      "sourceReadRequests": {
+        "tab": "Read requests",
+        "title": "Source read requests",
+        "boundary": "Only request summaries for this tenant are shown. No source bytes or credentials are returned. After approval, the requester is still checked at the actual read boundary.",
+        "requester": "Requester",
+        "document": "Document source",
+        "reason": "Request reason",
+        "requestedAt": "Requested at",
+        "actions": "Actions",
+        "approve": "Approve and grant",
+        "reject": "Reject",
+        "approveEffect": "Approval issues an exact read Grant and seals the request in one transaction.",
+        "decisionReason": "Decision reason",
+        "empty": "There are no pending source read requests",
+        "loadFailed": "Could not load source read requests. Check source approval permission and try again.",
+        "decisionFailed": "The decision was not confirmed. Refresh the request list to verify."
+      },
       "dataAuthorization": {
         "newAuthorization": "New authorization",
         "title": "Data authorization",

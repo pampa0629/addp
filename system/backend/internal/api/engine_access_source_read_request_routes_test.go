@@ -27,6 +27,10 @@ func (s *sourceReadRequestTestService) CreateSourceReadRequest(_ context.Context
 func (s *sourceReadRequestTestService) GetSourceReadRequest(context.Context, engineaccess.Actor, uuid.UUID) (*engineaccess.SourceReadRequest, error) {
 	return nil, nil
 }
+func (s *sourceReadRequestTestService) ListSourceReadRequests(context.Context, engineaccess.Actor, *int64, string, int, int) ([]engineaccess.SourceReadRequest, int64, error) {
+	now := time.Now().UTC()
+	return []engineaccess.SourceReadRequest{{RequestID: uuid.New(), EngineID: 39, ItemID: 49855, Status: "pending", RequestedAt: now, UpdatedAt: now}}, 1, nil
+}
 func (s *sourceReadRequestTestService) CancelSourceReadRequest(context.Context, engineaccess.Actor, uuid.UUID, iam.AuditMetadata) (*engineaccess.SourceReadRequest, error) {
 	return nil, nil
 }
@@ -91,5 +95,18 @@ func TestSourceReadRequestRouteRequiresCatalogPermission(t *testing.T) {
 	requestID := uuid.New().String()
 	if response := engineDelegationTestRequest(t, sourceReadRequestTestRouter(t, &projection, service), "POST", path+"/"+requestID+"/approve", map[string]any{"reason": "reviewed"}, http.StatusForbidden); response.Code != http.StatusForbidden {
 		t.Fatalf("approval without grant approval permission status=%d", response.Code)
+	}
+}
+
+func TestSourceReadRequestListRequiresApprovalPermissionAndSupportsEngineFilter(t *testing.T) {
+	projection := testIAMActorContext("tenant")
+	service := &sourceReadRequestTestService{}
+	path := "/api/v1/system/source-read-requests"
+	projection.Authorization.RoleAssignments = []shared.RoleAssignment{{AssignmentID: "1", RoleKey: "custom.approver", SourceType: "manual", ValidFrom: time.Now().Add(-time.Minute), Scope: shared.AssignmentScope{Type: "tenant", TenantID: projection.Context.TenantID}, Permissions: []string{"system.engine_access_grant.approve"}}}
+	if response := engineDelegationTestRequest(t, sourceReadRequestTestRouter(t, &projection, service), "GET", path+"?engine_id=39&status=pending&page=1&page_size=20", nil, http.StatusOK); response.Code != http.StatusOK {
+		t.Fatalf("approval permission did not reach list service: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if response := engineDelegationTestRequest(t, sourceReadRequestTestRouter(t, &projection, service), "GET", path+"?page_size=101", nil, http.StatusBadRequest); response.Code != http.StatusBadRequest {
+		t.Fatalf("invalid page size accepted: status=%d", response.Code)
 	}
 }

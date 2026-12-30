@@ -216,6 +216,38 @@ func (s *Service) GetSourceReadRequest(ctx context.Context, actor Actor, id uuid
 	return &row, nil
 }
 
+// ListSourceReadRequests returns request summaries for a tenant authorization
+// operator. It deliberately does not read the source or resolve requester
+// names. The caller can use the stable membership and principal identifiers
+// with the existing tenant-member APIs when a display name is needed.
+func (s *Service) ListSourceReadRequests(ctx context.Context, actor Actor, engineID *int64, status string, page, size int) ([]SourceReadRequest, int64, error) {
+	if !validActor(actor) || page < 1 || size < 1 || size > 100 || (engineID != nil && *engineID <= 0) {
+		return nil, 0, commonapi.ErrBadRequest
+	}
+	if status != "" && status != "pending" && status != "approved" && status != "rejected" && status != "expired" && status != "cancelled" {
+		return nil, 0, commonapi.ErrBadRequest
+	}
+	if s == nil || s.repository == nil {
+		return nil, 0, ErrAuthorizationFactsUnavailable
+	}
+	query := s.repository.db.WithContext(ctx).Where("tenant_id=?", actor.TenantID)
+	if engineID != nil {
+		query = query.Where("engine_id=?", *engineID)
+	}
+	if status != "" {
+		query = query.Where("status=?", status)
+	}
+	var total int64
+	if err := query.Model(&SourceReadRequest{}).Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	rows := make([]SourceReadRequest, 0)
+	if err := query.Order("requested_at DESC, request_id DESC").Offset((page - 1) * size).Limit(size).Find(&rows).Error; err != nil {
+		return nil, 0, err
+	}
+	return rows, total, nil
+}
+
 func (s *Service) CancelSourceReadRequest(ctx context.Context, actor Actor, id uuid.UUID, audit iam.AuditMetadata) (*SourceReadRequest, error) {
 	if !validActor(actor) || id == uuid.Nil {
 		return nil, commonapi.ErrBadRequest
