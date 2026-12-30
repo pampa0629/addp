@@ -466,16 +466,27 @@ class Knowledge:
         query: str,
         limit: int = 20,
         offset: int = 0,
+        source_format: str | None = None,
+        directory: int | None = None,
+        status: str | None = None,
     ) -> list[Hit]:
         """Search active generations and recheck each source grant."""
         if type(limit) is not int or not 1 <= limit <= 20:
             raise ValueError("search limit exceeded")
         if type(offset) is not int or offset < 0:
             raise ValueError("invalid search offset")
+        if source_format is not None and source_format not in ("pdf", "text", "markdown"):
+            raise ValueError("unsupported search format")
+        if status not in (None, "active"):
+            raise ValueError("unsupported search status")
+        if directory is not None and (type(directory) is not int or directory <= 0):
+            raise ValueError("invalid search directory")
         if access.user.tenant_id != tenant or (
             library is not None and (type(library) is not int or library <= 0)
         ):
             raise PermissionError("unavailable library scope")
+        if directory is not None and library is None:
+            raise ValueError("directory filter requires library scope")
         # Authorize the library before consulting the index.  A query that has
         # no candidates must not turn a missing library membership into a
         # successful empty response.  The placeholder document is used only
@@ -522,12 +533,19 @@ class Knowledge:
             if candidate_generations:
                 placeholders = ",".join(["%s"] * len(candidate_generations))
                 if library is None:
+                    statement = (
+                        "SELECT generation,library,engine,item,digest,source_format FROM pdf_generation "
+                        "WHERE tenant=%s AND state='active' "
+                        f"AND generation IN ({placeholders})"
+                    )
+                    params = (tenant, *candidate_generations)
+                    if source_format is not None:
+                        statement += " AND source_format=%s"
+                        params += (source_format,)
                     rows = await (
                         await self.db.execute(
-                            "SELECT generation,library,engine,item,digest,source_format FROM pdf_generation "
-                            "WHERE tenant=%s AND state='active' "
-                            f"AND generation IN ({placeholders})",
-                            (tenant, *candidate_generations),
+                            statement,
+                            params,
                         )
                     ).fetchall()
                     active.update(
@@ -542,12 +560,29 @@ class Knowledge:
                         }
                     )
                 else:
+                    statement = (
+                        "SELECT generation,engine,item,digest,source_format FROM pdf_generation "
+                        "WHERE tenant=%s AND library=%s AND state='active' "
+                        f"AND generation IN ({placeholders})"
+                    )
+                    params = (tenant, library, *candidate_generations)
+                    if source_format is not None:
+                        statement += " AND source_format=%s"
+                        params += (source_format,)
+                    if directory is not None:
+                        statement += (
+                            " AND EXISTS (SELECT 1 FROM library_document_directory b "
+                            "WHERE b.tenant=pdf_generation.tenant "
+                            "AND b.library=pdf_generation.library "
+                            "AND b.engine=pdf_generation.engine "
+                            "AND b.item=pdf_generation.item "
+                            "AND b.directory=%s)"
+                        )
+                        params += (directory,)
                     rows = await (
                         await self.db.execute(
-                            "SELECT generation,engine,item,digest,source_format FROM pdf_generation "
-                            "WHERE tenant=%s AND library=%s AND state='active' "
-                            f"AND generation IN ({placeholders})",
-                            (tenant, library, *candidate_generations),
+                            statement,
+                            params,
                         )
                     ).fetchall()
                     active.update(
@@ -646,14 +681,35 @@ class Knowledge:
         return [hit for hit in hits if hit.citation.generation in valid]
 
     async def search_library(
-        self, access: Access, tenant: int, library: int, query: str, limit: int = 20, offset: int = 0
+        self,
+        access: Access,
+        tenant: int,
+        library: int,
+        query: str,
+        limit: int = 20,
+        offset: int = 0,
+        source_format: str | None = None,
+        directory: int | None = None,
+        status: str | None = None,
     ) -> list[Hit]:
-        return await self._search_scope(access, tenant, library, query, limit, offset)
+        return await self._search_scope(
+            access, tenant, library, query, limit, offset, source_format, directory, status
+        )
 
     async def search_tenant(
-        self, access: Access, tenant: int, query: str, limit: int = 20, offset: int = 0
+        self,
+        access: Access,
+        tenant: int,
+        query: str,
+        limit: int = 20,
+        offset: int = 0,
+        source_format: str | None = None,
+        directory: int | None = None,
+        status: str | None = None,
     ) -> list[Hit]:
-        return await self._search_scope(access, tenant, None, query, limit, offset)
+        return await self._search_scope(
+            access, tenant, None, query, limit, offset, source_format, directory, status
+        )
 
     async def open(self, access: Access, citation: Citation):
         doc = citation.document

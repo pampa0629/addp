@@ -9,6 +9,16 @@
     <form class="row search" @submit.prevent="search">
       <el-input v-model="query" :placeholder="t('knowledge.tenantSearchQuery')" clearable maxlength="1024"
         :disabled="busy" />
+      <el-select v-model="searchFormat" clearable size="small" :aria-label="t('knowledge.searchFormatFilter')"
+                 :placeholder="t('knowledge.allFormats')" :disabled="busy">
+        <el-option value="pdf" :label="t('knowledge.format_pdf')" />
+        <el-option value="text" :label="t('knowledge.format_text')" />
+        <el-option value="markdown" :label="t('knowledge.format_markdown')" />
+      </el-select>
+      <el-select v-model="searchStatus" clearable size="small" :aria-label="t('knowledge.searchStatusFilter')"
+                 :placeholder="t('knowledge.allStatuses')" :disabled="busy">
+        <el-option value="active" :label="t('knowledge.status_active')" />
+      </el-select>
       <el-button native-type="submit" type="primary" :icon="Search" :disabled="busy || !query.trim()">
         {{ t('knowledge.search') }}
       </el-button>
@@ -44,11 +54,13 @@ import { Search } from '@element-plus/icons-vue'
 import { createLatestRequestScope } from '@common-ui'
 import { libraries } from '../api/libraries'
 import { tenantCitationPath, tenantHitKey } from '../tenantSearch'
+import { buildSearchPayload } from '../searchFilters'
 
 const props = defineProps({ libraries: { type: Array, default: () => [] } })
 const { t } = useI18n()
 const scope = createLatestRequestScope()
 const query = ref(''), hits = ref([]), busy = ref(false), message = ref(''), failed = ref(false)
+const searchFormat = ref(''), searchStatus = ref('')
 const pdfUrl = ref(''), textCitation = ref('')
 
 function closePdf() {
@@ -77,7 +89,10 @@ async function search() {
   closeCitation()
   hits.value = []
   try {
-    const result = await scope.request(options => libraries.post('/search', { query: value }, options))
+    const result = await scope.request(options => libraries.post('/search', buildSearchPayload(value, {
+      format: searchFormat.value,
+      status: searchStatus.value,
+    }), options))
     if (!scope.current(ticket)) return
     hits.value = Array.isArray(result) ? result : []
     if (!hits.value.length) message.value = 'tenantSearchNoHits'
@@ -133,7 +148,9 @@ onBeforeUnmount(() => { scope.dispose(); closeCitation() })
 .tenant-search-heading h2 { margin: 0; font-size: 16px; }
 .tenant-search-heading p { margin: 6px 0 0; color: var(--addp-text-secondary); }
 .row { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
-.search { margin: 14px 0; flex-wrap: nowrap; }
+.search { margin: 14px 0; flex-wrap: wrap; }
+.search .el-input { flex: 1 1 260px; }
+.search .el-select { width: 150px; }
 .hit { margin-top: 12px; padding: 14px; border: 1px solid var(--addp-border-color); border-radius: 8px; }
 .hit p { margin: 10px 0 0; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--addp-text-primary); }
 .hit-source { margin-left: 10px; color: var(--addp-text-secondary); }

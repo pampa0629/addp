@@ -132,7 +132,11 @@
     "previewEmpty": "No preview content",
     "statusFilter": "Status",
     "formatFilter": "Format",
+    "searchStatusFilter": "Search status",
+    "searchFormatFilter": "Search format",
+    "searchDirectoryFilter": "Search directory",
     "allStatuses": "All statuses",
-    "allFormats": "All formats"
+    "allFormats": "All formats",
+    "allDirectories": "All directories"
   }
 }

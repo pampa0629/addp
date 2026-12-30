@@ -170,6 +170,10 @@ class InvalidCursor(Exception):
     pass
 
 
+class InvalidSearchFilter(Exception):
+    pass
+
+
 class Conflict(Exception):
     pass
 
@@ -200,6 +204,8 @@ async def failure(request: Request, exc):
         status = 401
     elif isinstance(exc, InvalidCursor):
         status = 400
+    elif isinstance(exc, InvalidSearchFilter):
+        status = 400
     elif isinstance(exc, Conflict):
         status = 409
     elif isinstance(exc, PermissionError):
@@ -222,6 +228,7 @@ for error in (
     Unauthorized,
     PermissionError,
     RequestValidationError,
+    InvalidSearchFilter,
     httpx.HTTPError,
     psycopg.Error,
     InferenceError,
@@ -346,6 +353,9 @@ class BatchCreateInput(Body):
 class SearchQuery(Query):
     limit: Annotated[int, Field(default=20, ge=1, le=20)]
     offset: Annotated[int, Field(default=0, ge=0)]
+    format: Literal["pdf", "text", "markdown"] | None = None
+    directory: Annotated[int | None, Field(default=None, gt=0, le=2**63 - 1)] = None
+    status: Literal["active"] | None = None
 
 
 class Revision(BaseModel):
@@ -1551,13 +1561,23 @@ async def search_text(library: ID, engine: ID, item: ID, body: Query, ctx: Curre
         "每个候选仍会逐库复核成员关系、Meta 可见性、Security 投影和版本状态。 | "
         "Search active generations in all readable libraries of the current tenant. "
         "Every candidate is rechecked against library membership, Meta visibility, "
-        "Security projection and generation state. Use limit (1-20) and offset for paging."
+        "Security projection and generation state. Use limit (1-20), offset, format "
+        "and status=active for paging and filtering. Directory filtering requires a library scope."
     ),
 )
 async def search_tenant(body: SearchQuery, ctx: Current) -> list[TenantPassage]:
     await ctx.access.require_permission(KNOWLEDGE_LIBRARY_READ)
+    if body.directory is not None:
+        raise InvalidSearchFilter("directory filter requires a library scope")
     hits = await ctx.service.search_tenant(
-        ctx.access, ctx.access.user.tenant_id, body.query, body.limit, body.offset
+        ctx.access,
+        ctx.access.user.tenant_id,
+        body.query,
+        body.limit,
+        body.offset,
+        body.format,
+        None,
+        body.status,
     )
     return [
         TenantPassage(
@@ -1582,15 +1602,23 @@ async def search_tenant(body: SearchQuery, ctx: Current) -> list[TenantPassage]:
     openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
     summary="检索知识库 | Search a library",
     description=(
-        "在当前知识库的有效版本中检索，并返回文档身份和引用位置。支持 limit（1-20）和 offset 分页。 | "
+        "在当前知识库的有效版本中检索，并返回文档身份和引用位置。支持 limit（1-20）、offset、format、directory 和 status=active 筛选。 | "
         "Search active generations in a readable library and return document identities with citations. "
-        "Use limit (1-20) and offset for paging."
+        "Use limit (1-20), offset, format, directory and status=active for paging and filtering."
     ),
 )
 async def search_library(library: ID, body: SearchQuery, ctx: Current) -> list[LibraryPassage]:
     await ctx.access.library(library, False)
     hits = await ctx.service.search_library(
-        ctx.access, ctx.access.user.tenant_id, library, body.query, body.limit, body.offset
+        ctx.access,
+        ctx.access.user.tenant_id,
+        library,
+        body.query,
+        body.limit,
+        body.offset,
+        body.format,
+        body.directory,
+        body.status,
     )
     return [
         LibraryPassage(
