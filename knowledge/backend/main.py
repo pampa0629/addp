@@ -245,6 +245,10 @@ class DirectoryInput(Body):
     parent: int | None = Field(default=None, gt=0, le=2**63 - 1)
 
 
+class DirectoryRename(Body):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+
+
 class Directory(BaseModel):
     id: str
     name: str
@@ -575,6 +579,28 @@ async def create_directory(library: ID, body: DirectoryInput, ctx: Current) -> D
         )
     ).fetchone()
     return Directory(id=str(row[0]), name=body.name, parent=str(row[1]) if row[1] is not None else None)
+
+
+@api.patch(
+    "/{library}/directories/{directory}",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE),
+    summary="重命名知识库目录 | Rename a library directory",
+    description="只修改当前知识库内目录名称，不移动目录或改变文档归属。 | Rename a directory without moving it or changing document ownership.",
+)
+async def rename_directory(library: ID, directory: ID, body: DirectoryRename, ctx: Current) -> Directory:
+    access = ctx.access
+    await access.directory(library, directory, True)
+    row = await (
+        await access.db.execute(
+            """UPDATE library_directory SET name=%s
+               WHERE tenant=%s AND library=%s AND id=%s
+               RETURNING id,name,parent""",
+            (body.name, access.user.tenant_id, library, directory),
+        )
+    ).fetchone()
+    if row is None:
+        raise PermissionError
+    return Directory(id=str(row[0]), name=row[1], parent=str(row[2]) if row[2] is not None else None)
 
 
 @api.delete(

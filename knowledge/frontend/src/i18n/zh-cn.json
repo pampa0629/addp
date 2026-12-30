@@ -53,6 +53,8 @@
     "deleteDirectoryWarning": "将删除目录「{name}」。只有空目录可以删除。",
     "directoryDeleted": "目录已删除。",
     "directoryDeleteFailed": "目录删除失败，请确认目录为空后重试。",
+    "renameDirectory": "重命名目录",
+    "directoryRenameFailed": "目录重命名失败，请重试。",
     "needMeta": "选择文档需要元数据目录读取权限。",
     "unavailable": "当前无法访问知识库。",
     "pickLibrary": "选择知识库后可查阅文档",

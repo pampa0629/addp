@@ -127,6 +127,9 @@
       <el-tree v-else v-loading="directoriesLoading" :data="directoryRoots" lazy :load="loadDirectories" :props="directoryProps" node-key="id" empty-text="">
         <template #default="{ data }">
           <span class="directory-node"><span>{{ data.name }}</span>
+            <el-button v-if="canManageLibrary" text size="small" @click.stop="askRenameDirectory(data)">
+              {{ t('knowledge.renameDirectory') }}
+            </el-button>
             <el-button v-if="canManageLibrary" text type="danger" size="small" @click.stop="askDeleteDirectory(data)">
               {{ t('knowledge.deleteDirectory') }}
             </el-button>
@@ -164,6 +167,18 @@
         <el-button @click="directoryToDelete = null">{{ t('knowledge.cancel') }}</el-button>
         <el-button type="danger" :loading="directorySaving" @click="deleteDirectory">{{ t('knowledge.deleteDirectory') }}</el-button>
       </template>
+    </el-dialog>
+    <el-dialog v-if="directoryToRename" :model-value="true" :title="t('knowledge.renameDirectory')" width="min(440px, 94vw)" @close="directoryToRename = null">
+      <el-form label-position="top" @submit.prevent="renameDirectory">
+        <el-form-item :label="t('knowledge.directoryName')">
+          <el-input v-model="directoryRenameName" maxlength="120" show-word-limit autofocus :disabled="directorySaving" />
+        </el-form-item>
+        <el-alert v-if="directoryActionFailed" type="error" :title="t('knowledge.directoryRenameFailed')" :closable="false" />
+        <div class="actions">
+          <el-button :disabled="directorySaving" @click="directoryToRename = null">{{ t('knowledge.cancel') }}</el-button>
+          <el-button type="primary" native-type="submit" :disabled="!directoryRenameName.trim()" :loading="directorySaving">{{ t('knowledge.renameDirectory') }}</el-button>
+        </div>
+      </el-form>
     </el-dialog>
     <el-dialog v-model="showJoin" :title="t('knowledge.requestJoin')" width="min(440px, 92vw)"
                :close-on-click-modal="false" :close-on-press-escape="!joinSaving" :show-close="!joinSaving" @closed="resetJoinForm">
@@ -208,7 +223,7 @@ const joinRequestsVisible = ref(false), joinRequestsLoading = ref(false), joinRe
 const directoriesVisible = ref(false), directoriesLoading = ref(false), directoriesFailed = ref(false), directoryRoots = ref([])
 const directoryProps = { label: 'name', children: 'children', isLeaf: 'leaf' }
 const showDirectoryForm = ref(false), directoryName = ref(''), directoryParent = ref('')
-const directorySaving = ref(false), directoryActionFailed = ref(false), directoryToDelete = ref(null)
+const directorySaving = ref(false), directoryActionFailed = ref(false), directoryToDelete = ref(null), directoryToRename = ref(null), directoryRenameName = ref('')
 const memberSaving = ref(''), memberActionFailed = ref(false), memberToRemove = ref(null)
 const showJoin = ref(false), joinLibraryId = ref(''), joinSaving = ref(false), joinFailed = ref(false), joinSucceeded = ref(false)
 const listScope = createLatestRequestScope(), writeScope = createLatestRequestScope()
@@ -413,6 +428,29 @@ function resetDirectoryForm() {
   directoryName.value = ''
   directoryParent.value = ''
   directoryActionFailed.value = false
+}
+function askRenameDirectory(row) {
+  if (!canManageLibrary.value || !row) return
+  directoryActionFailed.value = false
+  directoryToRename.value = row
+  directoryRenameName.value = row.name
+}
+async function renameDirectory() {
+  const row = directoryToRename.value
+  if (!current.value || !canManageLibrary.value || !row || directorySaving.value || !directoryRenameName.value.trim()) return
+  const ticket = detailScope.invalidate()
+  directorySaving.value = true
+  directoryActionFailed.value = false
+  try {
+    const result = await detailScope.request(options => libraries.patch(`${current.value.id}/directories/${row.id}`, { name: directoryRenameName.value.trim() }, options))
+    if (!detailScope.current(ticket)) return
+    row.name = result.name
+    directoryToRename.value = null
+  } catch {
+    if (detailScope.current(ticket)) directoryActionFailed.value = true
+  } finally {
+    if (detailScope.current(ticket)) directorySaving.value = false
+  }
 }
 async function createDirectory() {
   if (!current.value || !canManageLibrary.value || directorySaving.value || !directoryName.value.trim()) return

@@ -36,6 +36,10 @@ async function visitOwner(page) {
       directories.push({ id: '6', name: req.postDataJSON().name, parent: req.postDataJSON().parent })
       return reply(directories.at(-1), 201)
     }
+    if (path === root + '/2/directories/5' && method === 'PATCH') {
+      directories[0].name = req.postDataJSON().name
+      return reply(directories[0])
+    }
     if (path === root + '/2/directories/5' && method === 'DELETE') {
       directories.splice(directories.findIndex(row => row.id === '5'), 1)
       return route.fulfill({ status: 204 })
@@ -71,10 +75,15 @@ test('owner can create and remove an empty directory', async ({ page }) => {
   await page.getByRole('dialog').last().getByRole('button', { name: '创建' }).click()
   await expect(page.getByRole('dialog').first()).toContainText('巡检记录')
   expect(directories.some(row => row.name === '巡检记录')).toBe(true)
+  await page.getByRole('dialog').first().getByRole('button', { name: '重命名目录' }).first().click()
+  await page.getByRole('dialog').last().getByRole('textbox').fill('运行手册（更新）')
+  await page.getByRole('dialog').last().getByRole('button', { name: '重命名目录' }).click()
+  await expect(page.getByRole('dialog').first()).toContainText('运行手册（更新）')
   await page.getByRole('dialog').first().getByRole('button', { name: '删除目录' }).first().click()
-  await expect(page.getByRole('dialog').last()).toContainText('运行手册')
+  await expect(page.getByRole('dialog').last()).toContainText('运行手册（更新）')
   await page.getByRole('dialog').last().getByRole('button', { name: '删除目录' }).click()
   await expect(page.getByRole('dialog').first()).not.toContainText('运行手册')
   expect(calls).toContain('POST ' + root + '/2/directories')
+  expect(calls).toContain('PATCH ' + root + '/2/directories/5')
   expect(calls).toContain('DELETE ' + root + '/2/directories/5')
 })
