@@ -235,6 +235,15 @@ test('maintainer creates, selects a Meta item, indexes, searches, opens, refresh
   expect(state.unexpected).toEqual([])
 })
 
+test('metadata catalog permission hides the resource picker and does not enumerate sources', async ({ page }) => {
+  const state = await visit(page, [read])
+  await button(page, '水利工程档案').click()
+  await expect(page.getByText('选择文档需要元数据目录读取权限。')).toBeVisible()
+  await expect(page.getByRole('heading', { name: '从元数据目录选择文档' })).toHaveCount(0)
+  expect(state.calls.filter(call => call.includes('/api/v1/meta/'))).toEqual([])
+  expect(state.unexpected).toEqual([])
+})
+
 test('reader cannot index and a denied citation discards prior passages', async ({ page }) => {
   const state = await visit(page, [read, meta])
   await choose(page)
