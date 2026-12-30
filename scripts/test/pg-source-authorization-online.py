@@ -587,6 +587,88 @@ def require(condition, message):
         raise SuiteError(message)
 
 
+def _bounded_metadata_response(payload):
+    """Keep metadata diagnostics useful without publishing data or credentials."""
+    if isinstance(payload, dict):
+        safe = {}
+        for key in ('error_code', 'error', 'state', 'request_id', 'decision_id', 'id',
+                    'total', 'preview_type'):
+            value = payload.get(key)
+            if isinstance(value, (str, int, float, bool)):
+                safe[key] = value if not isinstance(value, str) else value[:160]
+        safe['keys'] = sorted(str(key) for key in payload)[:64]
+        for key in ('data', 'items'):
+            value = payload.get(key)
+            if isinstance(value, list):
+                safe[key] = {'type': 'list', 'count': len(value)}
+            elif isinstance(value, dict):
+                safe[key] = {'type': 'object', 'keys': sorted(str(item) for item in value)[:64]}
+        return safe
+    if isinstance(payload, list):
+        return {'type': 'list', 'count': len(payload)}
+    return {'type': type(payload).__name__}
+
+
+class MetadataBoundaryJournal:
+    """Capture bounded HTTP evidence for one metadata authorization flow."""
+
+    def __init__(self, report, clients):
+        self.report = report
+        self.clients = clients
+        self.originals = []
+
+    @property
+    def boundaries(self):
+        return self.report.setdefault('metadata_access', {}).setdefault('diagnostics', {}).setdefault(
+            'boundaries', [])
+
+    def __enter__(self):
+        for name, client in self.clients:
+            original = client.request
+            self.originals.append((client, original))
+
+            def request(*args, _name=name, _original=original, **kwargs):
+                method = args[0] if len(args) > 0 else kwargs.get('method', '?')
+                url = args[1] if len(args) > 1 else kwargs.get('path', '?')
+                expected = args[2] if len(args) > 2 else kwargs.get('expected', ())
+                body = args[3] if len(args) > 3 else kwargs.get('body')
+                path = urlsplit(str(url)).path
+                record = {'phase': self.report.get('phase', 'unknown'), 'client': _name,
+                          'method': str(method), 'path': path[:240],
+                          'expected_status': sorted(int(value) for value in expected)
+                          if expected else []}
+                if isinstance(body, dict):
+                    record['request_keys'] = sorted(str(key) for key in body)[:64]
+                try:
+                    response = _original(*args, **kwargs)
+                except Exception as exc:
+                    message = str(exc)
+                    match = re.search(r'returned HTTP (\d+) \(([^)]+)\)', message)
+                    if match:
+                        record['status'] = int(match.group(1))
+                        record['error_code'] = match.group(2)[:160]
+                    else:
+                        record['status'] = None
+                        record['error_code'] = type(exc).__name__
+                    record['error'] = message[:240]
+                    self.boundaries.append(record)
+                    raise
+                record['status'] = getattr(response, 'status', None)
+                payload = getattr(response, 'payload', None)
+                if isinstance(payload, dict) and isinstance(payload.get('error_code'), str):
+                    record['error_code'] = payload['error_code'][:160]
+                record['response'] = _bounded_metadata_response(payload)
+                self.boundaries.append(record)
+                return response
+
+            client.request = request
+        return self
+
+    def __exit__(self, *_):
+        for client, original in reversed(self.originals):
+            client.request = original
+
+
 def latency_statistics(samples):
     require(bool(samples) and all(type(value) in (int, float) and math.isfinite(value) and value >= 0
                                   for value in samples), 'latency samples must be finite nonnegative milliseconds')
@@ -2072,6 +2154,38 @@ class Lifecycle:
         return self.operator.request('GET', self.base + '/access_grants' + ('/history' if history else '')
                                      + '?' + urlencode(query), (200,)).payload
 
+    def metadata_entry_snapshot(self, report):
+        diagnostics = report.setdefault('metadata_access', {}).setdefault('diagnostics', {})
+        snapshot = {'stage': 'metadata_access_entry', 'at': datetime.now(timezone.utc).isoformat()}
+        try:
+            active = self.listing(history=True, state='active')
+            snapshot['active_grant_count'] = active.get('total')
+            snapshot['active_grant_status'] = 'ok'
+        except Exception as exc:
+            snapshot['active_grant_status'] = 'error'
+            snapshot['active_grant_error'] = str(exc)[:240]
+        try:
+            facts = REGISTRATION.read_exact_record_authorization_facts(self.operator, self.path)
+            snapshot['authorization_facts_status'] = 'ok'
+            snapshot['authorization_facts'] = {
+                'item_fingerprint_present': isinstance(facts.get('item_fingerprint'), str),
+                'boundary_hash_present': isinstance(facts.get('boundary_hash'), str),
+            }
+        except Exception as exc:
+            snapshot['authorization_facts_status'] = 'error'
+            snapshot['authorization_facts_error'] = str(exc)[:240]
+        try:
+            client = API.GatewayClient(os.environ['META_URL'], '', self.reader.timeout)
+            ready = client.request('GET', '/health/ready', (200,)).payload
+            snapshot['meta_ready_status'] = 'ok'
+            snapshot['meta_ready'] = {key: ready.get(key) for key in
+                                      ('instance_id', 'git_commit', 'build_id', 'registration_state')
+                                      if isinstance(ready.get(key), (str, int, float, bool))}
+        except Exception as exc:
+            snapshot['meta_ready_status'] = 'error'
+            snapshot['meta_ready_error'] = str(exc)[:240]
+        diagnostics.setdefault('snapshots', []).append(snapshot)
+
     def grant_command(self, facts, *, seconds=300, recipient_type='user', recipient_id=None,
                       catalog_path=None, action='read'):
         require(action in {'read', 'metadata_read'}, 'unsupported isolated Grant action')
@@ -2699,6 +2813,14 @@ class Lifecycle:
             'last_node_withdrawal_hides_engine', 'engine_root_natural_expiry_hides_navigation'])
 
     def metadata_access_flow(self, report, business, confirmer):
+        report.setdefault('metadata_access', {}).setdefault('diagnostics', {})
+        self.metadata_entry_snapshot(report)
+        clients = [('reader', self.reader), ('operator', self.operator), ('outsider', self.outsider),
+                   ('business', business)]
+        with MetadataBoundaryJournal(report, clients):
+            return self._metadata_access_flow(report, business, confirmer)
+
+    def _metadata_access_flow(self, report, business, confirmer):
         report['phase'] = 'metadata_access_boundary'
         token = self.reader.token
         context = self.reader.request('GET', '/api/v1/system/auth/context', (200,)).payload
@@ -3380,7 +3502,9 @@ def main():
                                                    cutoff, barrier)
         lifecycle.production_flow(report, cpu_arm=cpu_arm)
         report['result'] = 'passed'
-    except (SuiteError, PREFLIGHT.PreflightError, REGISTRATION.RegistrationError, KeyError, ValueError, TypeError, OSError):
+    except (SuiteError, PREFLIGHT.PreflightError, REGISTRATION.RegistrationError, KeyError, ValueError, TypeError, OSError) as exc:
+        report['failure'] = {'phase': report.get('phase'), 'type': type(exc).__name__,
+                            'message': str(exc)[:240]}
         print('PG source authorization acceptance failed; inspect the bounded phase evidence', file=sys.stderr)
     finally:
         if lifecycle is not None:
