@@ -140,6 +140,7 @@ import { knowledgeSource } from '../api/source'
 import { parseLocatorSafe } from '../../../../common-frontend/basic/src/types/resourceLocator.js'
 import { documentPath, documentPathFromIds } from '../document'
 import { useAuthStore } from '../store/auth'
+import { knowledgeActionMessage } from '../errorMessages'
 
 const props = defineProps({ library: { type: String, required: true } })
 const { t } = useI18n()
@@ -364,8 +365,7 @@ async function execute(action, path, work, onSuccess) {
     if (!scope.current(ticket)) return
     hits.value = []
     failed.value = true
-    const status = error.response?.status
-    message.value = status === 403 ? 'denied' : status === 409 ? 'conflict' : 'error'
+    message.value = knowledgeActionMessage(error)
   } finally {
     if (scope.current(ticket)) busy.value = false
   }
