@@ -367,7 +367,6 @@ START_SPARK_WORKFLOW=false
 START_JUPYTER=false
 START_DUCKDB=false
 
-FRONTEND_MANIFEST="${ROOT_DIR}/console/frontend/src/config/module-manifest.json"
 
 addp_frontend_manifest_rows() {
   python3 "${SCRIPT_DIR}/module-manifest.py" --repository "${ROOT_DIR}" --shell
