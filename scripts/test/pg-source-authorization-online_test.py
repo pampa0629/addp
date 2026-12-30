@@ -3231,6 +3231,8 @@ class MetadataAccessServer(Server):
                 if path.startswith('/api/v1/meta/items/'):
                     matches = [row for row in values if str(row['id']) == path.rsplit('/', 1)[-1]]
                     status, payload = (200, matches[0]) if matches else (404, {'error': 'not found'})
+                    if status == 200:
+                        payload = dict(payload, engine_name='Disposable PostgreSQL')
                 if status not in expected: raise ONLINE.SuiteError('unexpected metadata status')
                 return SimpleNamespace(status=status, payload=payload)
             if '/api/v1/catalog/' in path:
