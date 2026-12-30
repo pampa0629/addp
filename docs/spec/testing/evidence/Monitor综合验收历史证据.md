@@ -41,6 +41,7 @@ Owner 逐请求重认证、历史/本人一次性执行、撤权、父子隔离�
 - Manager 通过 Meta 按引擎和目录路径回填 `item_id=49910`，地址栏随后带上 `item_id=49910`，资源树定位到该 GLB。
 - Manager 预览成功加载 `GLB 文件`，类型为 `mesh_scene`，顶点数 `2,426`，三角形数 `398`，页面存在一个预览 canvas。资源治理状态显示“已发现”和“来源有效”。
 - 成功加载时观测到以下请求均返回 200，包括 `meta/items/by-catalog-path`、`meta/resource-tree`、`manager/preview-state`、`manager/preview`、`manager/resource-actions`、`catalog/entries` 和带 locator、`item_id`、`storage_ref` 的 `manager/storage-stream`。GLB 相关 blob 请求也返回 200。
+- 确定性门禁由 [`monitor-manager-glb-output.spec.js`](../../../monitor/frontend/e2e/monitor-manager-glb-output.spec.js) 覆盖输出按钮、路径 locator、Meta 身份回填和 Manager 预览断言。
 
 首次从 Monitor 导航到 Manager 的短暂观察窗口出现“预览服务暂时不可用”，开发者日志同时记录了加载资源动作能力、预览、节点数据和预览设置的 Axios 错误。随后刷新同一 Manager 地址，Meta 回填和预览请求全部成功，页面无错误或警告，GLB 正常渲染。现有证据支持首次加载存在前端异步竞态或过早观察窗口，尚不足以判定后端预览服务故障。当前运行环境没有可关联到这次 UUID 的 Manager 日志流，旧的本地日志文件也早于本次运行，根因仍待下一次可复现时取证。
 
