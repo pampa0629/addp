@@ -16,6 +16,19 @@ from addp_common.httptrace.client import trace_transport
 MAX_BYTES = 8 * 1024 * 1024
 
 
+class SourceAuthorizationRequired(PermissionError):
+    """The caller can see the catalog item but cannot read its source bytes.
+
+    This distinction is intentionally kept at the SourceReader boundary.  The
+    Knowledge service must not turn a source denial into a generic unavailable
+    response, and it must never retry through another storage adapter.  A
+    caller can use the stable error code to start the System data-read request
+    flow once that public contract is available.
+    """
+
+    error_code = "source_authorization_required"
+
+
 class SourceReader(Protocol):
     async def read(self, *, token: str, locator: str, storage_ref: str, source_format: str) -> bytes: ...
 
@@ -78,6 +91,8 @@ async def _read_stream(
             headers={"Authorization": "Bearer " + token, "Accept-Encoding": "identity"},
         ) as response,
     ):
+        if response.status_code in (401, 403):
+            raise SourceAuthorizationRequired
         response.raise_for_status()
         try:
             size = int(response.headers.get("content-length", "0"))
