@@ -111,7 +111,8 @@ class _MemoryDatabase:
             return _Result()
         if statement.startswith("SELECT generation,engine,item,digest,source_format FROM pdf_generation"):
             tenant, library, *requested = params
-            requested = set(requested)
+            requested = {value for value in requested if isinstance(value, UUID)}
+            format_filter = params[-1] if "source_format=%s" in statement else None
             return _Result(
                 rows=tuple(
                     (row["generation"], row["key"][2], row["key"][3], row["digest"], row["source_format"])
@@ -119,6 +120,7 @@ class _MemoryDatabase:
                     if row["key"][:2] == (tenant, library)
                     and row["state"] == "active"
                     and (not requested or row["generation"] in requested)
+                    and (format_filter is None or row["source_format"] == format_filter)
                 )
             )
         if statement.startswith("SELECT generation FROM pdf_generation"):
@@ -269,7 +271,10 @@ class TestSyntheticPipeline(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await knowledge.search(access, doc, "synthetic"), [])
 
     async def test_library_search_uses_keyword_index_without_inference(self):
+        seen = []
+
         def remote(request):
+            seen.append(request.url.path)
             return httpx.Response(200, headers={"content-length": str(len(PDF))}, content=PDF)
 
         with patch.object(
@@ -300,13 +305,40 @@ class TestSyntheticPipeline(unittest.IsolatedAsyncioTestCase):
             second = await knowledge.link(access, Document(1, 9, 4, 8))
 
             self.assertIsNone(knowledge.inference)
-            hits = await knowledge.search_library(access, 1, 9, "synthetic")
+            # Keep both generations in the index, but make the second one a
+            # different canonical source format. The SQL generation filter
+            # must remove it before indexed parts are loaded.
+            db.rows[second]["source_format"] = "markdown"
+            hits = await knowledge.search_library(access, 1, 9, "synthetic", source_format="pdf")
 
             self.assertEqual(
                 {(hit.citation.document.item, hit.citation.generation) for hit in hits},
-                {(7, first), (8, second)},
+                {(7, first)},
             )
-            self.assertEqual([hit.text for hit in hits], ["synthetic knowledge", "synthetic knowledge"])
+            self.assertEqual([hit.text for hit in hits], ["synthetic knowledge"])
+            # A library search is scoped to every active generation in the
+            # library, while a withdrawn source must fail closed before any
+            # indexed plaintext is delivered. It must not reopen the source
+            # object merely to perform this request-bound permission check.
+            self.assertEqual(
+                seen,
+                [
+                    "/api/v1/system/knowledge/source-stream",
+                    "/api/v1/system/knowledge/source-stream",
+                ],
+            )
+            access.revoked = True
+            self.assertEqual(
+                await knowledge.search_library(access, 1, 9, "synthetic", source_format="pdf"),
+                [],
+            )
+            self.assertEqual(
+                seen,
+                [
+                    "/api/v1/system/knowledge/source-stream",
+                    "/api/v1/system/knowledge/source-stream",
+                ],
+            )
 
     async def test_search_rejects_unbound_candidate_before_loading_plaintext(self):
         seen = []
