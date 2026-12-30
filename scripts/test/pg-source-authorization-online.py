@@ -2813,7 +2813,10 @@ class Lifecycle:
             'last_node_withdrawal_hides_engine', 'engine_root_natural_expiry_hides_navigation'])
 
     def metadata_access_flow(self, report, business, confirmer):
-        report.setdefault('metadata_access', {}).setdefault('diagnostics', {})
+        metadata = report.setdefault('metadata_access', {})
+        metadata.setdefault('direct', {})
+        metadata.setdefault('catalog', {})
+        metadata.setdefault('diagnostics', {})
         self.metadata_entry_snapshot(report)
         clients = [('reader', self.reader), ('operator', self.operator), ('outsider', self.outsider),
                    ('business', business)]
@@ -2824,7 +2827,12 @@ class Lifecycle:
         report['phase'] = 'metadata_access_boundary'
         token = self.reader.token
         context = self.reader.request('GET', '/api/v1/system/auth/context', (200,)).payload
-        evidence = report['metadata_access'] = {'direct': {}, 'catalog': {}}
+        # Keep the bounded entry snapshot and HTTP boundary journal installed by
+        # metadata_access_flow.  Replacing the whole mapping here loses the
+        # first failing request and leaves Hosted reports with empty evidence.
+        evidence = report.setdefault('metadata_access', {})
+        evidence['direct'] = {}
+        evidence['catalog'] = {}
         facts = REGISTRATION.read_exact_record_authorization_facts(self.operator, self.path)
         require(self.listing(history=True, state='active')['total'] == 0, 'metadata scenario requires no current Grant')
         hidden_metadata_list(self.reader, self.engine)

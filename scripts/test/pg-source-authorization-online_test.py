@@ -3383,6 +3383,35 @@ class PGMetadataAccessTest(unittest.TestCase):
         self.assertEqual(snapshot['meta_ready_status'], 'error')
         self.assertNotIn('private-password', json.dumps(report))
 
+    def test_metadata_flow_preserves_entry_and_boundary_diagnostics_on_failure(self):
+        server = MetadataAccessServer()
+        life = FixtureLifecycle(server.client('operator'), server.client('reader'), 3, 2, '33',
+            {'department': '41', 'project_group': '51'}, server.client('outsider'), server.client('coordinator'),
+            server.client('login'), 'external-online-consumer', 'private-password')
+        report = {'checks': [], 'principals': {'operator': '35'},
+                  'catalog_approval': {'entry_id': server.entry_id}}
+        reader = server.client('reader')
+        original = reader.request
+        def fail_at_context(method, url, expected, body=None, **kwargs):
+            if url.endswith('/auth/context'):
+                raise ONLINE.SuiteError(
+                    'GET /api/v1/system/auth/context returned HTTP 503 (authorization_facts_unavailable)')
+            return original(method, url, expected, body, **kwargs)
+        reader.request = fail_at_context
+        life.reader = reader
+        with patch.dict(ONLINE.os.environ, {'META_URL': 'http://127.0.0.1:1'}, clear=False), \
+             patch.object(ONLINE.REGISTRATION, 'read_exact_record_authorization_facts',
+                          side_effect=lambda actor, path: server.facts(path)):
+            with self.assertRaises(ONLINE.SuiteError):
+                life.metadata_access_flow(report, server.client('business'), '36')
+        diagnostics = report['metadata_access']['diagnostics']
+        self.assertEqual(len(diagnostics['snapshots']), 1)
+        self.assertEqual(diagnostics['boundaries'][0]['status'], 503)
+        self.assertEqual(diagnostics['boundaries'][0]['error_code'], 'authorization_facts_unavailable')
+        self.assertEqual(report['metadata_access']['direct'], {})
+        self.assertEqual(report['metadata_access']['catalog'], {})
+        self.assertNotIn('private-password', json.dumps(report))
+
 
 class PGPersistentNodeScopeTest(unittest.TestCase):
     def run_scope(self, fault=None):
