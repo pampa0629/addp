@@ -26,6 +26,8 @@ const knowledgeSourceAuthorizationRequiredCode = "source_authorization_required"
 
 const knowledgeSourceUnavailableCode = "source_unavailable"
 
+const knowledgeSourceResultTooLargeCode = "result_too_large"
+
 type knowledgeSourceStreamReader interface {
 	ObserveCurrentSourceRead(ctx context.Context, credential string, request engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
 }
@@ -212,7 +214,7 @@ func (h *KnowledgeSourceStreamHandler) Stream(c *gin.Context) {
 		return
 	}
 	if int64(len(content)) > h.limit() {
-		respondKnowledgeSourceUnavailable(c)
+		respondKnowledgeSourceResultTooLarge(c)
 		return
 	}
 	c.Header("Cache-Control", "no-store")
@@ -245,6 +247,18 @@ func respondKnowledgeSourceUnavailable(c *gin.Context) {
 	code := knowledgeSourceUnavailableCode
 	c.JSON(http.StatusServiceUnavailable, IAMErrorResponse{
 		Error:     commoni18n.T(c, sysi18n.MsgEngineCatalogEngineUnavailable),
+		ErrorCode: &code,
+	})
+}
+
+// respondKnowledgeSourceResultTooLarge reuses ADDP's stable result_too_large
+// contract for a source body that exceeds the bounded stream response. The
+// source is available, but this endpoint deliberately refuses to return a
+// partial document.
+func respondKnowledgeSourceResultTooLarge(c *gin.Context) {
+	code := knowledgeSourceResultTooLargeCode
+	c.JSON(http.StatusRequestEntityTooLarge, IAMErrorResponse{
+		Error:     commoni18n.T(c, sysi18n.MsgKnowledgeSourceTooLarge),
 		ErrorCode: &code,
 	})
 }
