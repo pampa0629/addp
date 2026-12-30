@@ -331,6 +331,11 @@ class Query(Body):
     query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1024)]
 
 
+class SearchQuery(Query):
+    limit: Annotated[int, Field(default=20, ge=1, le=20)]
+    offset: Annotated[int, Field(default=0, ge=0)]
+
+
 class Revision(BaseModel):
     generation: UUID
 
@@ -1333,12 +1338,14 @@ async def search_text(library: ID, engine: ID, item: ID, body: Query, ctx: Curre
         "每个候选仍会逐库复核成员关系、Meta 可见性、Security 投影和版本状态。 | "
         "Search active generations in all readable libraries of the current tenant. "
         "Every candidate is rechecked against library membership, Meta visibility, "
-        "Security projection and generation state."
+        "Security projection and generation state. Use limit (1-20) and offset for paging."
     ),
 )
-async def search_tenant(body: Query, ctx: Current) -> list[TenantPassage]:
+async def search_tenant(body: SearchQuery, ctx: Current) -> list[TenantPassage]:
     await ctx.access.require_permission(KNOWLEDGE_LIBRARY_READ)
-    hits = await ctx.service.search_tenant(ctx.access, ctx.access.user.tenant_id, body.query)
+    hits = await ctx.service.search_tenant(
+        ctx.access, ctx.access.user.tenant_id, body.query, body.limit, body.offset
+    )
     return [
         TenantPassage(
             generation=h.citation.generation,
@@ -1361,11 +1368,17 @@ async def search_tenant(body: Query, ctx: Current) -> list[TenantPassage]:
     "/{library}/search",
     openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
     summary="检索知识库 | Search a library",
-    description="在当前知识库的有效版本中检索，并返回文档身份和引用位置。 | Search active generations in a readable library and return document identities with citations.",
+    description=(
+        "在当前知识库的有效版本中检索，并返回文档身份和引用位置。支持 limit（1-20）和 offset 分页。 | "
+        "Search active generations in a readable library and return document identities with citations. "
+        "Use limit (1-20) and offset for paging."
+    ),
 )
-async def search_library(library: ID, body: Query, ctx: Current) -> list[LibraryPassage]:
+async def search_library(library: ID, body: SearchQuery, ctx: Current) -> list[LibraryPassage]:
     await ctx.access.library(library, False)
-    hits = await ctx.service.search_library(ctx.access, ctx.access.user.tenant_id, library, body.query)
+    hits = await ctx.service.search_library(
+        ctx.access, ctx.access.user.tenant_id, library, body.query, body.limit, body.offset
+    )
     return [
         LibraryPassage(
             generation=h.citation.generation,
