@@ -10,6 +10,7 @@ import (
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/engine/plugin"
 	sharedauth "github.com/addp/common/middleware/auth"
+	commoni18n "github.com/addp/common/middleware/i18n"
 	"github.com/addp/common/resourcetree"
 	"github.com/addp/system/internal/engineaccess"
 	"github.com/addp/system/internal/middleware"
@@ -19,6 +20,8 @@ import (
 )
 
 const knowledgeSourceStreamMaxBytes int64 = 64 << 20
+
+const knowledgeSourceAuthorizationRequiredCode = "source_authorization_required"
 
 type knowledgeSourceStreamReader interface {
 	ObserveCurrentSourceRead(ctx context.Context, credential string, request engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
@@ -38,7 +41,10 @@ func RegisterKnowledgeSourceStreamRoutes(api *gin.RouterGroup, runtime *IAMRunti
 	if err != nil {
 		return err
 	}
-	permission, err := middleware.NewIAMPermissionGuard(engineaccess.ManagerPreviewReadPermission)
+	// Knowledge can run without the Manager module. Catalog visibility is the
+	// prerequisite for this endpoint, while the actual source Grant remains
+	// enforced by ObserveCurrentSourceRead below.
+	permission, err := middleware.NewIAMPermissionGuard(engineaccess.MetaCatalogReadPermission)
 	if err != nil {
 		return err
 	}
@@ -101,7 +107,7 @@ func (h *KnowledgeSourceStreamHandler) Stream(c *gin.Context) {
 		return
 	}
 	if _, err := h.observe.ObserveCurrentSourceRead(c.Request.Context(), credential, engineaccess.SourceReadCheckRequest{Targets: []plugin.EngineCatalogPath{target}}); err != nil {
-		respondIAMError(c, err)
+		respondKnowledgeSourceStreamObservationError(c, err)
 		return
 	}
 	_, tenantID, _, err := iamTenantActor(c)
@@ -128,7 +134,7 @@ func (h *KnowledgeSourceStreamHandler) Stream(c *gin.Context) {
 	// observation authorizes the locator, while this second observation closes
 	// the revoke-between-check-and-use window at the actual content boundary.
 	if _, err := h.observe.ObserveCurrentSourceRead(c.Request.Context(), credential, engineaccess.SourceReadCheckRequest{Targets: []plugin.EngineCatalogPath{target}}); err != nil {
-		respondIAMError(c, err)
+		respondKnowledgeSourceStreamObservationError(c, err)
 		return
 	}
 	stream, err := reader.OpenContent(c.Request.Context(), plugin.ConnectionInfo(engine.ConnectionInfo), target, plugin.ReadOptions{})
@@ -149,6 +155,23 @@ func (h *KnowledgeSourceStreamHandler) Stream(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	c.Header("Content-Disposition", "inline")
 	c.Data(http.StatusOK, http.DetectContentType(content), content)
+}
+
+// respondKnowledgeSourceStreamObservationError preserves the stable error code
+// used by Knowledge to offer a source-read request. A forbidden observation
+// means the caller can see the catalog item but the current source grant does
+// not cover it. Other failures retain System's normal error mapping and never
+// expose a request action as a substitute for an unavailable control plane.
+func respondKnowledgeSourceStreamObservationError(c *gin.Context, err error) {
+	if !errors.Is(err, commonapi.ErrForbidden) {
+		respondIAMError(c, err)
+		return
+	}
+	code := knowledgeSourceAuthorizationRequiredCode
+	c.JSON(http.StatusForbidden, IAMErrorResponse{
+		Error:     commoni18n.T(c, commoni18n.MsgForbidden),
+		ErrorCode: &code,
+	})
 }
 
 func (h *KnowledgeSourceStreamHandler) limit() int64 {
