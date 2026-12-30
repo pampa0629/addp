@@ -32,6 +32,28 @@ class BatchSource:
     relative_path: str
     source_digest: str
 
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, object]) -> "BatchSource":
+        """Decode one public batch entry without accepting implicit coercions.
+
+        The API boundary must carry the exact Meta item identity, relative
+        library path and source digest. Authorization and digest derivation
+        remain the caller's responsibility, while this adapter keeps malformed
+        payloads out of the planner and preserves its existing validation.
+        """
+
+        if not isinstance(payload, Mapping):
+            raise TypeError("batch source payload must be an object")
+        required = ("item", "relative_path", "source_digest")
+        missing = [name for name in required if name not in payload]
+        if missing:
+            raise ValueError("batch source payload is missing " + ", ".join(missing))
+        return cls(
+            item=payload["item"],
+            relative_path=payload["relative_path"],
+            source_digest=payload["source_digest"],
+        )
+
     def __post_init__(self) -> None:
         if type(self.item) is not int or self.item <= 0:
             raise ValueError("item must be a positive integer")
@@ -61,6 +83,24 @@ class BatchPlan:
     tenant: int
     library: int
     entries: tuple[BatchSource, ...]
+
+    def to_payload(self) -> dict[str, object]:
+        """Serialize a deterministic plan for a future batch status API."""
+
+        return {
+            "tenant": self.tenant,
+            "library": self.library,
+            "entries": [
+                {
+                    "item": entry.item,
+                    "relative_path": entry.relative_path,
+                    "source_digest": entry.source_digest,
+                    "idempotency_key": entry.idempotency_key,
+                }
+                for entry in self.entries
+            ],
+            "directory_paths": [list(path) for path in self.directory_paths],
+        }
 
     @property
     def directory_paths(self) -> tuple[tuple[str, ...], ...]:
@@ -182,6 +222,24 @@ def build_batch_plan(tenant: int, library: int, sources: Iterable[BatchSource]) 
     if not entries:
         raise ValueError("batch must contain at least one source")
     return BatchPlan(tenant=tenant, library=library, entries=entries)
+
+
+def build_batch_plan_from_payload(
+    tenant: int, library: int, payload: Iterable[Mapping[str, object]]
+) -> BatchPlan:
+    """Build a plan from the JSON entries accepted by a future public API.
+
+    This is intentionally only a typed planning boundary. It does not read
+    Meta, grant source access, create directories or start indexing work.
+    """
+
+    if isinstance(payload, (str, bytes, bytearray)):
+        raise TypeError("batch payload must be a list of objects")
+    return build_batch_plan(
+        tenant,
+        library,
+        (BatchSource.from_payload(entry) for entry in payload),
+    )
 
 
 def aggregate_batch_state(
