@@ -2212,7 +2212,7 @@ onUnmounted(resetDeletionDialog)
 const availableAuthorizationTabs = computed(() => {
   if (selectedEngine.value?.doris_source_id != null) return []
   const tabs = []
-  if (['create', 'read', 'revoke'].some(action => authStore.hasPermission(`system.engine_access_grant.${action}`))) tabs.push('data-authorization')
+  if (['create', 'read', 'revoke', 'approve'].some(action => authStore.hasPermission(`system.engine_access_grant.${action}`))) tabs.push('data-authorization')
   if (['read', 'create', 'revoke'].some(action => authStore.hasPermission(`system.engine_access_delegation.${action}`))) tabs.push('delegations')
   return tabs
 })

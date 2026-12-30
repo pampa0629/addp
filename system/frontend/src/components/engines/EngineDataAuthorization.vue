@@ -6,6 +6,7 @@
         <el-radio-button ref="currentTab" value="current" :disabled="!canReadGrants">{{ t('system.engine.sourceGrants.current') }}</el-radio-button>
         <el-radio-button value="history" :disabled="!canReadGrants">{{ t('system.engine.sourceGrants.history') }}</el-radio-button>
         <el-radio-button v-if="canReadGrants && ['postgresql', 'nfs'].includes(engine.engine_type)" value="services" data-testid="service-source-tab">{{ t('system.engine.serviceSources.title') }}</el-radio-button>
+        <el-radio-button v-if="canReviewRequests" value="requests" data-testid="source-read-requests-tab">{{ t('system.engine.sourceReadRequests.tab') }}</el-radio-button>
       </el-radio-group>
     </div>
     <el-alert v-if="workspaceView === 'create'" type="info" :closable="false" show-icon :title="t('system.engine.dataAuthorization.boundary')" />
@@ -49,6 +50,7 @@
       </template>
     </template>
     <EngineServiceSources v-if="workspaceTab === 'services'" :key="authorizationKey" :engine="engine" :adapter="itemAdapter" :ready="authorizationReady && canReadGrants" @busy="grantBusy = $event" />
+    <EngineSourceReadRequests v-else-if="workspaceTab === 'requests'" :engine="engine" :authorization-ready="authorizationReady" />
     <EngineSourceGrants v-else :engine="engine" :authorization-key="authorizationKey" :authorization-ready="authorizationReady" :target-ready="directRequirements.length > 0 && directRequirements.every(row => ['complete', 'node'].includes(basisState(row.catalog_path)))" :view="workspaceView" :list-mode="workspaceTab === 'history' ? 'history' : 'current'" :requirements="directRequirements" :catalog-adapter="itemAdapter" :scope-adapter="adapter" @busy="grantBusy = $event" @close="closeGrant" @issued="reloadAfterGrant" />
   </section>
 </template>
@@ -63,11 +65,13 @@ import { grantReadLimit, independentGrantBinding } from '../../utils/independent
 import { approvalPathLabel, approvalTargetsEqual, approvalTargetFromSelection, isApprovalTarget, isApprovalNode, approvalScopeContains, createApprovalCatalogAdapter, createMixedApprovalCatalogAdapter } from '../../utils/engineApprovalCatalog'
 import EngineServiceSources from './EngineServiceSources.vue'
 import EngineSourceGrants from './EngineSourceGrants.vue'
+import EngineSourceReadRequests from './EngineSourceReadRequests.vue'
 
 const props = defineProps({ engine: { type: Object, required: true }, authorizationKey: { type: String, required: true }, authorizationReady: Boolean })
 const auth = useAuthStore(), { t } = useI18n()
 const canGrant = computed(() => auth.hasPermission('system.engine_access_grant.create'))
 const canReadGrants = computed(() => auth.hasPermission('system.engine_access_grant.read'))
+const canReviewRequests = computed(() => auth.hasPermission('system.engine_access_grant.approve'))
 const workspaceTab = ref('current'), nodeRecursions = ref({})
 const workspaceView = computed(() => workspaceTab.value === 'create' ? 'create' : 'list')
 const currentTab = ref(null)
@@ -86,6 +90,9 @@ const basisState = path => path?.segments ? basisStates.value[basisKey(path)] ||
 const basisTag = path => ({ complete: 'success', failed: 'danger', incomplete: 'warning', needs_refresh: 'warning', missing: 'warning' }[basisState(path)] || 'info')
 const operating = computed(() => selecting.value || grantBusy.value)
 const busy = computed(() => !props.authorizationReady || operating.value)
+watch([canReviewRequests, canReadGrants], ([canReview, canRead]) => {
+  if (canReview && !canRead && workspaceTab.value !== 'requests') workspaceTab.value = 'requests'
+}, { immediate: true })
 // Health polling replaces the engine projection every ten seconds. Keep
 // navigation stable unless one of its actual inputs changes; authorization
 // identity and availability continue to be checked by the session boundary.

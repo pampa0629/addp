@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ import (
 type sourceReadRequestService interface {
 	CreateSourceReadRequest(context.Context, engineaccess.SourceReadRequestInput) (*engineaccess.SourceReadRequestResult, error)
 	GetSourceReadRequest(context.Context, engineaccess.Actor, uuid.UUID) (*engineaccess.SourceReadRequest, error)
+	ListSourceReadRequests(context.Context, engineaccess.Actor, *int64, string, int, int) ([]engineaccess.SourceReadRequest, int64, error)
 	CancelSourceReadRequest(context.Context, engineaccess.Actor, uuid.UUID, iam.AuditMetadata) (*engineaccess.SourceReadRequest, error)
 	ApproveSourceReadRequest(context.Context, engineaccess.SourceReadRequestDecisionInput) (*engineaccess.SourceReadRequestDecisionResult, error)
 	RejectSourceReadRequest(context.Context, engineaccess.SourceReadRequestDecisionInput) (*engineaccess.SourceReadRequestDecisionResult, error)
@@ -39,18 +41,20 @@ type CreateSourceReadRequestRequest struct {
 }
 
 type SourceReadRequestResponse struct {
-	RequestID       string  `json:"request_id"`
-	EngineID        string  `json:"engine_id"`
-	ItemID          string  `json:"item_id"`
-	LibraryID       *string `json:"library_id,omitempty"`
-	Locator         string  `json:"locator"`
-	Purpose         string  `json:"purpose"`
-	Reason          string  `json:"reason"`
-	RequestedAction string  `json:"requested_action"`
-	ExpiryMode      string  `json:"expiry_mode"`
-	Status          string  `json:"status"`
-	RequestedAt     string  `json:"requested_at"`
-	UpdatedAt       string  `json:"updated_at"`
+	RequestID             string  `json:"request_id"`
+	EngineID              string  `json:"engine_id"`
+	ItemID                string  `json:"item_id"`
+	LibraryID             *string `json:"library_id,omitempty"`
+	Locator               string  `json:"locator"`
+	Purpose               string  `json:"purpose"`
+	Reason                string  `json:"reason"`
+	RequestedAction       string  `json:"requested_action"`
+	ExpiryMode            string  `json:"expiry_mode"`
+	Status                string  `json:"status"`
+	RequestedAt           string  `json:"requested_at"`
+	UpdatedAt             string  `json:"updated_at"`
+	RequesterPrincipalID  string  `json:"requester_principal_id,omitempty"`
+	RequesterMembershipID string  `json:"requester_membership_id,omitempty"`
 }
 
 type DecideSourceReadRequestRequest struct {
@@ -91,6 +95,7 @@ func RegisterSourceReadRequestRoutes(api *gin.RouterGroup, runtime *IAMRuntime, 
 	}
 	decisionRoutes.POST("/:request_id/approve", grantCreate, grantApprove, handler.Approve)
 	decisionRoutes.POST("/:request_id/reject", grantApprove, handler.Reject)
+	decisionRoutes.GET("", grantApprove, handler.List)
 	return nil
 }
 
@@ -228,6 +233,83 @@ func (h *SourceReadRequestHandler) Cancel(c *gin.Context) {
 	c.JSON(http.StatusOK, mapSourceReadRequest(*row))
 }
 
+// List godoc
+// @Summary 查看待办理的源数据读取申请 | List source-read requests for fulfillment
+// @Description 仅返回当前租户的申请摘要，不读取原件、不返回凭据。需要源授权办理权限，可按引擎和状态筛选。 | Returns request summaries for the current tenant only. It performs no source IO and returns no credentials. Requires source-access approval permission and supports engine and status filters.
+// @Tags 源数据读取申请 | Source Data Read Requests
+// @Produce json
+// @Security BearerAuth
+// @Param engine_id query string false "引擎编号 | Engine ID"
+// @Param status query string false "申请状态 | Request status" Enums(pending,approved,rejected,expired,cancelled)
+// @Param page query int false "页码 | Page" default(1)
+// @Param page_size query int false "每页条数 | Page size" default(20) maximum(100)
+// @Success 200 {object} object{data=[]SourceReadRequestResponse,total=int64,page=int,page_size=int,total_pages=int} "申请摘要 | Request summaries"
+// @Failure 400,401,403,500 {object} IAMErrorResponse "请求失败 | Request failed"
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["system.engine_access_grant.approve"]
+// @Router /source-read-requests [get]
+func (h *SourceReadRequestHandler) List(c *gin.Context) {
+	actor, err := engineDelegationActor(c)
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	query, err := url.ParseQuery(c.Request.URL.RawQuery)
+	if err != nil {
+		respondIAMError(c, commonapi.ErrBadRequest)
+		return
+	}
+	page, size := 1, 20
+	var engineID *int64
+	status := ""
+	for key, values := range query {
+		if len(values) != 1 {
+			respondIAMError(c, commonapi.ErrBadRequest)
+			return
+		}
+		switch key {
+		case "engine_id":
+			value, parseErr := parseIAMDecimalID(values[0])
+			if parseErr != nil {
+				respondIAMError(c, parseErr)
+				return
+			}
+			engineID = &value
+		case "status":
+			status = values[0]
+		case "page", "page_size":
+			value, parseErr := strconv.Atoi(values[0])
+			if parseErr != nil || value < 1 || value > 100 {
+				respondIAMError(c, commonapi.ErrBadRequest)
+				return
+			}
+			if key == "page" {
+				page = value
+			} else {
+				size = value
+			}
+		default:
+			respondIAMError(c, commonapi.ErrBadRequest)
+			return
+		}
+	}
+	rows, total, err := h.service.ListSourceReadRequests(c.Request.Context(), actor, engineID, status, page, size)
+	if err != nil {
+		respondSourceReadRequestError(c, err)
+		return
+	}
+	data := make([]SourceReadRequestResponse, 0, len(rows))
+	for _, row := range rows {
+		data = append(data, mapSourceReadRequest(row))
+	}
+	totalPages := 0
+	if total > 0 {
+		totalPages = int((total + int64(size) - 1) / int64(size))
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, gin.H{"data": data, "total": total, "page": page, "page_size": size, "total_pages": totalPages})
+}
+
 func parseSourceReadRequestDecision(c *gin.Context) (uuid.UUID, string, bool) {
 	id, err := uuid.Parse(c.Param("request_id"))
 	if err != nil || id == uuid.Nil || id.String() != c.Param("request_id") {
@@ -345,6 +427,8 @@ func mapSourceReadRequest(row engineaccess.SourceReadRequest) SourceReadRequestR
 		LibraryID: libraryID, Locator: row.SourceLocator, Purpose: row.Purpose, Reason: row.Reason,
 		RequestedAction: row.RequestedAction, ExpiryMode: row.ExpiryMode, Status: row.Status,
 		RequestedAt: row.RequestedAt.UTC().Format(time.RFC3339Nano), UpdatedAt: row.UpdatedAt.UTC().Format(time.RFC3339Nano),
+		RequesterPrincipalID:  strconv.FormatInt(row.RequesterPrincipalID, 10),
+		RequesterMembershipID: strconv.FormatInt(row.RequesterMembershipID, 10),
 	}
 }
 
