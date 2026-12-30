@@ -343,6 +343,19 @@ func TestPrivateFileWorkerDispatchRecoveryAndCapacity(t *testing.T) {
 				if !ok {
 					t.Fatal("private terminal result missing")
 				}
+				if scenario == "native-failure" || scenario == "parameter-failure" {
+					runtimeStatus, ok := result["runtime_status"].(map[string]interface{})
+					if !ok || runtimeStatus["status"] != "failed" {
+						t.Fatalf("structured Runtime failure was not retained: %#v", result["runtime_status"])
+					}
+					wantCode := "EXECUTION_FAILED"
+					if scenario == "parameter-failure" {
+						wantCode = "INVALID_PARAMS"
+					}
+					if runtimeStatus["error_code"] != wantCode {
+						t.Fatalf("wrong Runtime failure code: %#v", runtimeStatus)
+					}
+				}
 				logs, err := plugin.DecodeWorkflowExecutionLogs(result["logs"])
 				if err != nil || len(logs) != 1 {
 					t.Fatalf("private terminal lost recorded logs: %v", err)

@@ -319,7 +319,12 @@ func (s *ExecutionService) executePrivateFileWorkflow(ctx context.Context, item 
 	}
 	result := commonModels.JSONMap{}
 	message := ""
-	if status != nil && (err == nil || publishing) {
+	// Keep the terminal Runtime observation even when the Owner detects a
+	// follow-up error (for example while validating a failed Runtime response).
+	// Without this, a Runtime that already reported a structured failure is
+	// persisted as a generic "no diagnostic" execution and the caller cannot
+	// distinguish invalid inputs, authorization, or an engine failure.
+	if status != nil {
 		result["logs"] = status.Logs
 		raw := map[string]interface{}{"status": status.Status, "error_code": status.ErrorCode}
 		if status.Diagnostic != nil {
