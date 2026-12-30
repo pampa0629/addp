@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/addp/common/engine/plugin"
+	gitplugin "github.com/addp/common/engine/plugins/git"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/models"
 	metaRepo "github.com/addp/meta/internal/repository"
@@ -13,6 +14,24 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestCatalogPathKeySeparatesGitRefsWithSameDisplayPath(t *testing.T) {
+	branch := gitplugin.DirectoryPath(gitplugin.RefPath(91, []string{"group"}, "demo", gitplugin.KindBranch, "main"), "docs")
+	tag := gitplugin.DirectoryPath(gitplugin.RefPath(91, []string{"group"}, "demo", gitplugin.KindTag, "main"), "docs")
+	if branch.StringPath() != tag.StringPath() {
+		t.Fatalf("fixture display paths differ: %q vs %q", branch.StringPath(), tag.StringPath())
+	}
+	if catalogPathKey(branch) == catalogPathKey(tag) {
+		t.Fatal("structured scan keys must preserve branch/tag identity")
+	}
+	plan := &fileScanPlan{catalogDirectories: map[string]*fileDirectoryPlan{
+		catalogPathKey(branch): {key: catalogPathKey(branch), path: "docs", catalogPath: branch},
+		catalogPathKey(tag):    {key: catalogPathKey(tag), path: "docs", catalogPath: tag},
+	}}
+	if got := plan.directoryKeyForPhysicalPath("docs", plan.catalogDirectories[catalogPathKey(tag)]); got != catalogPathKey(tag) {
+		t.Fatalf("directory key = %q, want tag key", got)
+	}
+}
 
 func (s *FilesystemCatalogRuntime) scanDirectoryForTest(ctx context.Context, reader plugin.ContentReadableProvider, provider plugin.EngineCatalogProvider, conn plugin.ConnectionInfo, resource *commonModels.Engine, tenant uint, path string, node *models.MetaNode, _ bool, term, depth string, force bool) (int, scanflow.ExtractionCounts, error) {
 	if scanflow.FileProgressFrom(ctx) == nil {
