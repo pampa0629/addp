@@ -103,6 +103,15 @@ describe('Console navigation bridge', () => {
     expect(iframeSource).toContain('allow="clipboard-write; clipboard-read; fullscreen"')
   })
 
+  it('shows a retryable degradation state when a module iframe cannot load', () => {
+    const iframeSource = readFileSync(new URL('../src/components/portal/PortalIframe.vue', import.meta.url), 'utf8')
+    const portalSource = readFileSync(new URL('../src/views/Portal.vue', import.meta.url), 'utf8')
+    expect(iframeSource).toContain('@error="handleError"')
+    expect(iframeSource).toContain('当前模块暂时不可用，前端服务未就绪，请稍后重试。')
+    expect(iframeSource).toContain("emit('retry')")
+    expect(portalSource).toContain('@retry="handleIframeRetry"')
+  })
+
   it('places configuration management under the System navigation group', () => {
     const configSource = readFileSync(new URL('../src/config/portalConfig.js', import.meta.url), 'utf8')
     expect(configSource).not.toContain("key: 'configuration'")

@@ -367,6 +367,19 @@ START_SPARK_WORKFLOW=false
 START_JUPYTER=false
 START_DUCKDB=false
 
+
+addp_frontend_manifest_rows() {
+  python3 "${SCRIPT_DIR}/module-manifest.py" --repository "${ROOT_DIR}" --shell
+}
+
+addp_enable_all_frontends() {
+  local key flag port_var directory health_path
+  while IFS=$'\t' read -r key flag port_var directory health_path; do
+    [ -n "$key" ] || continue
+    printf -v "$flag" '%s' true
+  done < <(addp_frontend_manifest_rows) || return 1
+}
+
 enable_single_module_common_dependencies() {
   START_SYSTEM_BACKEND=true
   START_META_BACKEND=true
@@ -379,28 +392,7 @@ enable_single_module_common_dependencies() {
   # as well.  Starting only the selected module frontend leaves the Console
   # menu visible while its other iframe targets have no listener, producing a
   # blank page after a restart.
-  START_SYSTEM_FRONTEND=true
-  START_MANAGER_FRONTEND=true
-  START_META_FRONTEND=true
-  START_TRANSFER_FRONTEND=true
-  START_ORCHESTRATOR_FRONTEND=true
-  START_DEVELOP_FRONTEND=true
-  START_SERVICE_FRONTEND=true
-  START_MONITOR_FRONTEND=true
-  START_AGENT_FRONTEND=true
-  START_INFERENCE_FRONTEND=true
-  START_STANDARD_FRONTEND=true
-  START_MODEL_FRONTEND=true
-  START_QUALITY_FRONTEND=true
-  START_SECURITY_FRONTEND=true
-  START_ASSET_FRONTEND=true
-  START_KNOWLEDGE_FRONTEND=true
-  START_ONEMAP_FRONTEND=true
-  START_ONTOLOGY_FRONTEND=true
-  START_CATALOG_FRONTEND=true
-  START_WORKBENCH_FRONTEND=true
-  START_PORTAL_FRONTEND=true
-  START_GRAPH_FRONTEND=true
+  addp_enable_all_frontends || exit 1
 }
 
 # 根据选择的模块设置启动标志
@@ -683,6 +675,13 @@ else
       START_META_WORKER=false
     fi
   fi
+fi
+
+# The shared manifest is the authority for the complete Console frontend set.
+# Keep the explicit backend/runtime selection above, but never let a new
+# frontend silently disappear from a full or scoped Console startup.
+if [ "$START_ALL" = true ] || { [ "$EXACT_PROCESS" = false ] && [ "$SELECTED_MODULE" = "console" ]; }; then
+  addp_enable_all_frontends || exit 1
 fi
 
 if [ "$START_ALL" = true ] || [ "$START_AI_WORKFLOW" = true ]; then
@@ -2530,107 +2529,23 @@ ensure_node_modules() {
 # ============================================================
 # 并发启动所有前端服务（Bash 3.2 兼容）
 # ============================================================
-# 检查是否有任何前端需要启动
-if [ "$START_KNOWLEDGE_FRONTEND" = true ] || [ "$START_ONEMAP_FRONTEND" = true ] || [ "$START_ONTOLOGY_FRONTEND" = true ] || [ "$START_CONSOLE" = true ] || [ "$START_SYSTEM_FRONTEND" = true ] || [ "$START_MANAGER_FRONTEND" = true ] || [ "$START_META_FRONTEND" = true ] || [ "$START_TRANSFER_FRONTEND" = true ] || [ "$START_ORCHESTRATOR_FRONTEND" = true ] || [ "$START_DEVELOP_FRONTEND" = true ] || [ "$START_SERVICE_FRONTEND" = true ] || [ "$START_MONITOR_FRONTEND" = true ] || [ "$START_STANDARD_FRONTEND" = true ] || [ "$START_MODEL_FRONTEND" = true ] || [ "$START_QUALITY_FRONTEND" = true ] || [ "$START_SECURITY_FRONTEND" = true ] || [ "$START_CATALOG_FRONTEND" = true ] || [ "$START_ASSET_FRONTEND" = true ] || [ "$START_PORTAL_FRONTEND" = true ] || [ "$START_AGENT_FRONTEND" = true ] || [ "$START_GRAPH_FRONTEND" = true ] || [ "$START_WORKBENCH_FRONTEND" = true ] || [ "$START_INFERENCE_FRONTEND" = true ]; then
-  # 动态构建前端配置（格式：名称:端口:目录）
-  # 使用普通数组而非关联数组（兼容 Bash 3.2）
-  FRONTEND_CONFIGS=()
-
-  if [ "$START_KNOWLEDGE_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("knowledge:${KNOWLEDGE_FE_PORT}:knowledge/frontend")
+# The manifest is validated before any frontend process is touched.  A missing
+# entry is a startup error instead of a silent Console iframe failure.
+python3 "${SCRIPT_DIR}/module-manifest.py" --repository "${ROOT_DIR}" --check || exit 1
+FRONTEND_CONFIGS=()
+while IFS=$'\t' read -r name flag port_var dir health_path; do
+  [ -n "$name" ] || continue
+  if [ "${!flag:-false}" = true ]; then
+    port="${!port_var:-}"
+    [ -n "$port" ] || { echo "✗ ${port_var} 未解析" >&2; exit 1; }
+    FRONTEND_CONFIGS+=("${name}:${port}:${dir}:${health_path}")
   fi
+done < <(addp_frontend_manifest_rows)
 
-  if [ "$START_ONEMAP_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("onemap:${ONEMAP_FE_PORT}:onemap/frontend")
-  fi
-
-  if [ "$START_ONTOLOGY_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("ontology:${ONTOLOGY_FE_PORT}:ontology/frontend")
-  fi
-
-  if [ "$START_CONSOLE" = true ]; then
-    FRONTEND_CONFIGS+=("console:${CONSOLE_FE_PORT}:console/frontend")
-  fi
-
-  if [ "$START_SYSTEM_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("system:${SYSTEM_FE_PORT}:system/frontend")
-  fi
-
-  if [ "$START_MANAGER_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("manager:${MANAGER_FE_PORT}:manager/frontend")
-  fi
-
-  if [ "$START_META_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("meta:${META_FE_PORT}:meta/frontend")
-  fi
-
-  if [ "$START_TRANSFER_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("transfer:${TRANSFER_FE_PORT}:transfer/frontend")
-  fi
-
-  if [ "$START_ORCHESTRATOR_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("orchestrator:${ORCHESTRATOR_FE_PORT}:orchestrator/frontend")
-  fi
-
-  if [ "$START_DEVELOP_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("develop:${DEVELOP_FE_PORT}:develop/frontend")
-  fi
-
-  if [ "$START_SERVICE_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("service:${SERVICE_FE_PORT}:service/frontend")
-  fi
-
-  if [ "$START_MONITOR_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("monitor:${MONITOR_FE_PORT}:monitor/frontend")
-  fi
-
-  if [ "$START_STANDARD_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("standard:${STANDARD_FE_PORT}:standard/frontend")
-  fi
-
-  if [ "$START_MODEL_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("model:${MODEL_FE_PORT}:model/frontend")
-  fi
-
-  if [ "$START_QUALITY_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("quality:${QUALITY_FE_PORT}:quality/frontend")
-  fi
-
-  if [ "$START_SECURITY_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("security:${SECURITY_FE_PORT}:security/frontend")
-  fi
-
-  if [ "$START_CATALOG_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("catalog:${CATALOG_FE_PORT}:catalog/frontend")
-  fi
-
-  if [ "$START_WORKBENCH_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("workbench:${WORKBENCH_FE_PORT}:workbench/frontend")
-  fi
-
-  if [ "$START_ASSET_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("asset:${ASSET_FE_PORT}:asset/frontend")
-  fi
-
-  if [ "$START_PORTAL_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("portal:${PORTAL_FE_PORT}:portal/frontend")
-  fi
-
-  if [ "$START_AGENT_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("agent:${AGENT_FE_PORT}:agent/frontend")
-  fi
-
-  if [ "$START_GRAPH_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("graph:${GRAPH_FE_PORT}:graph/frontend")
-  fi
-
-  if [ "$START_INFERENCE_FRONTEND" = true ]; then
-    FRONTEND_CONFIGS+=("inference:${INFERENCE_FE_PORT}:inference/frontend")
-  fi
-
+if [ "${#FRONTEND_CONFIGS[@]}" -gt 0 ]; then
   printf '本次前端清单:'
   for config in "${FRONTEND_CONFIGS[@]}"; do
-    IFS=':' read -r name port dir <<< "$config"
+    IFS=':' read -r name port dir health_path <<< "$config"
     printf ' %s(%s)' "$name" "$port"
   done
   printf '\n'
@@ -2643,7 +2558,7 @@ if [ "$START_KNOWLEDGE_FRONTEND" = true ] || [ "$START_ONEMAP_FRONTEND" = true ]
 
 # 并发启动所有前端
 for config in "${FRONTEND_CONFIGS[@]}"; do
-  IFS=':' read -r name port dir <<< "$config"
+  IFS=':' read -r name port dir health_path <<< "$config"
 
   # 检查前端服务是否已在运行
   if check_service_running "${name}-frontend" "$port"; then
@@ -2677,13 +2592,13 @@ echo "并发检查本次前端清单的就绪状态..."
 MAX_WAIT=60
 HEALTH_CHECK_PIDS=()
 for config in "${FRONTEND_CONFIGS[@]}"; do
-  IFS=':' read -r name port dir <<< "$config"
+  IFS=':' read -r name port dir health_path <<< "$config"
 
   (
     pid=$(grep "^${name}:" "$FRONTEND_PID_FILE" | cut -d: -f2)
     require_started_process "$name" "$pid"
     WAIT_COUNT=0
-    until curl -fsS "http://${FRONTEND_HEALTH_HOST}:${port}" > /dev/null 2>&1; do
+    until curl -fsS "http://${FRONTEND_HEALTH_HOST}:${port}${health_path}" > /dev/null 2>&1; do
       require_started_process "$name" "$pid"
       sleep 1
       WAIT_COUNT=$((WAIT_COUNT + 1))
