@@ -155,9 +155,9 @@ bash scripts/dev/keepalive.sh start -system
 bash scripts/dev/keepalive.sh restart -all
 ```
 
-**退出行为**: 退出清理复用本次命令的模块参数，调用带相同范围的 `scripts/dev/stop.sh`。例如 `keepalive.sh start -knowledge` 退出时只停止 Knowledge，其他已运行模块继续保活。无参数启动会显式按 `-all` 清理。`Ctrl+C` 和 TERM 会触发该清理。
+**退出行为**: `Ctrl+C` 属于显式中断，会按本次命令的模块范围调用 `scripts/dev/stop.sh`。宿主回收、TERM 或脚本异常退出时只释放生命周期锁并保留已托管服务，避免 Codex 会话结束造成页面全部离线。需要停止时显式执行 `scripts/dev/stop.sh`，该请求会排入当前 keepalive 并由持有者安全执行。无参数启动的显式中断范围为 `-all`。
 
-**生命周期锁**: 整个托管周期持续持有 `.dev-state/lifecycle.lock`，退出清理后才释放。已有 keepalive 持锁时，外部 `start.sh -<module>` 或 `restart.sh -<module>` 会进入 `.dev-state/lifecycle-requests` 请求队列，由 keepalive 所有者串行执行并同步返回结果；外部 `stop.sh` 仍拒绝接管。锁的所有权与继承规则见[生命周期规范](../../docs/spec/addp开发服务生命周期与构建身份规范.md#一生命周期互斥)。
+**生命周期锁**: 整个托管周期持有 `.dev-state/lifecycle.lock`。宿主回收时释放锁但不停止服务。已有 keepalive 持锁时，外部 `start.sh`、`restart.sh` 或 `stop.sh` 会进入 `.dev-state/lifecycle-requests` 请求队列，由 keepalive 所有者串行执行并同步返回结果。失效锁会先原子隔离到 `.dev-state/lifecycle-stale/`，再允许新的持有者接管，不会因为残留目录长期阻塞，也不会自动停止现有进程。锁的所有权与继承规则见[生命周期规范](../../docs/spec/addp开发服务生命周期与构建身份规范.md#一生命周期互斥)。
 
 **已有 keepalive 下追加模块**: keepalive 已经保活整套环境时，可以直接执行 `bash scripts/dev/start.sh -ai-workflow` 或 `bash scripts/dev/restart.sh -ai-workflow`。命令不会夺取锁或停止未选模块，而是等待现有 keepalive 串行执行目标模块。请求失败会返回目标脚本的原始退出码和输出，keepalive 退出或 TERM 清理期间到达的请求不会伪装成成功。
 

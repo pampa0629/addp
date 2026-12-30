@@ -8,6 +8,9 @@ source "${SCRIPT_DIR}/../utils/colors.sh"
 cd "${ROOT_DIR}"
 source "${SCRIPT_DIR}/lifecycle-lock.sh"
 source "${SCRIPT_DIR}/ports.sh"
+if addp_delegate_keepalive_operation stop "$@"; then
+  exit "${ADDP_LIFECYCLE_DELEGATED_RESULT:-1}"
+fi
 addp_acquire_lifecycle_lock stop "$@"
 
 STOP_ALL=true

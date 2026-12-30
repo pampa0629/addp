@@ -442,7 +442,7 @@ addp_delegate_keepalive_operation() {
   # the owner's lock.
   [ "${ADDP_LIFECYCLE_REQUEST_PROCESSING:-0}" = 1 ] && return 1
   case "$operation" in
-    start|restart) ;;
+    start|restart|stop) ;;
     *) return 1 ;;
   esac
 
@@ -451,9 +451,13 @@ addp_delegate_keepalive_operation() {
   [ -d "$lock_dir" ] && [ -f "$metadata_file" ] || return 1
   [ "$(addp_read_lifecycle_lock_field operation "$metadata_file")" = keepalive ] || return 1
 
-  local owner_pid
+  local owner_pid owner_start_token current_start_token
   owner_pid=$(addp_read_lifecycle_lock_field pid "$metadata_file")
   [ -n "$owner_pid" ] && ps -p "$owner_pid" >/dev/null 2>&1 || return 1
+  owner_start_token=$(addp_read_lifecycle_lock_field pid_start "$metadata_file")
+  [ -n "$owner_start_token" ] || return 1
+  current_start_token=$(addp_lifecycle_process_start_token "$owner_pid")
+  [ -n "$current_start_token" ] && [ "$current_start_token" = "$owner_start_token" ] || return 1
   if [ "$owner_pid" = "${ADDP_LIFECYCLE_OWNER_PID:-}" ] &&
      addp_process_is_descendant_of "$$" "$owner_pid"; then
     return 1
@@ -502,7 +506,7 @@ addp_process_keepalive_requests() {
     rm -f "$request_dir/pending"
     operation=$(cat "$request_dir/operation" 2>/dev/null || true)
     case "$operation" in
-      start|restart) ;;
+      start|restart|stop) ;;
       *) printf '2\n' > "$request_dir/result"; continue ;;
     esac
     : > "$request_dir/stdout"
@@ -516,7 +520,23 @@ addp_process_keepalive_requests() {
     exit_code=$?
     set -e
     printf '%s\n' "$exit_code" > "$request_dir/result"
+    if [ "$operation" = stop ] && [ "$exit_code" -eq 0 ]; then
+      ADDP_KEEPALIVE_STOP_REQUESTED=1
+    fi
   done
+}
+
+addp_quarantine_stale_lifecycle_lock() {
+  local lock_dir="$1" state_dir="$2" reason="$3" stamp stale_dir
+  stamp="$(date -u '+%Y%m%dT%H%M%SZ')-${$}-${RANDOM}"
+  stale_dir="$state_dir/lifecycle-stale/$stamp"
+  mkdir -p "${stale_dir%/*}" || return 1
+  if mv "$lock_dir" "$stale_dir" 2>/dev/null; then
+    printf '%s\n' "$reason" > "$stale_dir/quarantined_reason"
+    echo "⚠️ 已将失效生命周期锁隔离到 $stale_dir，不会停止现有进程" >&2
+    return 0
+  fi
+  return 1
 }
 
 addp_acquire_lifecycle_lock() {
@@ -549,7 +569,7 @@ addp_acquire_lifecycle_lock() {
   fi
 
   if ! mkdir "$ADDP_LIFECYCLE_LOCK_DIR" 2>/dev/null; then
-    local holder_pid holder_operation holder_args holder_started holder_command holder_workspace holder_start_token current_start_token
+    local holder_pid holder_operation holder_args holder_started holder_command holder_workspace holder_start_token current_start_token stale_reclaimed=0
     holder_pid=$(addp_read_lifecycle_lock_field pid "$ADDP_LIFECYCLE_LOCK_METADATA")
     holder_operation=$(addp_read_lifecycle_lock_field operation "$ADDP_LIFECYCLE_LOCK_METADATA")
     holder_args=$(addp_read_lifecycle_lock_field args "$ADDP_LIFECYCLE_LOCK_METADATA")
@@ -559,33 +579,45 @@ addp_acquire_lifecycle_lock() {
     holder_start_token=$(addp_read_lifecycle_lock_field pid_start "$ADDP_LIFECYCLE_LOCK_METADATA")
 
     if [ -z "$holder_pid" ] || ! [[ "$holder_pid" =~ ^[0-9]+$ ]] || ! ps -p "$holder_pid" >/dev/null 2>&1; then
-      echo "❌ 检测到失效的开发环境生命周期锁：${ADDP_LIFECYCLE_LOCK_DIR}" >&2
-      echo "   原持有进程 PID ${holder_pid:-unknown} 已不存在或记录无效；不会自动删除锁。" >&2
-      echo "   请先确认没有生命周期操作，再由同一工作区的维护者清理该锁目录。" >&2
-      return 1
-    fi
-    if [ -n "$holder_start_token" ]; then
+      addp_quarantine_stale_lifecycle_lock "$ADDP_LIFECYCLE_LOCK_DIR" "$ADDP_LIFECYCLE_STATE_DIR" \
+        "owner_pid=${holder_pid:-unknown}; owner process is absent" || {
+          echo "❌ 检测到失效的开发环境生命周期锁，但无法原子隔离：${ADDP_LIFECYCLE_LOCK_DIR}" >&2
+          return 1
+        }
+      stale_reclaimed=1
+    elif [ -n "$holder_start_token" ]; then
       current_start_token=$(addp_lifecycle_process_start_token "$holder_pid")
       if [ -z "$current_start_token" ] || [ "$current_start_token" != "$holder_start_token" ]; then
-        echo "❌ 检测到 PID 已被复用的失效生命周期锁：${ADDP_LIFECYCLE_LOCK_DIR}" >&2
-        echo "   记录 PID ${holder_pid} 的启动时间为 ${holder_start_token}，当前为 ${current_start_token:-unknown}。" >&2
-        echo "   不会自动删除锁或停止任何服务，请先确认原生命周期操作已结束。" >&2
-        return 1
+        addp_quarantine_stale_lifecycle_lock "$ADDP_LIFECYCLE_LOCK_DIR" "$ADDP_LIFECYCLE_STATE_DIR" \
+          "owner_pid=$holder_pid; recorded_start=$holder_start_token; current_start=${current_start_token:-unknown}" || {
+            echo "❌ 检测到 PID 已被复用的失效生命周期锁，但无法原子隔离：${ADDP_LIFECYCLE_LOCK_DIR}" >&2
+            return 1
+          }
+        stale_reclaimed=1
       fi
     fi
 
-    if [ -z "$holder_start_token" ]; then
-      echo "❌ 生命周期锁缺少 PID 启动身份，拒绝执行 ${operation} 以避免误杀存活服务。" >&2
+    if [ "$stale_reclaimed" -eq 0 ]; then
+      if [ -z "$holder_start_token" ]; then
+        echo "❌ 生命周期锁缺少 PID 启动身份，拒绝执行 ${operation} 以避免误杀存活服务。" >&2
+        return 1
+      fi
+
+      echo "❌ ADDP 开发环境正在执行生命周期操作，拒绝并行执行 ${operation}" >&2
+      echo "   当前操作: ${holder_operation:-unknown} ${holder_args:-}" >&2
+      echo "   持有进程: ${holder_pid:-unknown}" >&2
+      echo "   开始时间: ${holder_started:-unknown}" >&2
+      echo "   持有命令: ${holder_command:-unknown}" >&2
+      echo "   工作树: ${holder_workspace:-unknown}" >&2
       return 1
     fi
+  fi
 
-    echo "❌ ADDP 开发环境正在执行生命周期操作，拒绝并行执行 ${operation}" >&2
-    echo "   当前操作: ${holder_operation:-unknown} ${holder_args:-}" >&2
-    echo "   持有进程: ${holder_pid:-unknown}" >&2
-    echo "   开始时间: ${holder_started:-unknown}" >&2
-    echo "   持有命令: ${holder_command:-unknown}" >&2
-    echo "   工作树: ${holder_workspace:-unknown}" >&2
-    return 1
+  if [ ! -d "$ADDP_LIFECYCLE_LOCK_DIR" ]; then
+    mkdir "$ADDP_LIFECYCLE_LOCK_DIR" 2>/dev/null || {
+      echo "❌ 生命周期锁在失效锁隔离后被其他操作占用，请稍后重试 ${operation}" >&2
+      return 1
+    }
   fi
 
   ADDP_LIFECYCLE_OWNER_PID="$$"

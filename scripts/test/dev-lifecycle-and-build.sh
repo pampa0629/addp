@@ -121,8 +121,11 @@ for name in ('keepalive.sh', 'lifecycle-lock.sh'):
 )
 (dev / 'stop.sh').write_text(
     '#!/bin/bash\n'
-    'printf "%s\\n" "$*" > "$ROOT_DIR/stop-args"\n'
     'source "$ROOT_DIR/scripts/dev/lifecycle-lock.sh"\n'
+    'if addp_delegate_keepalive_operation stop "$@"; then\n'
+    '  exit "${ADDP_LIFECYCLE_DELEGATED_RESULT:-1}"\n'
+    'fi\n'
+    'printf "%s\\n" "$*" > "$ROOT_DIR/stop-args"\n'
     'addp_acquire_lifecycle_lock stop "$@"\n'
 )
 for path in (dev / 'start.sh', dev / 'stop.sh'):
@@ -130,7 +133,7 @@ for path in (dev / 'start.sh', dev / 'stop.sh'):
 
 env = dict(os.environ, ROOT_DIR=str(root), PATH=os.environ['PATH'])
 
-def run_keepalive(*args):
+def run_keepalive(signal_number, expected_code, *args):
     process = subprocess.Popen(
         ['bash', str(dev / 'keepalive.sh'), *args], cwd=root, env=env,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -145,34 +148,92 @@ def run_keepalive(*args):
         process.kill()
         stdout, stderr = process.communicate()
         raise AssertionError(('keepalive did not invoke start', stdout, stderr))
-    os.killpg(process.pid, signal.SIGTERM)
+    os.killpg(process.pid, signal_number)
     stdout, stderr = process.communicate(timeout=5)
-    if process.returncode != 143:
+    if process.returncode != expected_code:
         raise AssertionError(('keepalive exit code changed', process.returncode, stdout, stderr))
-    return (root / 'stop-args').read_text().strip(), stdout, stderr
+    stop_args = (root / 'stop-args').read_text().strip() if (root / 'stop-args').exists() else ''
+    return stop_args, stdout, stderr
 
-scope, stdout, stderr = run_keepalive('start', '-knowledge')
+scope, stdout, stderr = run_keepalive(signal.SIGINT, 130, 'start', '-knowledge')
 assert scope == '-knowledge', (scope, stdout, stderr)
 assert not (root / '.dev-state/lifecycle.lock').exists()
 (root / 'start-args').unlink()
 (root / 'stop-args').unlink()
-scope, stdout, stderr = run_keepalive('start')
+scope, stdout, stderr = run_keepalive(signal.SIGINT, 130, 'start')
 assert scope == '-all', (scope, stdout, stderr)
 assert not (root / '.dev-state/lifecycle.lock').exists()
-print('PASS: keepalive cleanup preserves selected scope and maps default startup to -all')
+assert '显式中断' in stdout, stdout
+
+# A host TERM is a lease/session event, not an explicit stop request. Services
+# must survive while the lock is released for a later owner to take over.
+(root / 'start-args').unlink()
+(root / 'stop-args').unlink()
+scope, stdout, stderr = run_keepalive(signal.SIGTERM, 143, 'start', '-knowledge')
+assert not (root / 'stop-args').exists(), (scope, stdout, stderr)
+assert not (root / '.dev-state/lifecycle.lock').exists(), (scope, stdout, stderr)
+assert '宿主 TERM' in stdout, stdout
+
+# An external stop.sh must delegate to the existing keepalive owner instead of
+# racing for the lifecycle lock or executing a second cleanup concurrently.
+(root / 'start-args').unlink()
+process = subprocess.Popen(
+    ['bash', str(dev / 'keepalive.sh'), 'start', '-knowledge'], cwd=root, env=env,
+    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    start_new_session=True,
+)
+marker = root / 'start-args'
+for _ in range(100):
+    if marker.exists():
+        break
+    time.sleep(.02)
+else:
+    process.kill()
+    raise AssertionError('keepalive did not start for stop delegation')
+stop_process = subprocess.run(
+    ['bash', str(dev / 'stop.sh'), '-knowledge'], cwd=root, env=env,
+    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=5,
+)
+assert stop_process.returncode == 0, (stop_process.returncode, stop_process.stdout, stop_process.stderr)
+stdout, stderr = process.communicate(timeout=5)
+assert process.returncode == 0, (process.returncode, stdout, stderr)
+assert (root / 'stop-args').read_text().strip() == '-knowledge', (stdout, stderr)
+assert not (root / '.dev-state/lifecycle.lock').exists(), (stdout, stderr)
+print('PASS: keepalive cleans only on explicit interrupt, preserves services on host TERM, and releases the lock')
 PY
 }
 
-test_lifecycle_lock_rejects_stale_lock() {
+test_lifecycle_lock_reclaims_dead_owner() {
+  local workspace="${TEST_ROOT}/lock-reclaim"
+  mkdir -p "$workspace/.dev-state/lifecycle.lock"
+  printf 'pid=99999999\noperation=keepalive\nstarted_at=2026-08-13T00:00:00Z\npid_start=missing\n' > "$workspace/.dev-state/lifecycle.lock/owner"
+
+  ROOT_DIR="$workspace" bash -c 'source "$1"; addp_acquire_lifecycle_lock contender; printf "acquired=1\n" > "$ROOT_DIR/acquired"' _ "$LOCK_SCRIPT"
+  [ -f "$workspace/acquired" ] || fail "dead-owner lifecycle lock was not reclaimed"
+  [ ! -d "$workspace/.dev-state/lifecycle.lock" ] || fail "reclaimed lock directory remained"
+  [ "$(find "$workspace/.dev-state/lifecycle-stale" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d " ")" -eq 1 ] || fail "stale lock evidence was not quarantined"
+}
+
+test_lifecycle_lock_reclaims_stale_lock() {
   local workspace="${TEST_ROOT}/lock-stale"
   mkdir -p "$workspace/.dev-state/lifecycle.lock"
   printf 'pid=99999999\noperation=stale\nstarted_at=2026-08-13T00:00:00Z\n' > "$workspace/.dev-state/lifecycle.lock/owner"
 
-  local output
-  if output=$(ROOT_DIR="$workspace" bash -c 'source "$1"; addp_acquire_lifecycle_lock contender' _ "$LOCK_SCRIPT" 2>&1); then
-    fail "stale lock acquisition unexpectedly succeeded"
+  ROOT_DIR="$workspace" bash -c 'source "$1"; addp_acquire_lifecycle_lock contender; printf acquired > "$ROOT_DIR/acquired"' _ "$LOCK_SCRIPT"
+  [ -f "$workspace/acquired" ] || fail "stale lock was not reclaimed"
+  [ ! -d "$workspace/.dev-state/lifecycle.lock" ] || fail "reclaimed stale lock remained"
+  [ "$(find "$workspace/.dev-state/lifecycle-stale" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d " ")" -eq 1 ] || fail "stale lock evidence was not quarantined"
+}
+
+test_keepalive_delegation_rejects_reused_pid() {
+  local workspace="${TEST_ROOT}/keepalive-pid-reuse"
+  mkdir -p "$workspace/.dev-state/lifecycle.lock"
+  printf 'pid=%s\noperation=keepalive\nstarted_at=2026-08-13T00:00:00Z\npid_start=stale-token\n' "$$" > "$workspace/.dev-state/lifecycle.lock/owner"
+
+  if ROOT_DIR="$workspace" bash -c 'source "$1"; addp_delegate_keepalive_operation stop -all' _ "$LOCK_SCRIPT"; then
+    fail "keepalive delegation accepted a PID-reused owner"
   fi
-  [[ "$output" == *"失效的开发环境生命周期锁"* ]] || fail "stale lock error is not explicit: $output"
+  [ ! -d "$workspace/.dev-state/lifecycle-requests" ] || fail "PID-reused owner created a delegated request"
 }
 
 test_atomic_build_does_not_replace_binary_on_failure() {
@@ -3219,6 +3280,7 @@ PY
 test_python_backend_build_identity
 test_python_identity_start_boundary
 test_keepalive_cleanup_preserves_requested_scope
+test_lifecycle_lock_reclaims_dead_owner
 test_frontend_defaults_match_port_registry
 test_build_only_stopped_processes
 test_model3d_python_dependency_sync
@@ -3251,7 +3313,8 @@ test_scoped_restart_preserves_other_services
 test_lifecycle_lock_rejects_concurrent_owner
 test_lifecycle_lock_allows_descendant_inheritance
 test_keepalive_style_cleanup_inherits_and_releases_lock
-test_lifecycle_lock_rejects_stale_lock
+test_lifecycle_lock_reclaims_stale_lock
+test_keepalive_delegation_rejects_reused_pid
 test_source_fingerprint_excludes_workspace_build_caches
 test_atomic_build_rejects_non_workspace_output
 test_parallel_build_wait_propagates_failure
