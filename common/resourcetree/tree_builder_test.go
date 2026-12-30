@@ -1,14 +1,43 @@
 package resourcetree
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	enginePlugin "github.com/addp/common/engine/plugin"
+	gitplugin "github.com/addp/common/engine/plugins/git"
 	commonJSON "github.com/addp/common/jsonmap"
 	"github.com/addp/common/models"
 )
+
+func TestTreeBuilderPreservesStructuredGitCatalogPathFromMetaAttributes(t *testing.T) {
+	path := gitplugin.FilePath(gitplugin.RefPath(77, []string{"group"}, "demo", gitplugin.KindBranch, "feature/api"), "docs/guide.md")
+	attrs := map[string]interface{}{"storage": map[string]interface{}{"catalog_path": path}}
+	itemID := uint(9)
+	item := models.MetaItem{ID: itemID, EngineID: 77, ItemType: "file", Name: "guide.md", FullName: path.StringPath(), Attributes: attrs}
+	nodes := NewTreeBuilder().ConvertMetaItems(&models.Engine{ID: 77, EngineType: gitplugin.Type}, []models.MetaItem{item})
+	if len(nodes) != 1 {
+		t.Fatalf("nodes = %d, want 1", len(nodes))
+	}
+	parsed, err := ParseURI(nodes[0].Locator)
+	if err != nil {
+		t.Fatalf("ParseURI() error = %v", err)
+	}
+	if parsed.CatalogPath == nil || !reflect.DeepEqual(*parsed.CatalogPath, path) {
+		t.Fatalf("catalog path = %#v, want %#v", parsed.CatalogPath, path)
+	}
+}
+
+func TestCatalogPathFromAttributesAcceptsJSONMapSections(t *testing.T) {
+	path := gitplugin.FilePath(gitplugin.RefPath(77, []string{"group"}, "demo", gitplugin.KindBranch, "main"), "README.md")
+	attrs := models.JSONMap{"storage": models.JSONMap{"catalog_path": path}}
+	got, ok := CatalogPathFromAttributes(attrs)
+	if !ok || !reflect.DeepEqual(*got, path) {
+		t.Fatalf("catalog path = %#v, ok=%v, want %#v", got, ok, path)
+	}
+}
 
 func TestConvertNodeType(t *testing.T) {
 	tests := []struct {
