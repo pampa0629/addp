@@ -1,10 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { dirname, resolve } from 'node:path'
 import {
   documentCapabilityFacts,
   isRecognizedDocument,
   isSearchableDocument
 } from '../src/utils/documentCapabilities.mjs'
+
+const basicIndex = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../src/index.js'), 'utf8')
 
 const extracted = format => ({
   metadata: {
@@ -35,6 +40,10 @@ test('uses canonical Meta facts and Common extraction facts', () => {
   })
   assert.equal(isRecognizedDocument(extracted('docx')), true)
   assert.equal(isSearchableDocument(extracted('docx')), true)
+})
+
+test('exports document capability facts from the shared basic entrypoint', () => {
+  assert.match(basicIndex, /export \* from ['"]\.\/utils\/documentCapabilities\.mjs['"]/)
 })
 
 test('fails closed when format facts or extraction are incomplete', () => {
