@@ -46,6 +46,10 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                 db.execute("INSERT INTO library_member(tenant,library,membership) VALUES (1,1,8)")
                 db.execute("UPDATE library_member SET role='editor' WHERE membership=8")
                 db.execute("INSERT INTO library_directory(tenant,library,name) VALUES (1,1,'docs')")
+                db.execute(
+                    "INSERT INTO library_document_directory(tenant,library,engine,item,directory) "
+                    "VALUES (1,1,4,7,1)"
+                )
                 db.execute("INSERT INTO library_join_request(tenant,library,membership) VALUES (1,1,9)")
                 db.execute("DELETE FROM library_member WHERE membership=8")
                 db.execute("UPDATE pdf_generation SET state='retired' WHERE false")
@@ -88,11 +92,11 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                     INSERT INTO library(tenant,name,owner_membership) VALUES (1,'old',7);
                     INSERT INTO library_member(tenant,library,membership) VALUES (1,1,8);
                 """)
-                self.assertEqual(migrate_database(db, schema=schema), 3)
+                self.assertEqual(migrate_database(db, schema=schema), 5)
                 first_history = db.execute(
                     "SELECT version,filename,sha256 FROM schema_migrations ORDER BY version"
                 ).fetchall()
-                self.assertEqual([row[0] for row in first_history], [1, 2, 3])
+                self.assertEqual([row[0] for row in first_history], [1, 2, 3, 4, 5])
                 self.assertEqual(db.execute("SELECT role FROM library_member").fetchone(), ("viewer",))
                 self.assertEqual(db.execute(
                     "SELECT column_default,is_nullable FROM information_schema.columns "
@@ -100,8 +104,8 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                 ).fetchone(), ("'viewer'::text", "NO"))
                 self.assertEqual(db.execute(
                     "SELECT count(*) FROM information_schema.tables WHERE table_schema=current_schema() "
-                    "AND table_name IN ('library_join_request','library_directory')"
-                ).fetchone(), (2,))
+                        "AND table_name IN ('library_join_request','library_directory','library_document_directory')"
+                ).fetchone(), (3,))
                 self.assertEqual(db.execute(
                     "SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() "
                     "AND table_name='pdf_generation' AND column_name='failure_code'"
@@ -119,7 +123,7 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("active", predicate)
                 self.assertNotIn("failed", predicate)
                 self.assertNotIn("retired", predicate)
-                self.assertEqual(migrate_database(db, schema=schema), 3)
+                self.assertEqual(migrate_database(db, schema=schema), 5)
                 self.assertEqual(db.execute(
                     "SELECT version,filename,sha256 FROM schema_migrations ORDER BY version"
                 ).fetchall(), first_history)

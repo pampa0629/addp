@@ -255,6 +255,14 @@ class Directory(BaseModel):
     parent: str | None = None
 
 
+class DirectoryBindingInput(Body):
+    directory: Annotated[int, Field(gt=0, le=2**63 - 1)]
+
+
+class DirectoryBinding(BaseModel):
+    directory: str
+
+
 class MemberInput(Body):
     role: str = Field(pattern="^(viewer|editor)$")
 
@@ -289,6 +297,8 @@ class DocumentSummary(BaseModel):
     format: str = "pdf"
     status: str
     generation: UUID | None = None
+    directory: str | None = None
+    directory_name: str | None = None
 
 
 class DocumentPageInfo(BaseModel):
@@ -624,6 +634,60 @@ async def rename_directory(library: ID, directory: ID, body: DirectoryRename, ct
         raise PermissionError
     return Directory(id=str(row[0]), name=row[1], parent=str(row[2]) if row[2] is not None else None)
 
+@api.put(
+    "/{library}/engines/{engine}/items/{item}/directory",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE),
+    summary="绑定文档目录 | Bind a document directory",
+    description=(
+        "将已关联文档绑定到当前知识库目录，绑定独立于索引版本并在刷新后保留。 | "
+        "Bind a linked document to a directory in this library. The binding survives generation refreshes."
+    ),
+)
+async def bind_directory(
+    library: ID, engine: ID, item: ID, body: DirectoryBindingInput, ctx: Current
+) -> DirectoryBinding:
+    access = ctx.access
+    await access.library(library, True)
+    await access.directory(library, body.directory, True)
+    linked = await (
+        await access.db.execute(
+            """SELECT 1 FROM pdf_generation
+               WHERE tenant=%s AND library=%s AND engine=%s AND item=%s
+                 AND state IN ('building','active') LIMIT 1""",
+            (access.user.tenant_id, library, engine, item),
+        )
+    ).fetchone()
+    if linked is None:
+        raise Conflict("document is not linked")
+    await access.db.execute(
+        """INSERT INTO library_document_directory(tenant,library,engine,item,directory)
+           VALUES (%s,%s,%s,%s,%s)
+           ON CONFLICT (tenant,library,engine,item) DO UPDATE SET directory=EXCLUDED.directory""",
+        (access.user.tenant_id, library, engine, item, body.directory),
+    )
+    return DirectoryBinding(directory=str(body.directory))
+
+
+@api.delete(
+    "/{library}/engines/{engine}/items/{item}/directory",
+    status_code=204,
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE),
+    summary="解除文档目录 | Unbind a document directory",
+    description=(
+        "移除文档的目录归属，不影响原件或索引版本。 | "
+        "Remove a document's directory binding without changing its source or index generation."
+    ),
+)
+async def unbind_directory(library: ID, engine: ID, item: ID, ctx: Current) -> Response:
+    access = ctx.access
+    await access.library(library, True)
+    await access.db.execute(
+        """DELETE FROM library_document_directory
+           WHERE tenant=%s AND library=%s AND engine=%s AND item=%s""",
+        (access.user.tenant_id, library, engine, item),
+    )
+    return Response(status_code=204)
+
 
 @api.delete(
     "/{library}/directories/{directory}",
@@ -643,6 +707,15 @@ async def delete_directory(library: ID, directory: ID, ctx: Current) -> Response
     ).fetchone()
     if children:
         raise Conflict("directory is not empty")
+    documents = await (
+        await access.db.execute(
+            """SELECT 1 FROM library_document_directory
+               WHERE tenant=%s AND library=%s AND directory=%s LIMIT 1""",
+            (access.user.tenant_id, library, directory),
+        )
+    ).fetchone()
+    if documents:
+        raise Conflict("directory contains documents")
     await access.db.execute(
         "DELETE FROM library_directory WHERE tenant=%s AND library=%s AND id=%s",
         (access.user.tenant_id, library, directory),
@@ -691,10 +764,16 @@ async def documents(
             rows = await (
                 await access.db.execute(
                     """
-                    SELECT engine,item,generation,state FROM pdf_generation
-                    WHERE tenant=%s AND library=%s AND state IN ('building','active')
-                      AND (engine,item) > (%s,%s)
-                    ORDER BY engine,item LIMIT %s
+                    SELECT g.engine,g.item,generation,g.state,d.directory,d.name
+                    FROM pdf_generation g
+                    LEFT JOIN library_document_directory b
+                      ON b.tenant=g.tenant AND b.library=g.library
+                     AND b.engine=g.engine AND b.item=g.item
+                    LEFT JOIN library_directory d
+                      ON d.tenant=b.tenant AND d.library=b.library AND d.id=b.directory
+                    WHERE g.tenant=%s AND g.library=%s AND g.state IN ('building','active')
+                      AND (g.engine,g.item) > (%s,%s)
+                    ORDER BY g.engine,g.item LIMIT %s
                     """,
                     (access.user.tenant_id, library, last_engine, last_item, min(limit, 100)),
                 )
@@ -702,8 +781,8 @@ async def documents(
             if not rows:
                 exhausted = True
                 break
-            metadata_by_id = await _visible_meta_items(meta, [item for _, item, _, _ in rows])
-            for engine, item, generation, state in rows:
+            metadata_by_id = await _visible_meta_items(meta, [item for _, item, _, _, _, _ in rows])
+            for engine, item, generation, state, directory, directory_name in rows:
                 last_engine, last_item = engine, item
                 examined += 1
                 try:
@@ -739,6 +818,8 @@ async def documents(
                         format=target["format"],
                         status=state,
                         generation=generation if owner == access.user.tenant_membership_id else None,
+                        directory=str(directory) if directory is not None else None,
+                        directory_name=directory_name,
                     )
                 )
                 generation_by_document[(engine, item)] = generation
@@ -755,9 +836,9 @@ async def documents(
             probe = await (
                 await access.db.execute(
                     """
-                    SELECT 1 FROM pdf_generation
-                    WHERE tenant=%s AND library=%s AND state IN ('building','active')
-                      AND (engine,item) > (%s,%s) LIMIT 1
+                    SELECT 1 FROM pdf_generation g
+                    WHERE g.tenant=%s AND g.library=%s AND g.state IN ('building','active')
+                      AND (g.engine,g.item) > (%s,%s) LIMIT 1
                     """,
                     (access.user.tenant_id, library, last_engine, last_item),
                 )
@@ -1092,6 +1173,14 @@ async def cleanup(ctx, doc):
         return
 
 
+async def clear_directory_binding(ctx, doc):
+    await ctx.access.db.execute(
+        """DELETE FROM library_document_directory
+           WHERE tenant=%s AND library=%s AND engine=%s AND item=%s""",
+        doc.key,
+    )
+
+
 @api.post(
     source,
     status_code=201,
@@ -1276,6 +1365,7 @@ async def open_text_citation(
 async def unlink(library: ID, engine: ID, item: ID, generation: UUID, ctx: Current) -> Response:
     doc = document(ctx, library, engine, item)
     await ctx.service.unlink(ctx.access, doc, generation)
+    await clear_directory_binding(ctx, doc)
     await cleanup(ctx, doc)
     return Response(status_code=204)
 
@@ -1290,6 +1380,7 @@ async def unlink(library: ID, engine: ID, item: ID, generation: UUID, ctx: Curre
 async def unlink_text(library: ID, engine: ID, item: ID, generation: UUID, ctx: Current) -> Response:
     doc = document(ctx, library, engine, item)
     await ctx.service.unlink(ctx.access, doc, generation)
+    await clear_directory_binding(ctx, doc)
     await cleanup(ctx, doc)
     return Response(status_code=204)
 

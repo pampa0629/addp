@@ -35,6 +35,16 @@ CREATE TABLE library_directory (
     CHECK (parent IS NULL OR parent <> id),
     UNIQUE (tenant, library, parent, name)
 );
+CREATE TABLE library_document_directory (
+    tenant bigint NOT NULL,
+    library bigint NOT NULL,
+    engine bigint NOT NULL,
+    item bigint NOT NULL,
+    directory bigint NOT NULL,
+    PRIMARY KEY (tenant, library, engine, item),
+    FOREIGN KEY (tenant, library) REFERENCES library(tenant,id),
+    FOREIGN KEY (tenant, library, directory) REFERENCES library_directory(tenant, library, id)
+);
 CREATE TABLE pdf_generation (
     tenant bigint NOT NULL, library bigint NOT NULL, engine bigint NOT NULL, item bigint NOT NULL,
     FOREIGN KEY (tenant,library) REFERENCES library(tenant,id),
