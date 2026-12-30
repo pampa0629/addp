@@ -190,3 +190,38 @@ func TestDecimalStatsRequireNativeIdentityAndDedicatedCapability(t *testing.T) {
 		})
 	}
 }
+
+func TestDecimalGroupingKeyRemainsClosed(t *testing.T) {
+	const table = "tbl"
+	decimal := datatype.IcebergReadField{
+		TableUUID: table, FieldID: 7, Name: "amount", Type: datatype.FieldTypeDecimal,
+		Decimal: datatype.IcebergDecimal{Precision: 19, Scale: 2},
+	}
+	measure := IcebergMeasure{Op: "sum", Field: &decimal, Alias: "total"}
+	for name, plan := range map[string]IcebergAggregate{
+		"decimal stats": {
+			DecimalStats: IcebergDecimalStatsV1,
+			Keys:         IcebergGroupKeys{decimal},
+			Measures:     []IcebergMeasure{measure},
+		},
+		"integer stats": {
+			IntegerStats: IcebergIntegerStatsV1,
+			Keys:         IcebergGroupKeys{decimal},
+			Measures:     []IcebergMeasure{{Op: "count_rows", Alias: "n"}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if plan.Valid(table, []datatype.IcebergReadField{decimal}) {
+				t.Fatal("Decimal grouping key was accepted")
+			}
+			intent := IcebergReadIntent{
+				TableUUID: table, SourceFields: []datatype.IcebergReadField{decimal},
+				Protection: IcebergProtection{State: IcebergUnmanaged}, Develop: &DevelopQueryReadRequest{},
+				Aggregate: &plan, GroupLimit: 1,
+			}
+			if intent.SourceSchema() != nil {
+				t.Fatal("Decimal grouping key reached the System source proof")
+			}
+		})
+	}
+}

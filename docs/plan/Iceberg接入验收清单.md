@@ -16,7 +16,7 @@
 
 Iceberg 表、DataItem、表 UUID 和快照是独立事实。空表、字段改名、删除后重建、同名换表、追加和旧快照过期都必须重新核对字段 ID、快照和当前 Grant。受保护列变化先拒绝，重新扫描和复核后才可交付。Manager、Develop、Spark、DuckDB 使用表级短时凭据，Notebook 或其他模块不得取得底层凭据。
 
-当前已验 Spark 3.5、DuckDB 1.4.5 的单表读取、撤权后分页/新执行拒绝、字段投影、整数 SUM/AVG、固定快照和部分过滤。Decimal 聚合已完成隔离 Hosted 子阶段取证，整套场景仍受既有 `before-filter` 夹具失败影响，暂不记为整套 Hosted 通过。JOIN、OFFSET、多表、整表未纳管读取、DuckDB 单线程快照等仍按明确边界拒绝或未开放。`make test-common-iceberg-rest` 和 `system-iam-postgres-gate.sh --package engineaccess --test iceberg-read` 是标准入口。
+当前已验 Spark 3.5、DuckDB 1.4.5 的单表读取、撤权后分页/新执行拒绝、字段投影、整数 SUM/AVG、Decimal SUM/AVG、固定快照和部分过滤。Decimal 三列表的 Hosted 整套场景已通过，precision/scale 变化和累加溢出仍由独立原生门禁拒绝，Decimal 表达式和值比较以及 Decimal GROUP BY 继续关闭。JOIN、OFFSET、多表、整表未纳管读取、DuckDB 单线程快照等仍按明确边界拒绝或未开放。`make test-common-iceberg-rest` 和 `system-iam-postgres-gate.sh --package engineaccess --test iceberg-read` 是标准入口。
 
 ## Business 部署与本机观察
 
