@@ -4,9 +4,39 @@
 addp_bounded_docker_query() {
   local timeout_seconds="${ADDP_DOCKER_QUERY_TIMEOUT_SECONDS:-10}"
   local root="${ROOT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
+  local command=(docker "$@")
   [[ "$timeout_seconds" =~ ^[1-9][0-9]*$ ]] || timeout_seconds=10
+  # Unit and release-selection tests may provide a shell-level Docker stub.
+  # Export it only for the bounded child process. Production shells use the
+  # real executable unchanged.
+  if declare -F docker >/dev/null 2>&1; then
+    export -f docker
+    command=(bash -c 'docker "$@"' _ "$@")
+  fi
   python3 "$root/scripts/utils/run-with-timeout.py" \
-    --timeout "$timeout_seconds" -- docker "$@"
+    --timeout "$timeout_seconds" -- "${command[@]}"
+}
+
+# A wedged inventory enumeration may coexist with a verified, already-running
+# PostgreSQL container. In that narrow case, use the persisted actual port and
+# single-container facts instead of aborting an otherwise safe startup. Never
+# infer a provider or accept an unverified container here.
+addp_confirm_saved_postgres_fallback() {
+  local root="$1" saved_port facts mapping
+  [[ "${ADDP_INFRA_DATABASE_PROVIDER:-}" == postgres ]] || return 1
+  [[ -f "$root/.dev-state/ports.env" ]] || return 1
+  saved_port=$(sed -n 's/^POSTGRES_PORT=//p' "$root/.dev-state/ports.env" | head -n 1)
+  [[ "$saved_port" =~ ^[1-9][0-9]{0,4}$ ]] || return 1
+  (( saved_port <= 65535 )) || return 1
+
+  facts=$(addp_bounded_docker_query inspect --format \
+    '{{.State.Running}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}' \
+    addp-postgres) || return 1
+  [[ "$facts" == "true|addp-infra|postgres|$root" ]] || return 1
+
+  mapping=$(addp_bounded_docker_query port addp-postgres 5432/tcp) || return 1
+  grep -Eq "(^|[[:space:]])(127\\.0\\.0\\.1|0\\.0\\.0\\.0):${saved_port}([[:space:]]|$)" <<< "$mapping" || return 1
+  return 0
 }
 
 # Invoke a module's installation commands through its native or Compose launcher.
@@ -88,10 +118,17 @@ addp_select_release_database() {
 # Check the managed project before starting Infra. A full MySQL or OceanBase release
 # manages the other Infra services and connects to its pre-provisioned database.
 addp_select_managed_database() {
-  local inventory service selected=""
+  local root="$1" inventory service selected="" query_status=0
   inventory=$(addp_bounded_docker_query ps -a --filter label=com.docker.compose.project=addp-infra \
-    --filter "label=com.docker.compose.project.working_dir=$1" \
-    --format '{{.Label "com.docker.compose.service"}}') || return 1
+    --filter "label=com.docker.compose.project.working_dir=$root" \
+    --format '{{.Label "com.docker.compose.service"}}') || query_status=$?
+  if [[ "$query_status" -ne 0 ]]; then
+    if [[ "$query_status" -eq 124 ]] && addp_confirm_saved_postgres_fallback "$root"; then
+      echo '⚠️ Docker Infra 容器枚举超时；已用已核实的 addp-postgres 与 .dev-state/ports.env 继续启动' >&2
+      return 0
+    fi
+    return "$query_status"
+  fi
   while IFS= read -r service; do
     case "$service" in postgres|mysql)
       if [[ -n "$selected" ]]; then echo "本工作区有多个平台数据库容器，无法确定升级目标。" >&2; return 1; fi
