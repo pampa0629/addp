@@ -7,6 +7,7 @@ import (
 
 	commonauth "github.com/addp/common/authorization"
 	sharedauth "github.com/addp/common/middleware/auth"
+	"github.com/addp/system/internal/authorization"
 	"github.com/gin-gonic/gin"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -110,5 +111,75 @@ func TestWithdrawMissingFormatReleaseReturnsNotFound(t *testing.T) {
 	response := performModuleRegistryRequest(router, http.MethodDelete, "/format/platform/format-releases/missing?version=1.0.0", "")
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("DELETE missing release status=%d want=%d body=%s", response.Code, http.StatusNotFound, response.Body.String())
+	}
+}
+
+func TestFormatBindingAllowsGeoPythonHostAndRejectsOtherClients(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	for _, statement := range []string{
+		`CREATE TABLE engines (id INTEGER PRIMARY KEY, tenant_id INTEGER, is_builtin BOOLEAN, engine_type TEXT, runtime_registrar TEXT, lifecycle_state TEXT, connection_status TEXT, capabilities TEXT)`,
+		`CREATE TABLE format_plugin_releases (plugin_id TEXT, release_version TEXT, format_id TEXT, manifest_digest TEXT, declaration TEXT, approved BOOLEAN)`,
+		`CREATE TABLE format_plugin_deployments (engine_id INTEGER, format_id TEXT, plugin_id TEXT, release_version TEXT, registrar TEXT)`,
+		`CREATE TABLE format_plugin_activations (tenant_id INTEGER, format_id TEXT, engine_id INTEGER, plugin_id TEXT)`,
+	} {
+		if err := db.Exec(statement).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	const manifest = `{"protocol":"addp.format.table/v1","descriptor":{"id":"geology.well-log-las","version":"1.0.0","format":"well_log_las","data_type":"table","layouts":["single"],"identification":{"extensions":[".las"]}}}`
+	const digest = "sha256:3120c32f53a0b9e40b1891555c9806a653f1487671dd9e1f8e796efc86c5106a"
+	capabilities := `{"extensions":{"format_plugins":[{"plugin_id":"geology.well-log-las","version":"1.0.0","manifest_digest":"` + digest + `","protocol":"addp.format.table/v1"}]}}`
+	if err := db.Exec(`INSERT INTO engines (id,tenant_id,is_builtin,engine_type,runtime_registrar,lifecycle_state,connection_status,capabilities) VALUES (6,NULL,TRUE,'geopython_workflow','addp-geopython','active','online',?)`, capabilities).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO format_plugin_releases (plugin_id,release_version,format_id,manifest_digest,declaration,approved) VALUES (?,?,?,?,?,TRUE)`, "geology.well-log-las", "1.0.0", "well_log_las", digest, manifest).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO format_plugin_deployments (engine_id,format_id,plugin_id,release_version,registrar) VALUES (6,'well_log_las','geology.well-log-las','1.0.0','addp-geopython')`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO format_plugin_activations (tenant_id,format_id,engine_id,plugin_id) VALUES (3,'well_log_las',6,'geology.well-log-las')`).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	actor := testIAMServiceActorContext("tenant", "addp-geopython")
+	actor.Authorization.RoleAssignments = []commonauth.RoleAssignment{{
+		AssignmentID: "91", RoleKey: "tenant.geopython_runtime", Scope: commonauth.AssignmentScope{Type: "tenant", TenantID: actor.Context.TenantID},
+		Permissions: []string{authorization.PermissionSystemEngineDescriptorRead}, SourceType: "bootstrap", ValidFrom: actor.Token.IssuedAt,
+	}}
+	runtime := &IAMRuntime{
+		Authentication: func(c *gin.Context) {
+			if err := sharedauth.SetAuthContextForGin(c, actor); err != nil {
+				t.Fatal(err)
+			}
+			c.Next()
+		},
+		ServiceCredential: func(c *gin.Context) { c.Next() },
+	}
+	router := gin.New()
+	if err := RegisterFormatPluginRoutes(router.Group("/format"), runtime, &FormatPluginHandler{db: db}); err != nil {
+		t.Fatal(err)
+	}
+	response := performModuleRegistryRequest(router, http.MethodGet, "/format/runtime/format-bindings/well_log_las", "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GeoPython binding status=%d want=%d body=%s", response.Code, http.StatusOK, response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), `"engine_id":6`) {
+		t.Fatalf("GeoPython binding response=%s", response.Body.String())
+	}
+
+	unknownClient := "addp-unknown"
+	actor.Client.ClientID = &unknownClient
+	response = performModuleRegistryRequest(router, http.MethodGet, "/format/runtime/format-bindings/well_log_las", "")
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("unknown service client status=%d want=%d body=%s", response.Code, http.StatusForbidden, response.Body.String())
 	}
 }
