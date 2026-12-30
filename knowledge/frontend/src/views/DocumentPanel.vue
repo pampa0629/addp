@@ -211,6 +211,10 @@ const sourceReadRequestStatusText = computed(() => {
   return t('knowledge.sourceReadRequestStatus_' + sourceReadRequestStatusLabel(sourceReadRequestStatus.value))
 })
 function setSourceReadRequestContext(locator, name = '') {
+  if (locator && sourceReadRequestContext.value?.locator && sourceReadRequestContext.value.locator !== locator) {
+    sourceReadRequestId.value = ''
+    sourceReadRequestStatus.value = ''
+  }
   sourceReadRequestContext.value = locator ? { locator, name } : null
 }
 function resetSourceReadRequest() {
