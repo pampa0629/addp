@@ -1,7 +1,10 @@
 package resourcetree
 
 import (
+	"reflect"
 	"testing"
+
+	gitplugin "github.com/addp/common/engine/plugins/git"
 )
 
 func TestParseURI(t *testing.T) {
@@ -593,6 +596,9 @@ func equalResourceLocator(a, b *ResourceLocator) bool {
 	if a.NodeID != nil && *a.NodeID != *b.NodeID {
 		return false
 	}
+	if !reflect.DeepEqual(a.CatalogPath, b.CatalogPath) {
+		return false
+	}
 
 	return true
 }
@@ -622,5 +628,27 @@ func TestLocatorPathSegmentsDecodeExactlyOnce(t *testing.T) {
 				t.Fatalf("round trip changed path: %#v", parsed)
 			}
 		})
+	}
+}
+
+func TestLocatorRoundTripPreservesStructuredGitCatalogPath(t *testing.T) {
+	path := gitplugin.FilePath(gitplugin.RefPath(17, []string{"group", "sub"}, "demo", gitplugin.KindBranch, "main"), "docs/guide.md")
+	original, err := LocatorFromCatalogPath(path, TypeFile, nil, uintPtr(41))
+	if err != nil {
+		t.Fatalf("LocatorFromCatalogPath() error = %v", err)
+	}
+	parsed, err := ParseURI(original.ToURI())
+	if err != nil {
+		t.Fatalf("ParseURI() error = %v", err)
+	}
+	if !equalResourceLocator(original, parsed) {
+		t.Fatalf("structured locator round trip changed value: original=%#v parsed=%#v", original, parsed)
+	}
+	converted, err := EngineCatalogPathFromLocator(gitplugin.CatalogModel(), parsed)
+	if err != nil {
+		t.Fatalf("EngineCatalogPathFromLocator() error = %v", err)
+	}
+	if !reflect.DeepEqual(converted, path) {
+		t.Fatalf("converted catalog path = %#v, want %#v", converted, path)
 	}
 }
