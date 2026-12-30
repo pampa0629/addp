@@ -33,7 +33,12 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from flow import Citation, Document, Knowledge
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from reader import read_pdf
-from source import InternalSourceReader, ManagerSourceReader, UnavailableSourceReader
+from source import (
+    InternalSourceReader,
+    ManagerSourceReader,
+    SourceAuthorizationRequired,
+    UnavailableSourceReader,
+)
 from protection import ProjectionStore
 from registry import readiness, registered
 from search import SearchIndex
@@ -180,6 +185,12 @@ ERRORS = {
     503: ("unavailable", "知识服务暂不可用", "Knowledge service unavailable"),
 }
 
+SOURCE_AUTHORIZATION_ERROR = (
+    "source_authorization_required",
+    "当前账号没有原件读取权限，请向数据授权管理员申请",
+    "The current account cannot read this source. Request read access from a data authorization administrator.",
+)
+
 
 async def failure(request: Request, exc):
     status = 503
@@ -197,7 +208,10 @@ async def failure(request: Request, exc):
         status = 409
     elif isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403, 404):
         status = 403
-    code, zh, en = ERRORS[status]
+    if isinstance(exc, SourceAuthorizationRequired):
+        code, zh, en = SOURCE_AUTHORIZATION_ERROR
+    else:
+        code, zh, en = ERRORS[status]
     message = en if request.headers.get("accept-language", "").lower().startswith("en") else zh
     return JSONResponse({"error": message, "error_code": code}, status_code=status)
 

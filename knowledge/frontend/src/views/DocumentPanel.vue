@@ -49,7 +49,8 @@
     </section>
     <el-dialog v-model="picking" destroy-on-close :title="t('knowledge.choose')" width="min(960px, 96vw)">
       <el-form label-position="top">
-      <ResourceTreePicker v-model="draft" mode="item" :engine-filter="documentEngine" :selectable-filter="selectableDocument"
+      <ResourceTreePicker v-model="draft" mode="item" :engine-filter="documentEngine" :node-filter="documentNodeVisible"
+          :selectable-filter="selectableDocument" search-selectable-only
           engine-multiple select-all-engines-by-default :show-engine-selector="false"
           defer-engine-roots :default-expand-root="false"
           :engine-label="t('knowledge.engine')" :engine-placeholder="t('knowledge.engineHint')"
@@ -157,14 +158,15 @@
 import { computed, ref, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { FolderOpened, Search } from '@element-plus/icons-vue'
-import { ResourceTreePicker, createLatestRequestScope, isDocumentReadableStorageEngine } from '@common-ui'
+import { ResourceTreePicker, createLatestRequestScope, isDocumentReadableStorageEngine, isSearchableDocument } from '@common-ui'
 import DocumentPreview from '@common-ui/components/previews/DocumentPreview.vue'
 import { libraries } from '../api/libraries'
 import { cancelSourceReadRequest, createSourceReadRequest, getSourceReadRequest, knowledgeSource } from '../api/source'
-import { sourceReadAuthorizationRequired, sourceReadRequestStatusLabel } from '../sourceReadRequest'
 import { parseLocatorSafe } from '../../../../common-frontend/basic/src/types/resourceLocator.js'
 import { documentPath, documentPathFromIds } from '../document'
 import { useAuthStore } from '../store/auth'
+import { knowledgeActionMessage } from '../errorMessages'
+import { sourceReadAuthorizationRequired, sourceReadRequestStatusLabel } from '../sourceReadRequest'
 
 const props = defineProps({ library: { type: String, required: true } })
 const { t } = useI18n()
@@ -184,7 +186,11 @@ const sourceReadRequestBusy = ref(false), sourceReadRequestId = ref(''), sourceR
 let previewObjectUrl = ''
 const documentEngine = engine => isDocumentReadableStorageEngine(engine)
 const supportedFormats = new Set(['pdf', 'text', 'markdown'])
-const selectableDocument = (node, { locator }) => ['object', 'file'].includes(locator.type) && supportedFormats.has(node.metadata?.format)
+const documentNodeVisible = (node, { locator }) => {
+  if (!['object', 'file'].includes(locator.type)) return true
+  return isSearchableDocument(node, { readerCapability: facts => supportedFormats.has(facts.format) })
+}
+const selectableDocument = (node, { locator }) => documentNodeVisible(node, { locator })
 const selectionFormat = selection => selection?.resource?.format || selection?.raw?.node?.metadata?.format || 'pdf'
 const previewFormat = node => String(node?.metadata?.format || '').trim().toLowerCase()
 const previewTitleFor = node => node?.label || node?.metadata?.name || t('knowledge.preview')
@@ -222,10 +228,6 @@ function resetSourceReadRequest() {
   sourceReadRequestStatus.value = ''
   sourceReadRequestContext.value = null
 }
-function sourceReadRequestErrorMessage(error) {
-  if (sourceReadAuthorizationRequired(error)) return 'sourceAuthorizationRequired'
-  return null
-}
 async function requestSourceReadAccess() {
   const context = sourceReadRequestContext.value || (selection.value && {
     locator: selection.value.identity?.locator,
@@ -243,8 +245,8 @@ async function requestSourceReadAccess() {
     sourceReadRequestId.value = result.request_id || ''
     sourceReadRequestStatus.value = sourceReadRequestStatusLabel(result.status)
   } catch (error) {
-    const status = error?.response?.data?.error_code
-    sourceReadRequestStatus.value = status === 'source_read_already_granted' ? 'approved' : 'unavailable'
+    const code = error?.response?.data?.error_code
+    sourceReadRequestStatus.value = code === 'source_read_already_granted' ? 'approved' : 'unavailable'
   } finally {
     sourceReadRequestBusy.value = false
   }
@@ -462,13 +464,9 @@ async function execute(action, path, work, onSuccess) {
     if (!scope.current(ticket)) return
     hits.value = []
     failed.value = true
-    const status = error.response?.status
-    const sourceMessage = sourceReadRequestErrorMessage(error)
-    if (sourceMessage) {
-      message.value = sourceMessage
+    message.value = knowledgeActionMessage(error)
+    if (sourceReadAuthorizationRequired(error)) {
       setSourceReadRequestContext(selection.value?.identity?.locator, selection.value?.display?.label)
-    } else {
-      message.value = status === 403 ? 'denied' : status === 409 ? 'conflict' : 'error'
     }
   } finally {
     if (scope.current(ticket)) busy.value = false

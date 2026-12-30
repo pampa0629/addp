@@ -86,6 +86,8 @@ file_mode
 
 DataItem 的授权边界以 repository、ref 类型和名称、文件路径及组成规则为主。commit SHA 和 blob SHA 作为内容版本事实保存。branch 内容更新可以刷新同一资源的当前事实，仓库、ref、路径或组成变化时重新识别并重新核验边界。
 
+ResourceLocator 的扁平 `path` 只承担显示和旧消费者兼容职责。Git 文件还要在 `catalog_path` 中保留完整的 `EngineCatalogPath`，包括每个 segment 的 term、kind 和 name。该结构以 base64url 编码放入 locator URI，System 受控读取和后续 Meta、Manager 消费时以结构化路径为准，避免从文件叶子名称猜测 branch、tag 或 commit。
+
 ## 6. Meta 扫描和内容展示
 
 Basic 扫描保存仓库 native ID、ref、commit SHA、文件路径、blob SHA、文件模式、大小、MIME、扩展名、最近提交时间和特殊文件状态。用户必须明确选择仓库和 ref，扫描不默认展开整个 Git 服务。

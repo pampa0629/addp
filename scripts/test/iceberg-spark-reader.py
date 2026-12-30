@@ -15,7 +15,7 @@ def verify_decimal_stats(spark, lease):
     session.conf.set("spark.sql.ansi.enabled", "true")
     assert session.conf.get("spark.sql.ansi.enabled") == "true"
     page = snapshot_page(session, lease, 0, 6)
-    assert len(page["query"]["rows"]) == 5 and not page["has_more"]
+    assert len(page["query"]["rows"]) == 6 and not page["has_more"]
     iceberg = session._jvm.org.apache.iceberg
     io = iceberg.aws.s3.S3FileIO()
     io.initialize({"client.region": lease["region"], "s3.endpoint": "http://" + lease["endpoint"],
@@ -23,7 +23,7 @@ def verify_decimal_stats(spark, lease):
                    "s3.secret-access-key": lease["secret_key"], "s3.session-token": lease["session_token"]})
     try:
         ops = iceberg.StaticTableOperations(lease["version"]["metadata_location"], io)
-        assert snapshot_upper(ops.current(), io) == 5
+        assert snapshot_upper(ops.current(), io) == 6
         for key, value in (("precision", 20), ("scale", 3)):
             changed = list(lease["field_selection"])
             changed[1] = dict(changed[1], decimal=dict(changed[1]["decimal"], **{key: value}))
@@ -40,9 +40,10 @@ def verify_decimal_stats(spark, lease):
         assert [col.dataType.simpleString() for col in grouped.schema.fields[1::2]] == [
             "decimal(38,2)", "decimal(38,0)", "decimal(38,18)"]
         groups = grouped.collect()
-        assert len(groups) == 3
+        assert len(groups) == 4
         rows = {r[0]: r[1:] for r in groups}
-        assert set(rows) == {"plus", "minus", "nulls"} and rows["nulls"] == (None, 0) * 3
+        assert set(rows) == {"plus", "minus", "nulls", None}
+        assert rows["nulls"] == (None, 0) * 3 and rows[None] == (None, 0) * 3
         assert tuple(frame.where("kind = 'later'").agg(*measures).first()) == (None, 0) * 3
         with localcontext() as ctx:
             ctx.prec = 80
@@ -154,6 +155,23 @@ if sys.argv[1:] == ["verify-runtime"]:
     try:
         verify_integer_stats(spark, leases)
         verify_decimal_stats(spark, leases["decimal"])
+        group_lease = leases["decimal-group"]
+        grouped = snapshot_page(spark, group_lease, 0, group_lease["group_limit"])
+        assert grouped["version"] == group_lease["version"] and not grouped["has_more"]
+        assert grouped["applied_keys"] == [1]
+        assert grouped["applied_measures"] == [
+            {"op": "sum", "field_id": 2, "alias": "total", "decimal_stats": "decimal-stats/v1"},
+            {"op": "avg", "field_id": 2, "alias": "mean", "decimal_stats": "decimal-stats/v1"},
+        ]
+        assert grouped["query"]["columns"] == ["kind", "total", "mean"]
+        assert grouped["query"]["rows"] == [
+            {"kind": "minus", "total": "-2.03", "mean": "-1.015000000000000000"},
+            {"kind": "nulls", "total": None, "mean": None},
+            {"kind": "plus", "total": "2.03", "mean": "1.015000000000000000"},
+            {"kind": None, "total": None, "mean": None},
+        ]
+        assert [field["iceberg"]["field_id"] for field in grouped["query"]["fields"][:1]] == [1]
+        print("Verified Spark native Decimal GROUP BY identity, NULL ordering and exact measures", flush=True)
         page = snapshot_page(spark, leases["current"], 0, 1)
         assert page["query"]["rows"] == [{"name": "A"}] and not page["has_more"]
         assert snapshot_page(spark, leases["current"], 1, 1)["query"]["rows"] == []
@@ -365,7 +383,8 @@ spark.sql("""CREATE TABLE lake.science.decimal_stats
 spark.sql("""INSERT INTO lake.science.decimal_stats VALUES
     ('plus',1.01,9999999999999999999,0.000000000000000001),
     ('minus',-1.01,-9999999999999999999,-0.000000000000000001),
-    ('nulls',NULL,NULL,NULL)""")
+    ('nulls',NULL,NULL,NULL),
+    (CAST(NULL AS STRING),NULL,NULL,NULL)""")
 spark.sql("""INSERT INTO lake.science.decimal_stats VALUES
     ('plus',1.02,9999999999999999999,0),
     ('minus',-1.02,-9999999999999999999,0)""")

@@ -16,7 +16,7 @@
 
 Iceberg 表、DataItem、表 UUID 和快照是独立事实。空表、字段改名、删除后重建、同名换表、追加和旧快照过期都必须重新核对字段 ID、快照和当前 Grant。受保护列变化先拒绝，重新扫描和复核后才可交付。Manager、Develop、Spark、DuckDB 使用表级短时凭据，Notebook 或其他模块不得取得底层凭据。
 
-当前已验 Spark 3.5、DuckDB 1.4.5 的单表读取、撤权后分页/新执行拒绝、字段投影、整数 SUM/AVG、Decimal SUM/AVG、固定快照和部分过滤。Decimal 三列表的 Hosted 整套场景已通过，precision/scale 变化和累加溢出仍由独立原生门禁拒绝，Decimal 表达式和值比较以及 Decimal GROUP BY 继续关闭。JOIN、OFFSET、多表、整表未纳管读取、DuckDB 单线程快照等仍按明确边界拒绝或未开放。`make test-common-iceberg-rest` 和 `system-iam-postgres-gate.sh --package engineaccess --test iceberg-read` 是标准入口。
+当前已验 Spark 3.5、DuckDB 1.4.5 的单表读取、撤权后分页/新执行拒绝、字段投影、整数 SUM/AVG、Decimal SUM/AVG、固定快照和部分过滤。Decimal 三列表的 Hosted 整套场景已通过，precision/scale 变化和累加溢出仍由独立原生门禁拒绝，Decimal 表达式和值比较以及 Develop Decimal GROUP BY 继续关闭，原生 GROUP BY 原型仅在隔离门禁中验证。JOIN、OFFSET、多表、整表未纳管读取、DuckDB 单线程快照等仍按明确边界拒绝或未开放。`make test-common-iceberg-rest` 和 `system-iam-postgres-gate.sh --package engineaccess --test iceberg-read` 是标准入口。
 
 ## Business 部署与本机观察
 
@@ -58,6 +58,12 @@ AWS S3 需单独核准服务端身份、scope、warehouse 前缀和撤权。不�
 | 历史首败 | 保留此前夹具首败，分别是 Spark NULL 谓词未实现、撤权探针使用空 SQL、后续 `before-filter` 基线未适配 Decimal 多应用。修复后的正式 Run 52564871931 和最终 Run 52576901070 均通过，未删除首败证据 | Run [52508733280](https://github.com/pampa0629/addp/actions/runs/52508733280)、[52516635273](https://github.com/pampa0629/addp/actions/runs/52516635273)、[52523187138](https://github.com/pampa0629/addp/actions/runs/52523187138) |
 
 本轮结论是三列 Decimal 表的 DuckDB、Spark SUM/AVG、NULL、空集、冻结精度身份和撤权 403 已取得官方隔离证据。溢出与精度漂移保持为独立原生门禁，产品入口仍拒绝表达式和值比较，未扩大权限或查询语义。
+
+### Decimal GROUP BY 原生原型（Develop 入口关闭）
+
+本阶段只扩展隔离夹具，不开放 Develop 查询入口，也不派 Hosted。Decimal 表按原生字段 ID `kind=1`、`amount=2`、`whole=3`、`tiny=4` 冻结，System handoff 要求 `decimal-stats/v1`、单个分组键 `field_id=1` 和当前快照。DuckDB、Spark 原生原型覆盖单键分组、NULL 分组键、NULL 值分组、`NULLS LAST` 排序、SUM/AVG 精度保持、空集和字段精度/scale 漂移拒绝。System 先用 Security deny 模拟撤权，随后用一次性短租约验证成功兑换，租约复用和错误能力均拒绝。
+
+验证入口为 `make test-common-iceberg-rest`。本轮独立 `TestIcebergReadHandoff` 在真实 Polaris/MinIO 夹具中通过，包含 Decimal 分组 handoff、字段身份和撤权拒绝。完整门禁两次未完成运行时部分，首败分别为 DuckDB spatial 扩展下载 `unexpected EOF` 和 Spark Iceberg JAR 下载 `SSLEOFError`，均发生在对应运行时断言之前，临时容器已清理。
 
 ## 物理分片与逻辑表授权
 

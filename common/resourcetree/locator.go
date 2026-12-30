@@ -1,6 +1,8 @@
 package resourcetree
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -50,6 +52,10 @@ type ResourceLocator struct {
 	Type     ResourceType `json:"type"`              // catalog 术语，不表示内容语义
 	NodeID   *uint        `json:"node_id,omitempty"` // 可选：MetaNode ID
 	ItemID   *uint        `json:"item_id,omitempty"` // 可选：MetaItem ID
+	// CatalogPath preserves provider-specific segment kinds when a flat
+	// ResourceLocator path is ambiguous. Git uses this for namespace/ref/file
+	// paths where the ref kind cannot be inferred from the leaf type.
+	CatalogPath *plugin.EngineCatalogPath `json:"catalog_path,omitempty"`
 }
 
 // LocatorFromFullName 根据 catalog 的 full_name 与资源类型构造标准 ResourceLocator。
@@ -64,6 +70,31 @@ func LocatorFromFullName(engineID uint, engineType, resourceType, fullName strin
 		Type:     ResourceType(resourceType),
 		ItemID:   itemID,
 	}
+}
+
+// LocatorFromCatalogPath builds a URI locator while retaining the provider's
+// structured catalog segments. Path remains available for display and legacy
+// consumers, while CatalogPath is authoritative for reverse conversion.
+func LocatorFromCatalogPath(path plugin.EngineCatalogPath, resourceType ResourceType, nodeID, itemID *uint) (*ResourceLocator, error) {
+	if path.Version != plugin.EngineCatalogPathVersion || path.EngineID == 0 || len(path.Segments) == 0 || path.Segments[0].Term == "" || path.Segments[0].Kind != path.Segments[0].Term {
+		return nil, fmt.Errorf("invalid catalog path")
+	}
+	if resourceType == "" {
+		return nil, fmt.Errorf("resource type is required")
+	}
+	names := make([]string, 0, len(path.Segments)-1)
+	for _, segment := range path.Segments[1:] {
+		if segment.Name == "" {
+			return nil, fmt.Errorf("catalog path segment name is required")
+		}
+		names = append(names, segment.Name)
+	}
+	if nodeID != nil && itemID != nil {
+		return nil, fmt.Errorf("node_id and item_id are mutually exclusive")
+	}
+	copyPath := path
+	copyPath.Segments = append([]plugin.EngineCatalogSegment(nil), path.Segments...)
+	return &ResourceLocator{EngineID: path.EngineID, Path: names, Type: resourceType, NodeID: nodeID, ItemID: itemID, CatalogPath: &copyPath}, nil
 }
 
 // EngineRootLocator 构建引擎根节点的 ResourceLocator URI。
@@ -240,13 +271,29 @@ func ParseURI(uri string) (*ResourceLocator, error) {
 	if nodeID != nil && itemID != nil {
 		return nil, fmt.Errorf("node_id and item_id are mutually exclusive")
 	}
+	var catalogPath *plugin.EngineCatalogPath
+	if encoded := query.Get("catalog_path"); encoded != "" {
+		if len(encoded) > 65536 {
+			return nil, fmt.Errorf("invalid catalog_path")
+		}
+		payload, err := base64.RawURLEncoding.DecodeString(encoded)
+		if err != nil {
+			return nil, fmt.Errorf("invalid catalog_path encoding")
+		}
+		var parsed plugin.EngineCatalogPath
+		if err := json.Unmarshal(payload, &parsed); err != nil || parsed.Version != plugin.EngineCatalogPathVersion || parsed.EngineID != uint(engineID) || len(parsed.Segments) == 0 {
+			return nil, fmt.Errorf("invalid catalog_path")
+		}
+		catalogPath = &parsed
+	}
 
 	return &ResourceLocator{
-		EngineID: uint(engineID),
-		Path:     path,
-		Type:     resType,
-		NodeID:   nodeID,
-		ItemID:   itemID,
+		EngineID:    uint(engineID),
+		Path:        path,
+		Type:        resType,
+		NodeID:      nodeID,
+		ItemID:      itemID,
+		CatalogPath: catalogPath,
 	}, nil
 }
 
@@ -267,6 +314,11 @@ func (r *ResourceLocator) ToURI() string {
 	}
 	if r.ItemID != nil {
 		uri += fmt.Sprintf("&item_id=%d", *r.ItemID)
+	}
+	if r.CatalogPath != nil {
+		if payload, err := json.Marshal(r.CatalogPath); err == nil {
+			uri += "&catalog_path=" + base64.RawURLEncoding.EncodeToString(payload)
+		}
 	}
 	return uri
 }
@@ -334,11 +386,17 @@ func (r *ResourceLocator) ParentPath() *ResourceLocator {
 		parentType = TypeDirectory
 	}
 
-	return &ResourceLocator{
+	result := &ResourceLocator{
 		EngineID: r.EngineID,
 		Path:     parentPath,
 		Type:     parentType,
 	}
+	if r.CatalogPath != nil && len(r.CatalogPath.Segments) > 1 {
+		parentCatalog := *r.CatalogPath
+		parentCatalog.Segments = append([]plugin.EngineCatalogSegment(nil), r.CatalogPath.Segments[:len(r.CatalogPath.Segments)-1]...)
+		result.CatalogPath = &parentCatalog
+	}
+	return result
 }
 
 // Clone 创建 ResourceLocator 的深拷贝
@@ -356,12 +414,19 @@ func (r *ResourceLocator) Clone() *ResourceLocator {
 		iid := *r.ItemID
 		itemID = &iid
 	}
+	var catalogPath *plugin.EngineCatalogPath
+	if r.CatalogPath != nil {
+		copyPath := *r.CatalogPath
+		copyPath.Segments = append([]plugin.EngineCatalogSegment(nil), r.CatalogPath.Segments...)
+		catalogPath = &copyPath
+	}
 
 	return &ResourceLocator{
-		EngineID: r.EngineID,
-		Path:     path,
-		Type:     r.Type,
-		NodeID:   nodeID,
-		ItemID:   itemID,
+		EngineID:    r.EngineID,
+		Path:        path,
+		Type:        r.Type,
+		NodeID:      nodeID,
+		ItemID:      itemID,
+		CatalogPath: catalogPath,
 	}
 }
