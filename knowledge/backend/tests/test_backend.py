@@ -357,6 +357,18 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                 headers={"content-length": str(len(data))},
                 content=data,
             )
+        if host == "meta.invalid" and path == "/api/v1/meta/items/batch":
+            self.meta_item_requests += 1
+            if self.revoke_meta_after and self.meta_item_requests > 1:
+                return httpx.Response(403)
+            item_ids = json.loads(request.content).get("item_ids", [])
+            rows = []
+            for item_id in item_ids:
+                if item_id in (7, 8):
+                    rows.append(item(item_id, "file" if item_id == 8 else "object"))
+                elif item_id == 9:
+                    rows.append(markdown_file_item())
+            return httpx.Response(200, json=rows)
         if host == "meta.invalid" and path.startswith("/api/v1/meta/items/"):
             item_id = int(path.rsplit("/", 1)[-1])
             self.meta_item_requests += 1

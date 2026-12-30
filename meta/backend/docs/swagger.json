@@ -653,6 +653,80 @@
                 ]
             }
         },
+        "/items/batch": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "按数据项 ID 批量获取当前账号可见的元数据结构投影。隐藏或不存在的数据项不出现在响应中，不返回正文、样本、源统计或原始 attributes | Return visible metadata structure projections for a bounded item ID batch. Hidden or absent items are omitted, and no source content, samples, source statistics or raw attributes are returned",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Meta Query"
+                ],
+                "summary": "批量获取数据项详情 | Get item details in a batch",
+                "parameters": [
+                    {
+                        "description": "数据项 ID 列表 | Item IDs",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_meta_internal_models.MetaItemBatchRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "可见数据项 | Visible items",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/github_com_addp_meta_internal_models.MetaItemLite"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "请求参数错误 | Bad request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "401": {
+                        "description": "认证失效 | Invalid credential",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "403": {
+                        "description": "无查询权限 | Query forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "503": {
+                        "description": "授权核验不可用 | Authorization check unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "meta.catalog.read"
+                ]
+            }
+        },
         "/items/by-catalog-path": {
             "get": {
                 "security": [
@@ -6113,6 +6187,17 @@
                 },
                 "item": {
                     "$ref": "#/definitions/github_com_addp_meta_internal_models.MetaItemLite"
+                }
+            }
+        },
+        "github_com_addp_meta_internal_models.MetaItemBatchRequest": {
+            "type": "object",
+            "properties": {
+                "item_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
                 }
             }
         },

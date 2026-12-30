@@ -42,14 +42,18 @@ class _Meta:
         return False
 
     async def get(self, path):
-        return {
+        raise AssertionError(f"single item lookup should not be used: {path}")
+
+    async def get_items_by_ids(self, item_ids):
+        assert item_ids == [7]
+        return [{
             "id": 7,
             "tenant_id": 1,
             "engine_id": 4,
             "item_type": "object",
             "full_name": "business/manual.pdf",
             "attributes": {"item": {"format": "pdf", "data_type": "document", "layout": "single"}},
-        }
+        }]
 
 
 class _Access:

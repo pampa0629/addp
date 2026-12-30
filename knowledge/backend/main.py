@@ -423,6 +423,29 @@ def _decode_document_cursor(settings, cursor, *, user, library, limit):
     return payload["engine"], payload["item"]
 
 
+async def _visible_meta_items(meta, item_ids):
+    """Read a bounded visible item batch from Meta.
+
+    Meta applies the current user's catalog projection once for the batch and
+    omits hidden or missing identities. Knowledge still validates each returned
+    item against its generation's engine and canonical format before use.
+    """
+    ids = list(item_ids)
+    if not ids:
+        return {}
+    if len(ids) > 100 or any(type(item_id) is not int or item_id <= 0 for item_id in ids):
+        raise PermissionError("invalid metadata item batch")
+    response = await meta.get_items_by_ids(ids)
+    if not isinstance(response, list):
+        raise PermissionError("invalid metadata item batch response")
+    result = {}
+    for item in response:
+        if not isinstance(item, dict) or type(item.get("id")) is not int or item["id"] <= 0:
+            raise PermissionError("invalid metadata item batch response")
+        result[item["id"]] = item
+    return result
+
+
 def policy(*permissions):
     return {"x-addp-auth-mode": "permission", "x-addp-required-permissions": list(permissions)}
 
@@ -631,11 +654,14 @@ async def documents(
             if not rows:
                 exhausted = True
                 break
+            metadata_by_id = await _visible_meta_items(meta, [item for _, item, _, _ in rows])
             for engine, item, generation, state in rows:
                 last_engine, last_item = engine, item
                 examined += 1
                 try:
-                    metadata = await meta.get(f"/api/v1/meta/items/{item}")
+                    metadata = metadata_by_id.get(item)
+                    if metadata is None:
+                        continue
                     target = document_target(
                         Document(access.user.tenant_id, library, engine, item),
                         metadata,
@@ -698,9 +724,12 @@ async def documents(
     # longer visible or no longer satisfy the canonical format contract.
     visible: list[DocumentSummary] = []
     async with MetaClient(access.settings.meta_url, user_token=access._token) as final_meta:
+        final_metadata = await _visible_meta_items(final_meta, [candidate.item_id for candidate in output])
         for candidate in output:
             try:
-                metadata = await final_meta.get(f"/api/v1/meta/items/{candidate.item_id}")
+                metadata = final_metadata.get(candidate.item_id)
+                if metadata is None:
+                    continue
                 target = document_target(
                     Document(access.user.tenant_id, library, candidate.engine_id, candidate.item_id),
                     metadata,

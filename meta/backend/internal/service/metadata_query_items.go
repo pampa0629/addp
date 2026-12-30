@@ -193,6 +193,25 @@ func (s *MetadataQueryService) GetItemByID(tenantID, itemID uint) (*models.MetaI
 	return &result, nil
 }
 
+// GetItemsByIDs loads a bounded batch of item identities in one snapshot.
+// Visibility is applied by the handler after this query, using the same
+// current-user projection as the single-item endpoint.
+func (s *MetadataQueryService) GetItemsByIDs(tenantID uint, itemIDs []uint) ([]models.MetaItemLite, error) {
+	if len(itemIDs) == 0 {
+		return []models.MetaItemLite{}, nil
+	}
+	var items []models.MetaItem
+	if err := s.db.Where("tenant_id = ? AND id IN ? AND deleted_at IS NULL", tenantID, itemIDs).
+		Find(&items).Error; err != nil {
+		return nil, fmt.Errorf("failed to query metadata items: %w", err)
+	}
+	result := make([]models.MetaItemLite, len(items))
+	for i, item := range items {
+		result[i] = metaquery.ToMetaItemLite(item)
+	}
+	return result, nil
+}
+
 func (s *MetadataQueryService) GetItemAncestors(tenantID, itemID uint) (*models.MetaItemAncestorsResponse, error) {
 	var item models.MetaItem
 	if err := s.db.Where("tenant_id = ? AND id = ? AND deleted_at IS NULL", tenantID, itemID).First(&item).Error; err != nil {
