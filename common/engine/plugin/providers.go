@@ -62,6 +62,33 @@ type ContentReadableProvider interface {
 	OpenContent(ctx context.Context, connInfo ConnectionInfo, path EngineCatalogPath, opts ReadOptions) (io.ReadCloser, error)
 }
 
+// ContentRevisionProvider lists immutable revisions for an exact content leaf.
+// The provider owns the revision spelling. Callers must use the returned
+// revision identifier when constructing a pinned catalog path for a later read.
+type ContentRevisionProvider interface {
+	StoreProvider
+	ListContentRevisions(ctx context.Context, connInfo ConnectionInfo, path EngineCatalogPath, opts ContentRevisionListOptions) ([]ContentRevision, error)
+}
+
+type ContentRevisionListOptions struct {
+	Limit  int
+	Offset int
+	Ref    string
+}
+
+type ContentRevision struct {
+	Revision       string    `json:"revision"`
+	ParentRevision []string  `json:"parent_revision,omitempty"`
+	AuthorName     string    `json:"author_name,omitempty"`
+	AuthorEmail    string    `json:"author_email,omitempty"`
+	CommitterName  string    `json:"committer_name,omitempty"`
+	CommitterEmail string    `json:"committer_email,omitempty"`
+	Message        string    `json:"message,omitempty"`
+	CommittedAt    time.Time `json:"committed_at,omitempty"`
+	Path           string    `json:"path,omitempty"`
+	ChangeType     string    `json:"change_type,omitempty"`
+}
+
 type ContentWritableProvider interface {
 	StoreProvider
 	CreateContent(ctx context.Context, connInfo ConnectionInfo, path EngineCatalogPath, opts WriteOptions) (io.WriteCloser, error)

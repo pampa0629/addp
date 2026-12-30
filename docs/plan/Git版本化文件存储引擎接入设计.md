@@ -47,14 +47,14 @@ service
 | `token` | PAT、GitHub App Token 或 GitLab Token，敏感字段 |
 | `account_scope` | 当前凭据代表的账号、组织或安装实例 |
 | `repository_allowlist` | 可选的仓库限制，用于收窄目录范围 |
-| `tls_ca_cert` | 自建服务的可选证书 |
-| `timeout` | API 请求和内容读取预算 |
+| `tls_ca_cert` | 自建服务的可选证书，后续阶段接入 |
+| `timeout` | API 请求和内容读取预算，后续阶段接入 |
 
 Engine 身份使用 Provider、服务地址和非敏感的账号或安装实例标识。Token 轮换增加 Engine 版本并触发重新探测，但不改变服务资源身份。
 
 ## 4. Provider 分层
 
-Git Provider 复用现有 `EngineCatalogProvider`、`EngineCatalogFactsProvider`、`ContentReadableProvider` 和 `RangeReadableProvider`。新增的公共契约应保持服务无关，建议增加内容版本历史能力，具体名称在实现阶段确定：
+Git Provider 复用现有 `EngineCatalogProvider`、`EngineCatalogFactsProvider` 和 `ContentReadableProvider`，并增加服务无关的 `ContentRevisionProvider` 公共契约。Range 读取保留为后续能力，未在首期声明：
 
 - 解析 branch 或 tag 为当前 commit SHA
 - 按精确文件列出历史提交
@@ -101,7 +101,7 @@ Deep 扫描复用 `common/format` 识别 Markdown、JSON、CSV、GeoJSON、图�
 | Git LFS | 识别 LFS 指针，未接入 LFS 内容读取时明确返回 unsupported |
 | 子模块 | 展示子模块事实，不跨仓库跟随读取 |
 | 符号链接 | 不跟随仓库外路径，可展示链接事实 |
-| 大文件 | 使用受控流和 Range，并执行配置的大小预算 |
+| 大文件 | 首期受 API 响应预算限制并返回明确错误，Range 和配置化大小预算后续接入 |
 | API 限流 | 处理 403、429 和 Retry-After，返回可识别的 unavailable |
 | 仓库分页 | 仓库、ref、提交和目录统一分页 |
 | 缓存 | commit、tree、blob 以内容地址缓存，branch 和 tag 使用短期缓存或 ETag |
@@ -115,7 +115,7 @@ Deep 扫描复用 `common/format` 识别 Markdown、JSON、CSV、GeoJSON、图�
 
 ### 阶段二
 
-实现连接测试、仓库和 ref 目录浏览、文件事实、受控流读取和 Range 读取。先使用 HTTP Mock 覆盖 API 分页、鉴权、限流、ETag 和错误映射。
+实现连接测试、仓库和 ref 目录浏览、文件事实、受控流读取和内容历史契约。先使用 HTTP Mock 覆盖 API 分页、鉴权、版本冻结和错误映射。Range 读取另行设计和验收。
 
 ### 阶段三
 
