@@ -11,6 +11,7 @@ import (
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/resourcetree"
+	"github.com/addp/system/internal/authorization"
 	"github.com/addp/system/internal/engineaccess"
 	"github.com/addp/system/internal/iam"
 	"github.com/addp/system/internal/middleware"
@@ -22,6 +23,8 @@ type sourceReadRequestService interface {
 	CreateSourceReadRequest(context.Context, engineaccess.SourceReadRequestInput) (*engineaccess.SourceReadRequestResult, error)
 	GetSourceReadRequest(context.Context, engineaccess.Actor, uuid.UUID) (*engineaccess.SourceReadRequest, error)
 	CancelSourceReadRequest(context.Context, engineaccess.Actor, uuid.UUID, iam.AuditMetadata) (*engineaccess.SourceReadRequest, error)
+	ApproveSourceReadRequest(context.Context, engineaccess.SourceReadRequestDecisionInput) (*engineaccess.SourceReadRequestDecisionResult, error)
+	RejectSourceReadRequest(context.Context, engineaccess.SourceReadRequestDecisionInput) (*engineaccess.SourceReadRequestDecisionResult, error)
 }
 
 type SourceReadRequestHandler struct{ service sourceReadRequestService }
@@ -50,6 +53,15 @@ type SourceReadRequestResponse struct {
 	UpdatedAt       string  `json:"updated_at"`
 }
 
+type DecideSourceReadRequestRequest struct {
+	Reason string `json:"reason" binding:"required"`
+}
+
+type SourceReadRequestDecisionResponse struct {
+	Request SourceReadRequestResponse     `json:"request"`
+	Grant   *engineaccess.SourceGrantView `json:"grant,omitempty"`
+}
+
 func RegisterSourceReadRequestRoutes(api *gin.RouterGroup, runtime *IAMRuntime, handler *SourceReadRequestHandler) error {
 	if api == nil || runtime == nil || runtime.Authentication == nil || runtime.UserAccessCredential == nil || handler == nil || handler.service == nil {
 		return errors.New("source read request route dependencies required")
@@ -67,6 +79,18 @@ func RegisterSourceReadRequestRoutes(api *gin.RouterGroup, runtime *IAMRuntime, 
 	routes.POST("", handler.Create)
 	routes.GET("/:request_id", handler.Get)
 	routes.DELETE("/:request_id", handler.Cancel)
+	decisionRoutes := api.Group("/source-read-requests")
+	decisionRoutes.Use(runtime.Authentication, runtime.UserAccessCredential, tenant)
+	grantCreate, err := middleware.NewIAMPermissionGuard(authorization.PermissionSystemEngineAccessGrantCreate)
+	if err != nil {
+		return err
+	}
+	grantApprove, err := middleware.NewIAMPermissionGuard(authorization.PermissionSystemEngineAccessGrantApprove)
+	if err != nil {
+		return err
+	}
+	decisionRoutes.POST("/:request_id/approve", grantCreate, grantApprove, handler.Approve)
+	decisionRoutes.POST("/:request_id/reject", grantApprove, handler.Reject)
 	return nil
 }
 
@@ -204,6 +228,86 @@ func (h *SourceReadRequestHandler) Cancel(c *gin.Context) {
 	c.JSON(http.StatusOK, mapSourceReadRequest(*row))
 }
 
+func parseSourceReadRequestDecision(c *gin.Context) (uuid.UUID, string, bool) {
+	id, err := uuid.Parse(c.Param("request_id"))
+	if err != nil || id == uuid.Nil || id.String() != c.Param("request_id") {
+		respondIAMError(c, commonapi.ErrBadRequest)
+		return uuid.Nil, "", false
+	}
+	var request DecideSourceReadRequestRequest
+	if c.Request.URL.RawQuery != "" || commonapi.BindOptionalJSONStrict(c, &request) != nil || strings.TrimSpace(request.Reason) == "" || len([]rune(strings.TrimSpace(request.Reason))) > 2000 {
+		respondIAMError(c, commonapi.ErrBadRequest)
+		return uuid.Nil, "", false
+	}
+	return id, strings.TrimSpace(request.Reason), true
+}
+
+// Approve godoc
+// @Summary 审批源数据读取申请并签发授权 | Approve a source-read request and issue the Grant
+// @Description 当前租户授权办理人将申请转为既有精确源读取 Grant。申请状态与 Grant 在同一事务中提交；审批不会返回源凭据。 | A tenant authorization operator turns the request into the existing exact-source read Grant. The request status and Grant commit in one transaction; no source credential is returned.
+// @Tags 源数据读取申请 | Source Data Read Requests
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param request_id path string true "申请编号 | Request ID"
+// @Param request body DecideSourceReadRequestRequest true "审批原因 | Approval reason"
+// @Success 200 {object} SourceReadRequestDecisionResponse "已审批并签发 | Approved and issued"
+// @Failure 400,401,403,404,409,500,503 {object} IAMErrorResponse "请求失败 | Request failed"
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["system.engine_access_grant.create","system.engine_access_grant.approve"]
+// @Router /source-read-requests/{request_id}/approve [post]
+func (h *SourceReadRequestHandler) Approve(c *gin.Context) {
+	actor, err := engineDelegationActor(c)
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	id, reason, ok := parseSourceReadRequestDecision(c)
+	if !ok {
+		return
+	}
+	result, err := h.service.ApproveSourceReadRequest(c.Request.Context(), engineaccess.SourceReadRequestDecisionInput{Actor: actor, RequestID: id, Reason: reason, Audit: iamAuditMetadataWithStatus(c, http.StatusOK)})
+	if err != nil {
+		respondSourceReadRequestError(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, SourceReadRequestDecisionResponse{Request: mapSourceReadRequest(*result.Request), Grant: result.Grant})
+}
+
+// Reject godoc
+// @Summary 拒绝源数据读取申请 | Reject a source-read request
+// @Description 当前租户授权办理人拒绝待审批申请，不改变任何既有 Grant。 | A tenant authorization operator rejects a pending request without changing any existing Grant.
+// @Tags 源数据读取申请 | Source Data Read Requests
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param request_id path string true "申请编号 | Request ID"
+// @Param request body DecideSourceReadRequestRequest true "拒绝原因 | Rejection reason"
+// @Success 200 {object} SourceReadRequestDecisionResponse "已拒绝 | Rejected"
+// @Failure 400,401,403,404,409,500 {object} IAMErrorResponse "请求失败 | Request failed"
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["system.engine_access_grant.approve"]
+// @Router /source-read-requests/{request_id}/reject [post]
+func (h *SourceReadRequestHandler) Reject(c *gin.Context) {
+	actor, err := engineDelegationActor(c)
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	id, reason, ok := parseSourceReadRequestDecision(c)
+	if !ok {
+		return
+	}
+	result, err := h.service.RejectSourceReadRequest(c.Request.Context(), engineaccess.SourceReadRequestDecisionInput{Actor: actor, RequestID: id, Reason: reason, Audit: iamAuditMetadataWithStatus(c, http.StatusOK)})
+	if err != nil {
+		respondSourceReadRequestError(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, SourceReadRequestDecisionResponse{Request: mapSourceReadRequest(*result.Request)})
+}
+
 func parseSourceReadRequestLocator(raw string, engineID, itemID int64) (plugin.EngineCatalogPath, string, error) {
 	locator, err := resourcetree.ParseURI(strings.TrimSpace(raw))
 	if err != nil || locator == nil || int64(locator.EngineID) != engineID || locator.ItemID == nil || int64(*locator.ItemID) != itemID || locator.NodeID != nil || len(locator.Path) == 0 {
@@ -252,6 +356,8 @@ func respondSourceReadRequestError(c *gin.Context, err error) {
 		c.JSON(http.StatusConflict, gin.H{"error": "只有待审批申请可以撤回", "error_code": "source_read_request_not_pending"})
 	case errors.Is(err, engineaccess.ErrAuthorizationBoundaryChanged):
 		c.JSON(http.StatusConflict, gin.H{"error": "文档元数据已变化，请刷新后重新申请", "error_code": "source_read_request_stale"})
+	case errors.Is(err, engineaccess.ErrSourceReadRequestDecisionConflict):
+		c.JSON(http.StatusConflict, gin.H{"error": "该读取申请已被办理，不能重复操作", "error_code": "source_read_request_decision_conflict"})
 	default:
 		respondIAMError(c, err)
 	}

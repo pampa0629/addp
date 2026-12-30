@@ -17285,6 +17285,185 @@
                 ]
             }
         },
+        "/source-read-requests/{request_id}/approve": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "当前租户授权办理人将申请转为既有精确源读取 Grant。申请状态与 Grant 在同一事务中提交；审批不会返回源凭据。 | A tenant authorization operator turns the request into the existing exact-source read Grant. The request status and Grant commit in one transaction; no source credential is returned.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "源数据读取申请 | Source Data Read Requests"
+                ],
+                "summary": "审批源数据读取申请并签发授权 | Approve a source-read request and issue the Grant",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "申请编号 | Request ID",
+                        "name": "request_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "审批原因 | Approval reason",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.DecideSourceReadRequestRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "已审批并签发 | Approved and issued",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.SourceReadRequestDecisionResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.engine_access_grant.create",
+                    "system.engine_access_grant.approve"
+                ]
+            }
+        },
+        "/source-read-requests/{request_id}/reject": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "当前租户授权办理人拒绝待审批申请，不改变任何既有 Grant。 | A tenant authorization operator rejects a pending request without changing any existing Grant.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "源数据读取申请 | Source Data Read Requests"
+                ],
+                "summary": "拒绝源数据读取申请 | Reject a source-read request",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "申请编号 | Request ID",
+                        "name": "request_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "拒绝原因 | Rejection reason",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.DecideSourceReadRequestRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "已拒绝 | Rejected",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.SourceReadRequestDecisionResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.engine_access_grant.approve"
+                ]
+            }
+        },
         "/tenant/api-consumers": {
             "get": {
                 "security": [
@@ -29167,6 +29346,17 @@
                 }
             }
         },
+        "internal_api.DecideSourceReadRequestRequest": {
+            "type": "object",
+            "required": [
+                "reason"
+            ],
+            "properties": {
+                "reason": {
+                    "type": "string"
+                }
+            }
+        },
         "internal_api.EngineAccessDelegationResponse": {
             "type": "object",
             "properties": {
@@ -32165,6 +32355,17 @@
             "properties": {
                 "connection_info": {
                     "$ref": "#/definitions/github_com_addp_system_internal_models.ConnectionInfo"
+                }
+            }
+        },
+        "internal_api.SourceReadRequestDecisionResponse": {
+            "type": "object",
+            "properties": {
+                "grant": {
+                    "$ref": "#/definitions/github_com_addp_system_internal_engineaccess.SourceGrantView"
+                },
+                "request": {
+                    "$ref": "#/definitions/internal_api.SourceReadRequestResponse"
                 }
             }
         },

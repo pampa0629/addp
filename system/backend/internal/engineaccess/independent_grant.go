@@ -189,12 +189,23 @@ func (r *Repository) matchIndependentGrant(ctx context.Context, wanted *sourceGr
 }
 
 func (s *Service) CreateIndependentGrant(ctx context.Context, input CreateIndependentGrantInput) (*SourceGrantView, error) {
+	return s.createIndependentGrant(ctx, input, nil, nil)
+}
+
+// independentGrantPostIssue runs inside the same transaction as the grant
+// insert. It is used by first-party workflows that need to seal an external
+// intent together with the immutable Grant. The callback must not perform
+// source I/O or start another transaction.
+type independentGrantPostIssue func(context.Context, *Repository, *sourceGrant) error
+
+func (s *Service) createIndependentGrant(ctx context.Context, input CreateIndependentGrantInput, extraPermissions []string, postIssue independentGrantPostIssue) (*SourceGrantView, error) {
 	row, err := prepareIndependentGrant(input)
 	if err != nil {
 		return nil, err
 	}
 	var result *SourceGrantView
 	permissions := []string{authorization.PermissionSystemEngineAccessGrantCreate}
+	permissions = append(permissions, extraPermissions...)
 	write := isTableWrite(input.Action, input.CatalogPath)
 	if write {
 		permissions = append(permissions, authorization.PermissionSystemEngineAccessGrantApprove)
@@ -222,6 +233,11 @@ func (s *Service) CreateIndependentGrant(ctx context.Context, input CreateIndepe
 				return err
 			}
 			result = prior
+			if result != nil && postIssue != nil {
+				if err := postIssue(ctx, tx, row); err != nil {
+					return err
+				}
+			}
 			return nil
 		})
 	if err != nil || result != nil {
@@ -244,6 +260,11 @@ func (s *Service) CreateIndependentGrant(ctx context.Context, input CreateIndepe
 			prior, err := tx.matchIndependentGrant(ctx, row)
 			if err == nil {
 				result = prior
+				if postIssue != nil {
+					if err := postIssue(ctx, tx, &verified); err != nil {
+						return err
+					}
+				}
 				return check()
 			}
 			if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -293,6 +314,11 @@ func (s *Service) CreateIndependentGrant(ctx context.Context, input CreateIndepe
 			}
 			if err := tx.insertSourceGrant(ctx, &verified); err != nil {
 				return err
+			}
+			if postIssue != nil {
+				if err := postIssue(ctx, tx, &verified); err != nil {
+					return err
+				}
 			}
 			audit := input.Audit
 			principalType, contextType := iam.PrincipalTypeUser, iam.ContextTypeTenant
