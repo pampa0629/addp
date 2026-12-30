@@ -42,7 +42,7 @@
 </template>
 
 <script setup>
-import { onMounted, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '../../store/auth'
 import { sourceReadRequestsAPI } from '../../api/sourceReadRequests'
@@ -77,7 +77,6 @@ async function decide() {
   finally { decisioning.value = '' }
 }
 watch(() => [props.authorizationReady, props.engine.id], () => { page.value = 1; load() }, { immediate: true })
-onMounted(load)
 </script>
 
 <style scoped>
