@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import psycopg
@@ -31,6 +31,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from flow import Citation, Document, Knowledge
+from batch_ingest import BatchSource, aggregate_batch_state, build_batch_plan
+from batch_state import BatchRecord
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from reader import read_pdf
 from source import (
@@ -331,6 +333,16 @@ class Query(Body):
     query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1024)]
 
 
+class BatchSourceInput(Body):
+    item: Annotated[int, Field(gt=0, le=2**63 - 1)]
+    relative_path: Annotated[str, StringConstraints(min_length=1, max_length=4096)]
+    source_digest: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+
+
+class BatchCreateInput(Body):
+    entries: Annotated[list[BatchSourceInput], Field(min_length=1, max_length=100)]
+
+
 class SearchQuery(Query):
     limit: Annotated[int, Field(default=20, ge=1, le=20)]
     offset: Annotated[int, Field(default=0, ge=0)]
@@ -490,6 +502,53 @@ async def _visible_meta_items(meta, item_ids):
             raise PermissionError("invalid metadata item batch response")
         result[item["id"]] = item
     return result
+
+
+def _batch_record_from_row(row, *, tenant: int, library: int) -> BatchRecord:
+    """Decode one database row through the durable batch contract."""
+
+    if not row or len(row) != 8:
+        raise PermissionError("batch is unavailable")
+    batch, state, plan, item_states, cancel_requested, unknown_remote_writes, created_at, updated_at = row
+    if isinstance(plan, str):
+        plan = json.loads(plan)
+    if isinstance(item_states, str):
+        item_states = json.loads(item_states)
+    payload = {
+        "batch": batch,
+        "tenant": tenant,
+        "library": library,
+        "state": state,
+        "plan": plan,
+        "item_states": item_states,
+        "cancel_requested": cancel_requested,
+        "unknown_remote_writes": unknown_remote_writes,
+    }
+    record = BatchRecord.from_payload(payload)
+    return BatchRecord(
+        batch=record.batch,
+        plan=record.plan,
+        item_states=record.item_states,
+        state=record.state,
+        cancel_requested=record.cancel_requested,
+        unknown_remote_writes=record.unknown_remote_writes,
+        created_at=created_at,
+        updated_at=updated_at,
+    )
+
+
+async def _get_batch(access, library: int, batch: UUID, *, for_update: bool = False) -> BatchRecord:
+    lock = " FOR UPDATE" if for_update else ""
+    row = await (
+        await access.db.execute(
+            """
+            SELECT batch,state,plan,item_states,cancel_requested,unknown_remote_writes,created_at,updated_at
+            FROM knowledge_batch
+            WHERE tenant=%s AND library=%s AND batch=%s""" + lock,
+            (access.user.tenant_id, library, batch),
+        )
+    ).fetchone()
+    return _batch_record_from_row(row, tenant=access.user.tenant_id, library=library)
 
 
 def policy(*permissions):
@@ -753,6 +812,160 @@ async def delete_directory(library: ID, directory: ID, ctx: Current) -> Response
         (access.user.tenant_id, library, directory),
     )
     return Response(status_code=204)
+
+
+@api.post(
+    "/{library}/batches",
+    status_code=201,
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE, "meta.catalog.read"),
+    summary="创建批量导入批次 | Create a folder-ingest batch",
+    description=(
+        "只创建并持久化已规划的批次，不读取原件、不启动执行器。批次执行必须复用现有单文档关联生命周期。 | "
+        "Persist a validated folder-ingest plan only. It does not read sources or start a worker."
+    ),
+)
+async def create_batch(library: ID, body: BatchCreateInput, ctx: Current) -> dict[str, object]:
+    access = ctx.access
+    await access.library(library, True)
+    await access.require_permission("meta.catalog.read")
+    sources = tuple(BatchSource.from_payload(entry.model_dump()) for entry in body.entries)
+    plan = build_batch_plan(access.user.tenant_id, library, sources)
+    # Planning is metadata-only, but every item must be visible to this user
+    # before it is persisted. The worker will recheck source authorization and
+    # digest at the actual read boundary.
+    async with MetaClient(access.settings.meta_url, user_token=access._token) as meta:
+        visible = await _visible_meta_items(meta, [entry.item for entry in plan.entries])
+    if len(visible) != len(plan.entries):
+        raise PermissionError("batch contains an unavailable metadata item")
+    for entry in plan.entries:
+        metadata = visible[entry.item]
+        engine_id = metadata.get("engine_id")
+        if type(engine_id) is not int or engine_id <= 0:
+            raise PermissionError("batch item engine is unavailable")
+        document_target(
+            Document(access.user.tenant_id, library, engine_id, entry.item),
+            metadata,
+            ("pdf", "text", "markdown"),
+        )
+    batch = uuid4()
+    item_states = {entry.idempotency_key: "pending" for entry in plan.entries}
+    record = BatchRecord(batch=batch, plan=plan, item_states=item_states, state="planned")
+    async with access.db.transaction():
+        await access.db.execute(
+            """
+            INSERT INTO knowledge_batch(
+                batch,tenant,library,state,plan,item_states,cancel_requested,unknown_remote_writes
+            ) VALUES (%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s,%s)""",
+            (
+                batch,
+                access.user.tenant_id,
+                library,
+                record.state,
+                json.dumps(record.plan.to_payload(), ensure_ascii=False),
+                json.dumps(dict(record.item_states), ensure_ascii=False),
+                record.cancel_requested,
+                record.unknown_remote_writes,
+            ),
+        )
+    return record.to_payload()
+
+
+@api.get(
+    "/{library}/batches",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
+    summary="列出批量导入批次 | List folder-ingest batches",
+    description="只返回批次状态和规划，不读取原件或索引内容。 | Return batch status and plans without reading sources or index content.",
+)
+async def list_batches(
+    library: ID,
+    ctx: Current,
+    limit: Annotated[int, QueryParam(ge=1, le=100)] = 20,
+) -> dict[str, object]:
+    access = ctx.access
+    await access.library(library, False)
+    rows = await (
+        await access.db.execute(
+            """
+            SELECT batch,state,plan,item_states,cancel_requested,unknown_remote_writes,created_at,updated_at
+            FROM knowledge_batch
+            WHERE tenant=%s AND library=%s
+            ORDER BY updated_at DESC,batch DESC LIMIT %s""",
+            (access.user.tenant_id, library, limit),
+        )
+    ).fetchall()
+    return {
+        "data": [
+            _batch_record_from_row(row, tenant=access.user.tenant_id, library=library).to_payload()
+            for row in rows
+        ],
+        "limit": limit,
+    }
+
+
+@api.get(
+    "/{library}/batches/{batch}",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
+    summary="查询批量导入批次 | Get a folder-ingest batch",
+    description="查询一个批次的状态和规划，不读取原件或索引内容。 | Get one batch status and plan without reading sources or index content.",
+)
+async def get_batch(library: ID, batch: UUID, ctx: Current) -> dict[str, object]:
+    await ctx.access.library(library, False)
+    return (await _get_batch(ctx.access, library, batch)).to_payload()
+
+
+@api.post(
+    "/{library}/batches/{batch}/cancel",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE),
+    summary="请求取消批量导入 | Request batch cancellation",
+    description=(
+        "仅记录取消请求并将尚未开始的项目标记为 canceled。正在写入的项目保持运行，直到远端写入和清理可证实结束。 | "
+        "Record cancellation and cancel only work that has not started. In-flight writes remain running until cleanup is proven."
+    ),
+)
+async def cancel_batch(library: ID, batch: UUID, ctx: Current) -> dict[str, object]:
+    access = ctx.access
+    await access.library(library, True)
+    async with access.db.transaction():
+        record = await _get_batch(access, library, batch, for_update=True)
+        if record.state in {"succeeded", "partial_failed", "failed", "canceled"}:
+            raise Conflict("batch is already terminal")
+        states = {
+            key: ("canceled" if value == "pending" else value)
+            for key, value in record.item_states.items()
+        }
+        unknown_remote_writes = record.unknown_remote_writes or any(value == "building" for value in states.values())
+        state = aggregate_batch_state(
+            tuple(states.values()),
+            started=True,
+            cancel_requested=True,
+            unknown_remote_writes=unknown_remote_writes,
+        )
+        updated = BatchRecord(
+            batch=record.batch,
+            plan=record.plan,
+            item_states=states,
+            state=state,
+            cancel_requested=True,
+            unknown_remote_writes=unknown_remote_writes,
+            created_at=record.created_at,
+            updated_at=record.updated_at,
+        )
+        await access.db.execute(
+            """
+            UPDATE knowledge_batch
+            SET state=%s,item_states=%s::jsonb,cancel_requested=%s,unknown_remote_writes=%s,updated_at=now()
+            WHERE tenant=%s AND library=%s AND batch=%s""",
+            (
+                updated.state,
+                json.dumps(dict(updated.item_states), ensure_ascii=False),
+                updated.cancel_requested,
+                updated.unknown_remote_writes,
+                access.user.tenant_id,
+                library,
+                batch,
+            ),
+        )
+    return updated.to_payload()
 
 
 @api.get(
