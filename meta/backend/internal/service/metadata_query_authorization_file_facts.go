@@ -39,6 +39,9 @@ func projectFileAuthorizationFacts(lookup metadataNodeLookup, item models.MetaIt
 	layout := commonjson.String(item.Attributes, "item", "layout")
 	dataType := commonjson.String(item.Attributes, "item", "data_type")
 	format := commonjson.String(item.Attributes, "item", "format")
+	pluginID := commonjson.String(item.Attributes, "item.format_plugin", "id")
+	pluginVersion := commonjson.String(item.Attributes, "item.format_plugin", "version")
+	externalTable := dataType == "table" && layout == "single" && pluginID != "" && pluginVersion != ""
 	if layout == "" || dataType == "" || format == "" {
 		return finish(authorizationfacts.AuthorizationBasisIncomplete)
 	}
@@ -48,12 +51,18 @@ func projectFileAuthorizationFacts(lookup metadataNodeLookup, item models.MetaIt
 	// This first projection describes one file DataItem, never its internal
 	// tables. Object storage is not admitted by the GeoPackage file contract.
 	identity := authorizationfacts.FileCompositionBoundary{Format: format}
+	if externalTable {
+		identity.ExternalPlugin = &authorizationfacts.ExternalTablePlugin{ID: pluginID, Version: pluginVersion}
+		if identity.ExternalPlugin.Validate() != nil {
+			return finish(authorizationfacts.AuthorizationBasisUnsupported)
+		}
+	}
 	engineType := commonjson.String(item.Attributes, "storage", "engine_type")
 	if format == "html" && (engineType != "nfs" || commonjson.Section(item.Attributes, "item.format_plugin") != nil) {
 		return finish(authorizationfacts.AuthorizationBasisUnsupported)
 	}
 	if identity.SingleTableFile() && (item.ItemType != plugin.EngineCatalogTermFile ||
-		(engineType != "hdfs" && engineType != "ftp") || commonjson.Section(item.Attributes, "item.format_plugin") != nil) {
+		(engineType != "hdfs" && engineType != "ftp" && !(externalTable && engineType == "nfs"))) {
 		return finish(authorizationfacts.AuthorizationBasisUnsupported)
 	}
 	if (format == "geopackage" || identity.RequiresExactNFSRead()) && item.ItemType != plugin.EngineCatalogTermFile {
@@ -78,6 +87,11 @@ func projectFileAuthorizationFacts(lookup metadataNodeLookup, item models.MetaIt
 	primary := targetFor(item.FullName)
 	ext := strings.ToLower(path.Ext(item.FullName))
 	extensionMatches := ext == "."+format
+	if externalTable {
+		// The Runtime manifest owns extension candidates. The logical format ID
+		// may intentionally differ from the physical suffix, as with LAS.
+		extensionMatches = true
+	}
 	if format == "geopackage" {
 		extensionMatches = ext == ".gpkg"
 	}
@@ -265,7 +279,12 @@ func projectFileAuthorizationFacts(lookup metadataNodeLookup, item models.MetaIt
 			return finish(authorizationfacts.AuthorizationBasisNeedsRefresh)
 		}
 	}
-	composition, err := authorizationfacts.NewScannedFileCompositionBoundary(format, layout, compositionRefs)
+	var composition *authorizationfacts.FileCompositionBoundary
+	if externalTable {
+		composition, err = authorizationfacts.NewExternalTableFileCompositionBoundary(format, identity.ExternalPlugin, compositionRefs)
+	} else {
+		composition, err = authorizationfacts.NewScannedFileCompositionBoundary(format, layout, compositionRefs)
+	}
 	if err != nil {
 		return finish(authorizationfacts.AuthorizationBasisNeedsRefresh)
 	}

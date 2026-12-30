@@ -276,3 +276,31 @@ func TestHDFSIndependentFileGrant(t *testing.T) {
 		t.Fatal("FTP accepted sibling")
 	}
 }
+
+func TestNFSIndependentRuntimeTableFileGrant(t *testing.T) {
+	tenant := uint(7)
+	engine := &models.Engine{ID: 41, TenantID: &tenant, EngineType: "nfs", LifecycleState: models.EngineLifecycleActive, Version: 24}
+	target := plugin.FileItemPath(engine.ID, "samples/well-log-validation.las")
+	entry := &plugin.EngineCatalogEntry{Path: target, Term: "file", Kind: "file", Role: "leaf"}
+	verifier := &IndependentGrantTargetVerifier{engines: independentEngineLookup{engine: engine}, resolve: func(context.Context, *models.Engine, plugin.EngineCatalogPath) (*plugin.EngineCatalogEntry, error) {
+		return entry, nil
+	}}
+	proof := engineaccess.IndependentReadIdentity{FileComposition: func() *authorizationfacts.FileCompositionBoundary {
+		composition, err := authorizationfacts.NewExternalTableFileCompositionBoundary("well_log_las", &authorizationfacts.ExternalTablePlugin{ID: "geology.well-log-las", Version: "1.0.0"}, []authorizationfacts.FileCompositionRef{{Target: target, Role: "main", Required: true, Primary: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return composition
+	}()}
+	if v, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, target, proof); err != nil || v != 24 {
+		t.Fatalf("NFS runtime table file: %d %v", v, err)
+	}
+	engine.EngineType = "ftp"
+	if v, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, target, proof); err != nil || v != 24 {
+		t.Fatalf("FTP runtime table: %d %v", v, err)
+	}
+	engine.EngineType = "minio"
+	if _, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, target, proof); !errors.Is(err, commonapi.ErrForbidden) {
+		t.Fatalf("object engine accepted external table file: %v", err)
+	}
+}

@@ -47,13 +47,20 @@ func projectDataItemAuthorizationFacts(item models.MetaItem, observedAt time.Tim
 				return nil
 			}
 			engineType := commonjson.String(item.Attributes, "storage", "engine_type")
-			tableFile := (&authorizationfacts.FileCompositionBoundary{Format: commonjson.String(item.Attributes, "item", "format")}).SingleTableFile()
-			if (engineType == "hdfs" || engineType == "ftp" && tableFile) && item.ItemType == plugin.EngineCatalogTermFile {
+			identity := authorizationfacts.FileCompositionBoundary{Format: commonjson.String(item.Attributes, "item", "format")}
+			if externalTable {
+				identity.ExternalPlugin = &authorizationfacts.ExternalTablePlugin{
+					ID:      commonjson.String(item.Attributes, "item.format_plugin", "id"),
+					Version: commonjson.String(item.Attributes, "item.format_plugin", "version"),
+				}
+			}
+			tableFile := identity.SingleTableFile()
+			if (engineType == "hdfs" || (engineType == "ftp" && tableFile) || (engineType == "nfs" && externalTable)) && item.ItemType == plugin.EngineCatalogTermFile {
 				content := *facts
 				if err := projectMetadataAuthorizationFacts(lookup, item, facts); err != nil || facts.BasisState != authorizationfacts.AuthorizationBasisComplete {
 					return err
 				}
-				if !(&authorizationfacts.FileCompositionBoundary{Format: facts.Boundary.MetadataTarget.Format}).SingleTableFile() {
+				if !tableFile {
 					return nil
 				}
 				if err := projectFileAuthorizationFacts(lookup, item, &content); err != nil {

@@ -70,6 +70,10 @@ func (v *IndependentGrantTargetVerifier) VerifyIndependentReadTarget(ctx context
 		if err != nil || !identity.FileComposition.FTPReadable() || !reflect.DeepEqual(primary, path) {
 			return 0, commonapi.ErrForbidden
 		}
+	} else if identity.FileComposition.ExternalTableFile() {
+		if engine.EngineType != "nfs" && engine.EngineType != "hdfs" {
+			return 0, commonapi.ErrForbidden
+		}
 	} else if identity.FileComposition.SingleTableFile() != (engine.EngineType == "hdfs") {
 		return 0, commonapi.ErrForbidden
 	}

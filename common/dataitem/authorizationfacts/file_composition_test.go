@@ -309,6 +309,22 @@ func TestNativeFactsCanonicalHashUnaffectedByFileUnion(t *testing.T) {
 	}
 }
 
+func TestExternalTableFileCompositionBindsRuntimePlugin(t *testing.T) {
+	target := plugin.FileItemPath(33, "models/well-log-validation.las")
+	composition, err := NewExternalTableFileCompositionBoundary("well_log_las", &ExternalTablePlugin{ID: "geology.well-log-las", Version: "1.0.0"}, []FileCompositionRef{{Target: target, Role: "main", Required: true, Primary: true}})
+	if err != nil || !composition.ExternalTableFile() || composition.DataType() != "table" || composition.Validate(target.EngineID) != nil {
+		t.Fatalf("external table composition = %+v, err=%v", composition, err)
+	}
+	wire, err := json.Marshal(composition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded FileCompositionBoundary
+	if err := json.Unmarshal(wire, &decoded); err != nil || decoded.ExternalPlugin == nil || decoded.ExternalPlugin.ID != "geology.well-log-las" {
+		t.Fatalf("external table composition roundtrip = %+v, err=%v", decoded, err)
+	}
+}
+
 func TestGeoJSONCompositionHasOneDataFile(t *testing.T) {
 	target := plugin.ObjectItemPath(12, "addp", "image/segmentation/buildings.geojson")
 	boundary, err := NewFileCompositionBoundary("geojson", []FileCompositionRef{{Target: target, Role: "data", Primary: true, Required: true}})

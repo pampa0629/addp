@@ -29,9 +29,31 @@ type FileCompositionRef struct {
 // FileCompositionBoundary carries complete, Meta-confirmed file composition.
 // It has no content versions, byte counts, credentials or permission decisions.
 type FileCompositionBoundary struct {
-	Format       string               `json:"format"`
-	SourceLayout string               `json:"source_layout,omitempty"` // TIFF layout as observed by Meta, independent of its physical file count.
-	Refs         []FileCompositionRef `json:"refs"`
+	Format         string               `json:"format"`
+	SourceLayout   string               `json:"source_layout,omitempty"` // TIFF layout as observed by Meta, independent of its physical file count.
+	ExternalPlugin *ExternalTablePlugin `json:"external_plugin,omitempty"`
+	Refs           []FileCompositionRef `json:"refs"`
+}
+
+// ExternalTablePlugin binds a Runtime-backed single-file table format to the
+// exact published reader that Meta used to identify and inspect the source.
+// It is part of the immutable file boundary so a later release cannot silently
+// inherit an older content grant.
+type ExternalTablePlugin struct {
+	ID      string `json:"id"`
+	Version string `json:"version"`
+}
+
+func (p *ExternalTablePlugin) Validate() error {
+	if p == nil || len(p.ID) == 0 || len(p.ID) > 255 || len(p.Version) == 0 || len(p.Version) > 255 || strings.TrimSpace(p.Version) != p.Version {
+		return errFileComposition
+	}
+	for _, char := range p.ID {
+		if !(char >= 'a' && char <= 'z' || char >= '0' && char <= '9' || char == '.' || char == '-') {
+			return errFileComposition
+		}
+	}
+	return nil
 }
 
 // Layout returns TIFF's committed Meta layout; Validate checks its component set.
@@ -78,7 +100,13 @@ func (b *FileCompositionBoundary) FTPReadable() bool {
 
 // SingleTableFile identifies the self-contained table formats admitted for HDFS and FTP.
 func (b *FileCompositionBoundary) SingleTableFile() bool {
-	return b != nil && (b.Format == "csv" || b.Format == "json" || b.Format == "parquet")
+	return b != nil && (b.ExternalTableFile() || b.Format == "csv" || b.Format == "json" || b.Format == "parquet")
+}
+
+// ExternalTableFile identifies a single-file table whose reader is supplied by
+// an approved external Runtime format plugin.
+func (b *FileCompositionBoundary) ExternalTableFile() bool {
+	return b != nil && b.ExternalPlugin != nil && b.ExternalPlugin.Validate() == nil
 }
 
 // PrimaryRole accompanies the same fixed model identity in owner projections.
@@ -110,6 +138,9 @@ func (b *FileCompositionBoundary) DataType() string {
 	if b == nil {
 		return ""
 	}
+	if b.ExternalTableFile() {
+		return "table"
+	}
 	switch b.Format {
 	case "geojson", "csv", "json", "parquet":
 		return "table"
@@ -136,6 +167,19 @@ func NewFileCompositionBoundary(format string, refs []FileCompositionRef) (*File
 }
 
 func NewScannedFileCompositionBoundary(format, layout string, refs []FileCompositionRef) (*FileCompositionBoundary, error) {
+	return newScannedFileCompositionBoundary(format, layout, nil, refs)
+}
+
+// NewExternalTableFileCompositionBoundary creates a single-file table
+// boundary whose physical suffix is owned by an external Runtime manifest.
+func NewExternalTableFileCompositionBoundary(format string, externalPlugin *ExternalTablePlugin, refs []FileCompositionRef) (*FileCompositionBoundary, error) {
+	return newScannedFileCompositionBoundary(format, "", externalPlugin, refs)
+}
+
+func newScannedFileCompositionBoundary(format, layout string, externalPlugin *ExternalTablePlugin, refs []FileCompositionRef) (*FileCompositionBoundary, error) {
+	if externalPlugin != nil && externalPlugin.Validate() != nil {
+		return nil, errFileComposition
+	}
 	sourceLayout := ""
 	if format == "tiff" {
 		sourceLayout = layout
@@ -143,7 +187,7 @@ func NewScannedFileCompositionBoundary(format, layout string, refs []FileComposi
 	if len(refs) == 0 || len(refs) > MaxFileCompositionRefs {
 		return nil, errFileComposition
 	}
-	result := (&FileCompositionBoundary{Format: format, SourceLayout: sourceLayout, Refs: refs}).Clone()
+	result := (&FileCompositionBoundary{Format: format, SourceLayout: sourceLayout, ExternalPlugin: externalPlugin, Refs: refs}).Clone()
 	sort.Slice(result.Refs, func(i, j int) bool { return fileRefKey(result.Refs[i]) < fileRefKey(result.Refs[j]) })
 	unique := result.Refs[:0]
 	for _, ref := range result.Refs {
@@ -174,6 +218,12 @@ func (b *FileCompositionBoundary) Validate(engineID uint) error {
 		return errFileComposition
 	}
 	if b.Format == "tiff" && (b.SourceLayout == "single") != (len(b.Refs) == 1) {
+		return errFileComposition
+	}
+	if b.ExternalTableFile() && b.DataType() != "table" {
+		return errFileComposition
+	}
+	if b.ExternalPlugin != nil && b.ExternalPlugin.Validate() != nil {
 		return errFileComposition
 	}
 	if (b.SingleTableFile() || b.Format == "jpeg" || b.Format == "geojson" || b.Format == "geopackage" || b.Format == "grib" || b.RequiresExactNFSRead()) && (len(b.Refs) != 1 || !b.Refs[0].Primary || !b.Refs[0].Required || b.Refs[0].Role != b.PrimaryRole()) {
@@ -213,7 +263,7 @@ func (b *FileCompositionBoundary) Validate(engineID uint) error {
 	primary := b.Refs[primaryIndex].Target
 	parent := primary.Segments[:len(primary.Segments)-1]
 	leaf := primary.Segments[len(primary.Segments)-1]
-	if (b.SingleTableFile() || b.KMLContainer() || b.Format == "html") && (leaf.Term != plugin.EngineCatalogTermFile || !strings.EqualFold(path.Ext(leaf.Name), "."+b.Format)) {
+	if (b.SingleTableFile() || b.KMLContainer() || b.Format == "html") && (leaf.Term != plugin.EngineCatalogTermFile || (!b.ExternalTableFile() && !strings.EqualFold(path.Ext(leaf.Name), "."+b.Format))) {
 		return errFileComposition
 	}
 	if b.Format == "netcdf" && (leaf.Term != plugin.EngineCatalogTermFile || !IsNetCDFFileExtension(path.Ext(leaf.Name))) {
@@ -282,6 +332,10 @@ func (b *FileCompositionBoundary) Clone() *FileCompositionBoundary {
 		return nil
 	}
 	clone := &FileCompositionBoundary{Format: b.Format, SourceLayout: b.SourceLayout, Refs: make([]FileCompositionRef, len(b.Refs))}
+	if b.ExternalPlugin != nil {
+		plugin := *b.ExternalPlugin
+		clone.ExternalPlugin = &plugin
+	}
 	for i, ref := range b.Refs {
 		clone.Refs[i] = ref
 		clone.Refs[i].Target.Segments = append([]plugin.EngineCatalogSegment(nil), ref.Target.Segments...)
@@ -409,7 +463,8 @@ func (b *FileCompositionBoundary) UnmarshalJSON(encoded []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(encoded))
 	decoder.UseNumber()
 	keys, err := authorizationJSONValue(decoder, 0, 8)
-	if err != nil || (len(keys) != 2 && !(len(keys) == 3 && keys["source_layout"])) || !keys["format"] || !keys["refs"] {
+	allowed := len(keys) == 2 || (len(keys) == 3 && (keys["source_layout"] || keys["external_plugin"])) || (len(keys) == 4 && keys["source_layout"] && keys["external_plugin"])
+	if err != nil || !allowed || !keys["format"] || !keys["refs"] {
 		return errFileComposition
 	}
 	if _, err := decoder.Token(); err != io.EOF {

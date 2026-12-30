@@ -143,7 +143,9 @@ func (s *Service) resolveReadBindingFacts(ctx context.Context, tenantID int64, p
 			if facts.SingleFileRead == nil {
 				return nil, commonapi.ErrForbidden
 			}
-			engineType = "hdfs"
+			if !binding.FileComposition.ExternalTableFile() {
+				engineType = "hdfs"
+			}
 		}
 		// Only independent issuance (with live Provider verification) and
 		// single-item observation accept logical datasets. SQL and other native
@@ -157,7 +159,11 @@ func (s *Service) resolveReadBindingFacts(ctx context.Context, tenantID int64, p
 			if engineErr != nil {
 				return nil, engineErr
 			}
-			if engine.EngineType != engineType && !(engine.EngineType == "ftp" && binding.FileComposition.SingleTableFile()) {
+			if binding.FileComposition.ExternalTableFile() {
+				if engine.EngineType != "nfs" && engine.EngineType != "hdfs" && engine.EngineType != "ftp" {
+					return nil, commonapi.ErrForbidden
+				}
+			} else if engine.EngineType != engineType && !(engine.EngineType == "ftp" && binding.FileComposition.SingleTableFile()) {
 				return nil, commonapi.ErrForbidden
 			}
 		}
