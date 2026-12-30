@@ -2590,6 +2590,16 @@ if [ "$#" -eq 2 ] && [ "$1" = -axo ] && [ "$2" = pid=,ppid= ]; then
   printf 'ps-snapshot\\n' >> "$STOP_EVENTS"
   exit 0
 fi
+# lifecycle-lock.sh performs read-only identity checks for the current stop
+# shell before publishing its intent. Those probes are not stop actions and
+# must not pollute the action-order assertions. Unknown fixture PIDs remain a
+# hard failure so real process scans cannot be hidden.
+if [ "$#" -ge 4 ] && [ "$1" = -p ] && [ "$2" != 999999991 ]; then
+  case "$*" in
+    *' -o lstart='*) printf 'fixture-start\\n' ; exit 0 ;;
+    *' -o command='*) printf 'fixture-command\\n' ; exit 0 ;;
+  esac
+fi
 printf 'unexpected-ps\\n' >> "$STOP_EVENTS"
 exit 78
 ''')
