@@ -17061,6 +17061,237 @@ const docTemplatesystem = `{
                 ]
             }
         },
+        "/source-read-requests": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "登记当前用户对一个精确文档来源的读取意图。该接口不读取原件、不返回凭据、不直接签发 Grant；审批由 System 的授权办理流程完成。调用方必须拥有 Meta 目录读取权限。 | Registers a current user's intent to read one exact document source. It reads no source bytes, returns no credential and does not issue a Grant. Approval remains in System's grant workflow. The caller must have Meta catalog-read permission.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "源数据读取申请 | Source Data Read Requests"
+                ],
+                "summary": "申请原始数据读取权限 | Request original source-data read access",
+                "parameters": [
+                    {
+                        "description": "精确来源和申请用途 | Exact source and request purpose",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.CreateSourceReadRequestRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "已有待审批申请 | Existing pending request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.SourceReadRequestResponse"
+                        }
+                    },
+                    "201": {
+                        "description": "新建申请 | Created request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.SourceReadRequestResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "meta.catalog.read"
+                ]
+            }
+        },
+        "/source-read-requests/{request_id}": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "仅返回当前申请人的摘要状态。approved 不是访问令牌，实际预览、关联、刷新和检索仍须重新核验当前 Grant。 | Returns only the current requester's summary state. approved is not an access token; preview, linking, refresh and search still recheck the current Grant.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "源数据读取申请 | Source Data Read Requests"
+                ],
+                "summary": "查询原始数据读取申请 | Get source-read request",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "申请编号 | Request ID",
+                        "name": "request_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "申请状态 | Request state",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.SourceReadRequestResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "meta.catalog.read"
+                ]
+            },
+            "delete": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "申请人只能撤回 pending 申请。撤回不会撤销已经签发的 Grant。 | The requester may cancel only a pending request. Cancellation never revokes an already issued Grant.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "源数据读取申请 | Source Data Read Requests"
+                ],
+                "summary": "撤回待审批的原始数据读取申请 | Cancel pending source-read request",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "申请编号 | Request ID",
+                        "name": "request_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "已撤回申请 | Cancelled request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.SourceReadRequestResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "meta.catalog.read"
+                ]
+            }
+        },
         "/tenant/api-consumers": {
             "get": {
                 "security": [
@@ -28623,6 +28854,41 @@ const docTemplatesystem = `{
                 },
                 "release_version": {
                     "type": "string"
+                },
+                "runtime_available": {
+                    "type": "boolean"
+                },
+                "runtime_hosts": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_system_internal_repository.FormatRuntimeHost"
+                    }
+                },
+                "runtime_status": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_addp_system_internal_repository.FormatRuntimeHost": {
+            "type": "object",
+            "properties": {
+                "available": {
+                    "type": "boolean"
+                },
+                "connection_status": {
+                    "type": "string"
+                },
+                "engine_id": {
+                    "type": "integer"
+                },
+                "engine_name": {
+                    "type": "string"
+                },
+                "lifecycle_state": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
                 }
             }
         },
@@ -28651,6 +28917,15 @@ const docTemplatesystem = `{
                     "type": "string"
                 },
                 "release_version": {
+                    "type": "string"
+                },
+                "runtime_available": {
+                    "type": "boolean"
+                },
+                "runtime_reason": {
+                    "type": "string"
+                },
+                "runtime_status": {
                     "type": "string"
                 },
                 "selected": {
@@ -28865,6 +29140,36 @@ const docTemplatesystem = `{
             "type": "object",
             "properties": {
                 "task_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api.CreateSourceReadRequestRequest": {
+            "type": "object",
+            "required": [
+                "engine_id",
+                "item_id",
+                "locator",
+                "purpose",
+                "reason"
+            ],
+            "properties": {
+                "engine_id": {
+                    "type": "string"
+                },
+                "item_id": {
+                    "type": "string"
+                },
+                "library_id": {
+                    "type": "string"
+                },
+                "locator": {
+                    "type": "string"
+                },
+                "purpose": {
+                    "type": "string"
+                },
+                "reason": {
                     "type": "string"
                 }
             }
@@ -31867,6 +32172,47 @@ const docTemplatesystem = `{
             "properties": {
                 "connection_info": {
                     "$ref": "#/definitions/github_com_addp_system_internal_models.ConnectionInfo"
+                }
+            }
+        },
+        "internal_api.SourceReadRequestResponse": {
+            "type": "object",
+            "properties": {
+                "engine_id": {
+                    "type": "string"
+                },
+                "expiry_mode": {
+                    "type": "string"
+                },
+                "item_id": {
+                    "type": "string"
+                },
+                "library_id": {
+                    "type": "string"
+                },
+                "locator": {
+                    "type": "string"
+                },
+                "purpose": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "request_id": {
+                    "type": "string"
+                },
+                "requested_action": {
+                    "type": "string"
+                },
+                "requested_at": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
                 }
             }
         },
