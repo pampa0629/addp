@@ -294,7 +294,16 @@ func prepareAttributes(input *input) models.JSONMap {
 	if attrs == nil {
 		attrs = metaattr.JSONMap(metaattr.BuildAttributes(metaitem.AttributeInput(input.Detected)))
 	}
+	if input.EngineCatalogPathFor == nil {
+		path := input.EngineCatalogPath
+		input.EngineCatalogPathFor = func(string) plugin.EngineCatalogPath {
+			return path
+		}
+	}
 	metaattr.SetStorage(attrs, "physical_path", input.PhysicalPath)
+	if catalogPath := input.EngineCatalogPathFor(input.PhysicalPath); catalogPath.Version == plugin.EngineCatalogPathVersion && catalogPath.EngineID != 0 && len(catalogPath.Segments) > 0 {
+		metaattr.SetStorage(attrs, "catalog_path", catalogPath)
+	}
 	nfsHTML := input.Resource != nil && input.Resource.EngineType == "nfs" && commonJSON.String(attrs, "item", "format") == "html"
 	if input.Resource != nil && (input.ItemType == "object" || input.ItemType == "file" && (input.Resource.EngineType == "hdfs" || input.Resource.EngineType == "ftp" || nfsHTML)) {
 		metaattr.SetStorage(attrs, "engine_type", input.Resource.EngineType)
@@ -311,12 +320,6 @@ func prepareAttributes(input *input) models.JSONMap {
 	}
 	if input.DataUpdatedAt != nil {
 		metaattr.SetStorage(attrs, "last_modified_at", input.DataUpdatedAt)
-	}
-	if input.EngineCatalogPathFor == nil {
-		path := input.EngineCatalogPath
-		input.EngineCatalogPathFor = func(string) plugin.EngineCatalogPath {
-			return path
-		}
 	}
 	return attrs
 }

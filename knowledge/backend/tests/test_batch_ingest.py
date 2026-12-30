@@ -1,6 +1,12 @@
 import unittest
 
-from batch_ingest import BatchSource, aggregate_batch_state, build_batch_plan, normalize_relative_path
+from batch_ingest import (
+    BatchSource,
+    aggregate_batch_state,
+    build_batch_plan,
+    build_batch_plan_from_payload,
+    normalize_relative_path,
+)
 from document_reader_contract import digest_bytes
 
 
@@ -21,6 +27,27 @@ class TestBatchIngest(unittest.TestCase):
             (("water",), ("water", "2026")),
         )
         self.assertEqual(plan.entries[0].path_parts, ("water", "2026", "report.pdf"))
+
+    def test_public_payload_adapter_preserves_deterministic_plan(self):
+        plan = build_batch_plan_from_payload(
+            1,
+            9,
+            [
+                {"item": 8, "relative_path": "water/report.pdf", "source_digest": "a" * 64},
+                {"item": 7, "relative_path": "notes.txt", "source_digest": "b" * 64},
+            ],
+        )
+        payload = plan.to_payload()
+        self.assertEqual(payload["tenant"], 1)
+        self.assertEqual(payload["library"], 9)
+        self.assertEqual([entry["item"] for entry in payload["entries"]], [7, 8])
+        self.assertEqual(payload["directory_paths"], [["water"]])
+
+    def test_public_payload_adapter_rejects_malformed_entries(self):
+        with self.assertRaisesRegex(ValueError, "missing source_digest"):
+            build_batch_plan_from_payload(1, 9, [{"item": 7, "relative_path": "notes.txt"}])
+        with self.assertRaises(TypeError):
+            build_batch_plan_from_payload(1, 9, "not-a-list")
 
     def test_empty_batch_is_rejected_before_any_side_effect(self):
         with self.assertRaisesRegex(ValueError, "batch must contain at least one source"):

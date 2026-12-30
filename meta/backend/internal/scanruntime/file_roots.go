@@ -12,6 +12,10 @@ import (
 )
 
 func (s *FilesystemCatalogRuntime) ensureFilesystemScanRoot(tenantID uint, resource *commonModels.Engine, enginePlugin plugin.EnginePlugin, scanPath string) (*models.MetaNode, *models.MetaNode, error) {
+	return s.ensureFilesystemScanRootWithCatalogPath(tenantID, resource, enginePlugin, scanPath, plugin.EngineCatalogPath{})
+}
+
+func (s *FilesystemCatalogRuntime) ensureFilesystemScanRootWithCatalogPath(tenantID uint, resource *commonModels.Engine, enginePlugin plugin.EnginePlugin, scanPath string, catalogPath plugin.EngineCatalogPath) (*models.MetaNode, *models.MetaNode, error) {
 	rootNode, err := metaRepo.EnsureEngineCatalogRootNodeWithNativeName(s.repo, tenantID, resource, enginePlugin, "/")
 	if err != nil {
 		return nil, nil, err
@@ -19,6 +23,27 @@ func (s *FilesystemCatalogRuntime) ensureFilesystemScanRoot(tenantID uint, resou
 	scanPath = metapath.SanitizeFSPath(scanPath)
 	if scanPath == "" {
 		return rootNode, rootNode, nil
+	}
+	if catalogPath.Version == plugin.EngineCatalogPathVersion && len(catalogPath.Segments) > 1 {
+		current := rootNode
+		parts := make([]string, 0, len(catalogPath.Segments)-1)
+		for _, segment := range catalogPath.Segments[1:] {
+			if segment.Name == "" {
+				continue
+			}
+			parts = append(parts, segment.Name)
+			fullName := strings.Join(parts, "/")
+			nodeType := segment.Term
+			if nodeType == plugin.EngineCatalogTermDirectory {
+				nodeType = "dir"
+			}
+			node, err := s.repo.UpsertNode(tenantID, resource.ID, current, nodeType, segment.Name, &fullName, scanresource.FileDirectoryNodeAttributesWithCatalogPath(fullName, catalogPathPrefix(catalogPath, len(parts)+1)))
+			if err != nil {
+				return rootNode, nil, err
+			}
+			current = node
+		}
+		return rootNode, current, nil
 	}
 	current := rootNode
 	parts := strings.Split(scanPath, "/")
@@ -42,4 +67,13 @@ func (s *FilesystemCatalogRuntime) ensureFilesystemScanRoot(tenantID uint, resou
 		current = node
 	}
 	return rootNode, current, nil
+}
+
+func catalogPathPrefix(path plugin.EngineCatalogPath, length int) plugin.EngineCatalogPath {
+	if length < 1 || length > len(path.Segments) {
+		length = len(path.Segments)
+	}
+	copyPath := path
+	copyPath.Segments = append([]plugin.EngineCatalogSegment(nil), path.Segments[:length]...)
+	return copyPath
 }

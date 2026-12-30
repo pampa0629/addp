@@ -8,6 +8,7 @@ import (
 	"github.com/addp/common/dataitem"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/format"
+	"github.com/addp/common/resourcetree"
 	"github.com/addp/meta/internal/metaitem"
 	"github.com/addp/meta/internal/models"
 )
@@ -78,9 +79,21 @@ func KnownItemObjectPath(descriptor dataitem.ItemDescriptor, physicalPath string
 }
 
 func KnownItemCatalogPathResolver(engineID uint, provider plugin.EnginePlugin, descriptor dataitem.ItemDescriptor) func(string) plugin.EngineCatalogPath {
+	return KnownItemCatalogPathResolverWithAttributes(engineID, provider, descriptor, nil)
+}
+
+// KnownItemCatalogPathResolverWithAttributes retains provider-specific paths
+// persisted by Meta. Git refs cannot be reconstructed from the flattened
+// physical path because a branch, tag, and commit may share the same name.
+func KnownItemCatalogPathResolverWithAttributes(engineID uint, provider plugin.EnginePlugin, descriptor dataitem.ItemDescriptor, attrs map[string]interface{}) func(string) plugin.EngineCatalogPath {
 	bucket := descriptor.StorageBucket
 	itemTerm := knownItemCatalogModelItemTerm(provider)
+	structured, hasStructured := resourcetree.CatalogPathFromAttributes(attrs)
+	useStructured := hasStructured && structured.EngineID == engineID && resourcetree.CatalogPathHasProviderSpecificSegments(*structured)
 	return func(rawPath string) plugin.EngineCatalogPath {
+		if useStructured {
+			return *structured
+		}
 		pathValue := strings.Trim(rawPath, "/")
 		if bucket != "" {
 			return plugin.ObjectItemPathFromBucketRef(engineID, bucket, pathValue)
