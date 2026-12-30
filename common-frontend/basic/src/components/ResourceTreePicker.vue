@@ -66,7 +66,7 @@
         v-else
         ref="treeRef"
         :tree-data="treeData"
-        :loading="loadingTree"
+        :loading="loadingTree || loadingEngines"
         :show-refresh-button="false"
         :current-node-key="currentNodeKey"
         v-model:expanded-keys="expandedKeys"
