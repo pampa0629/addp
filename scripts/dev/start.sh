@@ -1079,6 +1079,20 @@ fi
 export ADDP_RUNTIME_LOG_ROOT="${ADDP_RUNTIME_LOG_ROOT:-${PROJECT_ROOT}/logs/runtime}"
 case "$ADDP_RUNTIME_LOG_ROOT" in /*) ;; *) export ADDP_RUNTIME_LOG_ROOT="${PROJECT_ROOT}/${ADDP_RUNTIME_LOG_ROOT}" ;; esac
 
+# Deployment discovery is optional observation. Stop the previous watcher before
+# lifecycle work so it cannot compete with restart/Infra Docker API calls, and
+# bound every discovery command so a stuck Docker enumeration never blocks the
+# business startup path.
+deployment_inventory_command() {
+  local timeout_seconds="${ADDP_DEPLOYMENT_DISCOVERY_TIMEOUT_SECONDS:-10}"
+  [[ "$timeout_seconds" =~ ^[1-9][0-9]*$ ]] || timeout_seconds=10
+  python3 "$ROOT_DIR/scripts/utils/run-with-timeout.py" \
+    --timeout "$timeout_seconds" -- \
+    python3 "$ROOT_DIR/scripts/utils/deployment-inventory.py" "$@"
+}
+deployment_inventory_command stop --directory "${ADDP_DEPLOYMENT_DISCOVERY_DIR:-${ROOT_DIR}/.dev-state/deployment-discovery}" \
+  || echo 'Deployment discovery observer stop unavailable; business startup continues' >&2
+
 # 1. 启动基础设施
 echo -e "${YELLOW}Step 1/7: 检查基础设施（PostgreSQL, Redis, FalkorDB, MinIO, Meilisearch）${NC}"
 echo ""
@@ -1163,9 +1177,9 @@ BACKEND_STARTUP_ATTEMPT=''
 if ! BACKEND_STARTUP_ATTEMPT=$(addp_dev_publish_service_expectations --observe-startup); then
   echo 'Service expectations or startup results unavailable; business startup continues' >&2
 fi
-python3 "$ROOT_DIR/scripts/utils/deployment-inventory.py" start || echo 'Deployment discovery unavailable; business startup continues' >&2
+deployment_inventory_command start --directory "$ADDP_DEPLOYMENT_DISCOVERY_DIR" || echo 'Deployment discovery unavailable; business startup continues' >&2
 for deployment_scope in infra business; do
-  python3 "$ROOT_DIR/scripts/utils/deployment-inventory.py" refresh --scope "$deployment_scope" || echo "Deployment discovery unavailable: $deployment_scope; business startup continues" >&2
+  deployment_inventory_command refresh --scope "$deployment_scope" --directory "$ADDP_DEPLOYMENT_DISCOVERY_DIR" || echo "Deployment discovery unavailable: $deployment_scope; business startup continues" >&2
 done
 
 MAX_WAIT=60
