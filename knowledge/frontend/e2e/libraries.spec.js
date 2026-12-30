@@ -12,7 +12,7 @@ const read = 'knowledge.library.read', create = 'knowledge.library.create', meta
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 
 async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membership = '23') {
-  const state = { unexpected: [], calls: [], previewRefs: [], denied: false, previewDenied: false, searchDenied: false, down: false, engineDown: false }
+  const state = { unexpected: [], calls: [], previewRefs: [], denied: false, previewDenied: false, searchDenied: false, sourceDenied: false, down: false, engineDown: false }
   const context = { type: 'tenant', tenant_id: '3', tenant_membership_id: membership }
   const rows = [{ id: '2', name: '水利工程档案' }]
   let linked = false
@@ -138,7 +138,7 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membersh
       })
     }
     if (method === 'POST' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/search$/.test(path) && req.postDataJSON().query === '巡检') {
-      if (state.searchDenied) return reply({}, 403)
+      if (state.searchDenied || state.sourceDenied) return reply({}, 403)
       if (!linked && path.includes('/9007199254740993/')) return reply([])
       return reply([
         { generation: revision, part: 0, page: 2, text: '汛期应增加巡检频次，发现渗漏及时记录水位并上报。', engine_id: 4, item_id: 7 },
@@ -249,6 +249,20 @@ test('revoked library membership clears prior search results', async ({ page }) 
   await button(page, '检索').click()
   await expect(page.getByText(/汛期应增加巡检/)).toBeVisible()
   state.searchDenied = true
+  await button(page, '检索').click()
+  await expect(page.getByText('操作未获授权或文档版本已变化。')).toBeVisible()
+  await expect(page.locator('article')).toHaveCount(0)
+  expect(state.calls.filter(call => call === 'POST /api/v1/knowledge/libraries/2/search')).toHaveLength(2)
+  expect(state.unexpected).toEqual([])
+})
+
+test('revoked source read clears prior library search results', async ({ page }) => {
+  const state = await visit(page, [read, meta], 'zh-cn', 'pdf', '24')
+  state.setLinked(true)
+  await page.getByPlaceholder('输入关键词，检索当前知识库').fill('巡检')
+  await button(page, '检索').click()
+  await expect(page.getByText(/汛期应增加巡检/)).toBeVisible()
+  state.sourceDenied = true
   await button(page, '检索').click()
   await expect(page.getByText('操作未获授权或文档版本已变化。')).toBeVisible()
   await expect(page.locator('article')).toHaveCount(0)
