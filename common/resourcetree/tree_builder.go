@@ -232,6 +232,11 @@ func (b *TreeBuilder) convertMetaItem(engine *models.Engine, item *models.MetaIt
 		Type:     convertNodeType(item.ItemType),
 		ItemID:   &item.ID,
 	}
+	if catalogPath, ok := CatalogPathFromAttributes(item.Attributes); ok && catalogPath.EngineID == engine.ID {
+		if structured, err := LocatorFromCatalogPath(*catalogPath, convertNodeType(item.ItemType), nil, &item.ID); err == nil {
+			loc = structured
+		}
+	}
 	metadata := engineTreeMetadata(engine, item.FullName, "completed", item.ScannedAt)
 	metadata["item_id"] = item.ID
 	metadata["scanned_depth"] = item.ScannedDepth
@@ -305,6 +310,11 @@ func (b *TreeBuilder) convertMetaNode(engine *models.Engine, node *models.MetaNo
 		EngineID: engine.ID,
 		Path:     path,
 		Type:     convertNodeType(node.NodeType),
+	}
+	if catalogPath, ok := CatalogPathFromAttributes(node.Attributes); ok && catalogPath.EngineID == engine.ID {
+		if structured, err := LocatorFromCatalogPath(*catalogPath, convertNodeType(node.NodeType), &node.ID, nil); err == nil {
+			loc = structured
+		}
 	}
 	loc.NodeID = &node.ID
 	metadata := engineTreeMetadata(engine, node.FullName, node.ScanStatus, node.LastScanAt)
@@ -459,6 +469,8 @@ func convertNodeType(metaNodeType string) ResourceType {
 		"database":   TypeDatabase,
 		"schema":     TypeSchema,
 		"namespace":  TypeNamespace,
+		"repository": TypeRepository,
+		"ref":        TypeRef,
 		"bucket":     TypeBucket,
 		"prefix":     TypePrefix,
 		"directory":  TypeDirectory,

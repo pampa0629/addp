@@ -20,6 +20,9 @@ func CatalogPathFromMetaItem(model plugin.EngineCatalogModelSpec, engineID, tena
 	if item.ID != itemID || item.EngineID != engineID || item.TenantID != tenantID || len(facts.Ancestors) > 128 {
 		return fail()
 	}
+	if catalogPath, ok := CatalogPathFromAttributes(item.Attributes); ok && catalogPath.EngineID == engineID {
+		return *catalogPath, nil
+	}
 	names := make([]string, 0, len(facts.Ancestors)+1)
 	seen := map[uint]bool{}
 	var parent uint

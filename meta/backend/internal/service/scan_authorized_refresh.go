@@ -130,8 +130,18 @@ func (s *ScanService) scanAuthorizedRefresh(opts scanflow.Options, scope *author
 			counts.Fields += fields
 			continue
 		}
-		if resource.EngineType != "nfs" {
+		if resource.EngineType != "nfs" && resource.EngineType != "git" {
 			return nil, commonapi.ErrForbidden
+		}
+		if resource.EngineType == "git" {
+			result, err := s.runtimes.FilesystemCatalog.ScanCatalogPaths(callCtx, resource, opts.TenantID, []plugin.EngineCatalogPath{r.Node.Target}, opts.ScanDepth, opts.Force, opts.Reporter)
+			if err != nil {
+				return nil, err
+			}
+			counts.CatalogNodes += result.CatalogNodes
+			counts.Items += result.Items
+			counts.Extraction = scanflow.MergeExtractionCounts(counts.Extraction, result.Extraction)
+			continue
 		}
 		if !r.Node.Recursive {
 			callCtx = scanresource.WithDirectDirectoryRefresh(callCtx)
