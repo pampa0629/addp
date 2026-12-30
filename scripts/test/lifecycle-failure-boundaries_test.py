@@ -134,35 +134,75 @@ class LifecycleFailureBoundariesTest(unittest.TestCase):
     def test_platform_database_docker_inventory_timeout_is_bounded(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            (root / ".dev-state").mkdir()
+            (root / ".dev-state/ports.env").write_text("POSTGRES_PORT=15432\n")
             fake_docker = root / "docker"
             marker = root / "stop-called"
             fake_docker.write_text(
                 "#!/bin/sh\n"
-                "if [ \"$1\" = stop ]; then touch \"$MARKER\"; fi\n"
-                "sleep 30\n"
+                "case \"$1\" in\n"
+                "  ps) sleep 30 ;;\n"
+                "  inspect) printf 'true|addp-infra|postgres|%s\\n' \"$WORKSPACE\" ;;\n"
+                "  port) printf '127.0.0.1:15432\\n' ;;\n"
+                "  stop) touch \"$MARKER\" ;;\n"
+                "esac\n"
             )
             fake_docker.chmod(0o700)
             script = (
                 "set -eu\n"
-                "ROOT_DIR=\"$CASE_ROOT\"\n"
+                "ROOT_DIR=\"$REPO_ROOT\"\n"
+                "ADDP_INFRA_DATABASE_PROVIDER=postgres\n"
                 "ADDP_DOCKER_QUERY_TIMEOUT_SECONDS=1\n"
-                "source \"$CASE_ROOT/scripts/infra/platform-database.sh\"\n"
+                "source \"$SCRIPT_PATH\"\n"
                 "addp_select_managed_database \"$CASE_ROOT\"\n"
             )
             started = subprocess.run(
                 ["bash", "-eu", "-c", script],
                 env={
                     **os.environ,
-                    "CASE_ROOT": str(ROOT),
+                    "CASE_ROOT": str(root),
+                    "REPO_ROOT": str(ROOT),
+                    "SCRIPT_PATH": str(ROOT / "scripts/infra/platform-database.sh"),
                     "PATH": f"{root}:{os.environ['PATH']}",
                     "MARKER": str(marker),
+                    "WORKSPACE": str(root),
                 },
                 capture_output=True,
                 text=True,
                 timeout=8,
             )
-            self.assertNotEqual(started.returncode, 0, started.stdout + started.stderr)
+            self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
+            self.assertIn("已用已核实的 addp-postgres", started.stderr)
             self.assertFalse(marker.exists(), "a bounded inventory query must not call docker stop")
+
+    def test_platform_database_timeout_fails_closed_without_saved_facts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fake_docker = root / "docker"
+            fake_docker.write_text("#!/bin/sh\nsleep 30\n")
+            fake_docker.chmod(0o700)
+            script = (
+                "set -eu\n"
+                "ROOT_DIR=\"$REPO_ROOT\"\n"
+                "ADDP_INFRA_DATABASE_PROVIDER=postgres\n"
+                "ADDP_DOCKER_QUERY_TIMEOUT_SECONDS=1\n"
+                "source \"$SCRIPT_PATH\"\n"
+                "addp_select_managed_database \"$CASE_ROOT\"\n"
+            )
+            result = subprocess.run(
+                ["bash", "-eu", "-c", script],
+                env={
+                    **os.environ,
+                    "CASE_ROOT": str(root),
+                    "REPO_ROOT": str(ROOT),
+                    "SCRIPT_PATH": str(ROOT / "scripts/infra/platform-database.sh"),
+                    "PATH": f"{root}:{os.environ['PATH']}",
+                },
+                capture_output=True,
+                text=True,
+                timeout=8,
+            )
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
