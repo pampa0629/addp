@@ -29,15 +29,19 @@ class _Database:
     def __init__(self, generation, document_parts, extra_generations=(), retire_on_active_check=False):
         self.generations = [(generation, document_parts)] + list(extra_generations)
         self.statements = []
+        self.parameters = []
         self.retire_on_active_check = retire_on_active_check
 
     async def execute(self, statement, params=()):
         self.statements.append(statement)
+        self.parameters.append(params)
         if statement.startswith("SELECT generation,engine,item,digest,source_format FROM pdf_generation"):
+            requested = set(params[2:])
             return _Result(
                 rows=tuple(
                     (generation, 4, 7 + index, "a" * 64, "pdf")
                     for index, (generation, _) in enumerate(self.generations)
+                    if generation in requested
                 )
             )
         if statement.startswith("SELECT parts FROM pdf_generation"):
@@ -225,6 +229,24 @@ class TestLibrarySearchContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hits[0].text, "protected text")
         self.assertEqual(access.calls, 2)
         self.assertEqual(sum(statement.startswith("SELECT parts FROM") for statement in db.statements), 1)
+
+    async def test_library_search_fetches_only_index_candidates_from_database(self):
+        generation = uuid4()
+        unrelated = uuid4()
+        db = _Database(generation, _parts(), ((unrelated, _parts()),))
+        index = _Index([f"{generation.hex}_0"])
+        access = _Access("a" * 64)
+
+        await Knowledge(db, None, None, "", index).search_library(access, 1, 9, "query")
+
+        lookup_index = next(
+            index for index, statement in enumerate(db.statements)
+            if statement.startswith("SELECT generation,engine,item,digest,source_format")
+        )
+        # The query is parameterized per Meilisearch page.  It must not scan
+        # unrelated active generations in the same library.
+        self.assertIn("generation IN (%s)", db.statements[lookup_index])
+        self.assertEqual(db.parameters[lookup_index][2:], (generation,))
 
     async def test_library_search_does_not_reopen_original_source(self):
         generation = uuid4()

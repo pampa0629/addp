@@ -152,6 +152,7 @@ const hits = ref([]), pdfUrl = ref(''), textCitation = ref(''), generation = ref
 const documents = ref([]), documentCursor = ref(null), documentsLoading = ref(false), documentsFailed = ref(false)
 const documentStatus = ref(''), documentFormat = ref('')
 const directoryDialogVisible = ref(false), directoryTarget = ref(null), directoryDraft = ref('')
+const documentStatus = ref(''), documentFormat = ref('')
 const directoryOptions = ref([]), directoryLoading = ref(false), directorySaving = ref(false), directoryBindingFailed = ref(false)
 const previewVisible = ref(false), previewLoading = ref(false), previewError = ref(false), previewData = ref(null), previewTitle = ref('')
 let previewObjectUrl = ''
