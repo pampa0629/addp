@@ -701,7 +701,7 @@ def drill(path: Path, *, meilisearch_restore_image: str | None = None,
         failures = []
         for name in (meili_name, minio_name, pg_name):
             try:
-                cleanup_owned(name, token)
+                cleanup_owned(name, token, remove_volumes=True)
             except (BackupError, OSError, ValueError, subprocess.TimeoutExpired) as error:
                 failures.append(str(error))
         if failures:
