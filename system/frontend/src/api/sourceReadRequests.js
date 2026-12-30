@@ -5,4 +5,3 @@ export const sourceReadRequestsAPI = {
   approve: (requestID, reason) => client.post(`/system/source-read-requests/${encodeURIComponent(requestID)}/approve`, { reason }),
   reject: (requestID, reason) => client.post(`/system/source-read-requests/${encodeURIComponent(requestID)}/reject`, { reason })
 }
-
