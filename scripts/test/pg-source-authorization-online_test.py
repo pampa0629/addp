@@ -3011,6 +3011,8 @@ class PGCollectionBarrierTest(unittest.TestCase):
         self.assertIn('LIMIT 128', sql)
         self.assertIn("rolname='metric_reader'", sql)
         self.assertIn('datname=current_database()', sql)
+        self.assertIn("COUNT(DISTINCT lower(c.relname))", sql)
+        self.assertIn("lower(c.relname) IN", sql)
         self.assertNotIn('SELECT version()', json.dumps(value))
 
     def test_source_other_statement_diagnostics_reject_truncation_duplicates_and_raw_fields(self):
