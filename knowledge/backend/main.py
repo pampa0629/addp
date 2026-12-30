@@ -338,6 +338,15 @@ class LibraryPassage(Passage):
     line_end: int | None = None
 
 
+class TenantPassage(Passage):
+    library_id: int
+    engine_id: int
+    item_id: int
+    format: str = "pdf"
+    line_start: int | None = None
+    line_end: int | None = None
+
+
 class TextPassage(Revision):
     part: int
     text: str
@@ -1296,6 +1305,39 @@ async def search_text(library: ID, engine: ID, item: ID, body: Query, ctx: Curre
             text=h.text,
             line_start=h.location["line_start"],
             line_end=h.location["line_end"],
+        )
+        for h in hits
+    ]
+
+
+@api.post(
+    "/search",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
+    summary="检索当前租户知识库 | Search tenant libraries",
+    description=(
+        "在当前租户中检索本人可读知识库的有效版本，并返回库身份和引用位置。"
+        "每个候选仍会逐库复核成员关系、Meta 可见性、Security 投影和版本状态。 | "
+        "Search active generations in all readable libraries of the current tenant. "
+        "Every candidate is rechecked against library membership, Meta visibility, "
+        "Security projection and generation state."
+    ),
+)
+async def search_tenant(body: Query, ctx: Current) -> list[TenantPassage]:
+    await ctx.access.require_permission(KNOWLEDGE_LIBRARY_READ)
+    hits = await ctx.service.search_tenant(ctx.access, ctx.access.user.tenant_id, body.query)
+    return [
+        TenantPassage(
+            generation=h.citation.generation,
+            part=h.citation.part,
+            text=h.text,
+            page=h.page,
+            bbox=h.bbox,
+            library_id=h.citation.document.library,
+            engine_id=h.citation.document.engine,
+            item_id=h.citation.document.item,
+            format=h.location.get("type", "pdf"),
+            line_start=h.location.get("line_start"),
+            line_end=h.location.get("line_end"),
         )
         for h in hits
     ]

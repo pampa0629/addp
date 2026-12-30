@@ -588,6 +588,110 @@
         "title": "Revision",
         "type": "object"
       },
+      "TenantPassage": {
+        "properties": {
+          "bbox": {
+            "anyOf": [
+              {
+                "maxItems": 4,
+                "minItems": 4,
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bbox"
+          },
+          "engine_id": {
+            "title": "Engine Id",
+            "type": "integer"
+          },
+          "format": {
+            "default": "pdf",
+            "title": "Format",
+            "type": "string"
+          },
+          "generation": {
+            "format": "uuid",
+            "title": "Generation",
+            "type": "string"
+          },
+          "item_id": {
+            "title": "Item Id",
+            "type": "integer"
+          },
+          "library_id": {
+            "title": "Library Id",
+            "type": "integer"
+          },
+          "line_end": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line End"
+          },
+          "line_start": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Start"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page"
+          },
+          "part": {
+            "title": "Part",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "generation",
+          "part",
+          "text",
+          "library_id",
+          "engine_id",
+          "item_id"
+        ],
+        "title": "TenantPassage",
+        "type": "object"
+      },
       "TextPassage": {
         "properties": {
           "generation": {
@@ -882,6 +986,111 @@
         "x-addp-auth-mode": "permission",
         "x-addp-required-permissions": [
           "knowledge.library.create"
+        ]
+      }
+    },
+    "/api/v1/knowledge/libraries/search": {
+      "post": {
+        "description": "在当前租户中检索本人可读知识库的有效版本，并返回库身份和引用位置。每个候选仍会逐库复核成员关系、Meta 可见性、Security 投影和版本状态。 | Search active generations in all readable libraries of the current tenant. Every candidate is rechecked against library membership, Meta visibility, Security projection and generation state.",
+        "operationId": "search_tenant_api_v1_knowledge_libraries_search_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Query"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TenantPassage"
+                  },
+                  "title": "Response Search Tenant Api V1 Knowledge Libraries Search Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "请求参数无效 | Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "请重新登录 | Sign in again"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "无权使用该资源 | Access denied"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "知识服务暂不可用 | Knowledge service unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "检索当前租户知识库 | Search tenant libraries",
+        "tags": [
+          "知识库 | Libraries"
+        ],
+        "x-addp-auth-mode": "permission",
+        "x-addp-required-permissions": [
+          "knowledge.library.read"
         ]
       }
     },
@@ -1571,7 +1780,7 @@
     },
     "/api/v1/knowledge/libraries/{library}/documents": {
       "get": {
-        "description": "仅返回当前库中同时通过 Meta 目录可见性核验的文档关联，正文和索引分块不会被读取。可按当前 generation 状态或规范格式筛选。 | Return links visible through the current Meta catalog authorization. Original bytes and indexed passages are never read. Filter by current generation status or canonical format.",
+        "description": "仅返回当前库中同时通过 Meta 目录可见性核验的文档关联，正文和索引分块不会被读取。 | Return links visible through the current Meta catalog authorization. Original bytes and indexed passages are never read.",
         "operationId": "documents_api_v1_knowledge_libraries__library__documents_get",
         "parameters": [
           {
