@@ -22,6 +22,7 @@ async function visitOwner(page) {
     if (req.headers().authorization !== 'Bearer isolated-knowledge') return reply({}, 401)
     calls.push(method + ' ' + path)
     if (path === root && method === 'GET') return reply({ data: [{ id: '2', name: '水利工程档案' }], page: 1, page_size: 10, total: 1, total_pages: 1 })
+    if (path === root + '/2' && method === 'PATCH') return reply({ id: '2', name: req.postDataJSON().name })
     if (path === root + '/2/members' && method === 'GET') return reply(members)
     if (path === root + '/2/members/24' && method === 'PUT') {
       members.find(row => row.membership === '24').role = req.postDataJSON().role
@@ -64,6 +65,15 @@ test('owner can change and revoke a member role', async ({ page }) => {
   await expect(page.getByRole('dialog').first()).not.toContainText('24')
   expect(calls).toContain('PUT ' + root + '/2/members/24')
   expect(calls).toContain('DELETE ' + root + '/2/readers/24')
+})
+
+test('owner can rename the selected library', async ({ page }) => {
+  const { calls } = await visitOwner(page)
+  await button(page, '重命名知识库').click()
+  await page.getByRole('dialog').last().getByRole('textbox').fill('防汛知识库')
+  await page.getByRole('dialog').last().getByRole('button', { name: '创建' }).click()
+  await expect(page.locator('section h2')).toHaveText('防汛知识库')
+  expect(calls).toContain('PATCH ' + root + '/2')
 })
 
 test('owner can create and remove an empty directory', async ({ page }) => {

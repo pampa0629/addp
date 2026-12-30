@@ -42,6 +42,9 @@
               <p>{{ t('knowledge.libraryId', { id: current.id }) }}</p>
             </div>
             <div class="actions">
+              <el-button v-if="canManageLibrary" text :icon="Edit" @click="showLibraryRename = true">
+                {{ t('knowledge.renameLibrary') }}
+              </el-button>
               <el-button text :icon="User" @click="showMembers">{{ t('knowledge.members') }}</el-button>
               <el-button text :icon="Folder" @click="showDirectories">{{ t('knowledge.directories') }}</el-button>
             </div>
@@ -63,6 +66,20 @@
         <div class="actions">
           <el-button :disabled="saving" @click="showCreate = false">{{ t('knowledge.cancel') }}</el-button>
           <el-button type="primary" native-type="submit" :disabled="!name.trim()" :loading="saving">{{ t('knowledge.confirm') }}</el-button>
+        </div>
+      </el-form>
+    </el-dialog>
+    <el-dialog v-model="showLibraryRename" :title="t('knowledge.renameLibrary')" width="min(440px, 92vw)"
+               :close-on-click-modal="false" :close-on-press-escape="!libraryRenameSaving" :show-close="!libraryRenameSaving"
+               @closed="resetLibraryRename">
+      <el-form label-position="top" @submit.prevent="renameLibrary">
+        <el-form-item :label="t('knowledge.name')">
+          <el-input v-model="libraryRenameName" maxlength="120" show-word-limit autofocus :disabled="libraryRenameSaving" />
+        </el-form-item>
+        <el-alert v-if="libraryRenameFailed" type="error" :title="t('knowledge.libraryRenameFailed')" :closable="false" />
+        <div class="actions">
+          <el-button :disabled="libraryRenameSaving" @click="showLibraryRename = false">{{ t('knowledge.cancel') }}</el-button>
+          <el-button type="primary" native-type="submit" :disabled="!libraryRenameName.trim()" :loading="libraryRenameSaving">{{ t('knowledge.confirm') }}</el-button>
         </div>
       </el-form>
     </el-dialog>
@@ -201,7 +218,7 @@
 import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { Collection, Folder, FolderAdd, Plus, Refresh, Tickets, User, UserFilled } from '@element-plus/icons-vue'
+import { Collection, Edit, Folder, FolderAdd, Plus, Refresh, Tickets, User, UserFilled } from '@element-plus/icons-vue'
 import { createLatestRequestScope, LangSwitcher } from '@common-ui'
 import { libraries } from '../api/libraries'
 import { useAuthStore } from '../store/auth'
@@ -218,6 +235,7 @@ const rows = ref([]), current = ref(null), created = ref(null)
 const page = ref(1), total = ref(0), pageSize = 10
 const loading = ref(false), failure = ref(false)
 const name = ref(''), showCreate = ref(false), saving = ref(false), saveFailed = ref(false)
+const showLibraryRename = ref(false), libraryRenameName = ref(''), libraryRenameSaving = ref(false), libraryRenameFailed = ref(false)
 const membersVisible = ref(false), membersLoading = ref(false), membersFailed = ref(false), members = ref([])
 const joinRequestsVisible = ref(false), joinRequestsLoading = ref(false), joinRequestsFailed = ref(false), joinRequests = ref([]), reviewing = ref('')
 const directoriesVisible = ref(false), directoriesLoading = ref(false), directoriesFailed = ref(false), directoryRoots = ref([])
@@ -274,6 +292,31 @@ async function load(number, preferred = current.value?.id) {
 function resetForm() {
   name.value = ''
   saveFailed.value = false
+}
+function resetLibraryRename() {
+  libraryRenameName.value = ''
+  libraryRenameFailed.value = false
+}
+watch(current, row => {
+  if (row && !showLibraryRename.value) libraryRenameName.value = row.name
+})
+async function renameLibrary() {
+  if (!current.value || !canManageLibrary.value || libraryRenameSaving.value || !libraryRenameName.value.trim()) return
+  const ticket = writeScope.invalidate()
+  libraryRenameSaving.value = true
+  libraryRenameFailed.value = false
+  try {
+    const result = await writeScope.request(options => libraries.patch(current.value.id, { name: libraryRenameName.value.trim() }, options))
+    if (!writeScope.current(ticket)) return
+    current.value = result
+    const row = rows.value.find(item => item.id === result.id)
+    if (row) row.name = result.name
+    showLibraryRename.value = false
+  } catch {
+    if (writeScope.current(ticket)) libraryRenameFailed.value = true
+  } finally {
+    if (writeScope.current(ticket)) libraryRenameSaving.value = false
+  }
 }
 async function create() {
   if (!canCreate.value || saving.value || !name.value.trim()) return
@@ -533,6 +576,8 @@ watch([() => auth.authContext, canRead, canCreate], () => {
   showDirectoryForm.value = false
   directoryToDelete.value = null
   resetDirectoryForm()
+  showLibraryRename.value = false
+  resetLibraryRename()
   memberSaving.value = ''
   memberActionFailed.value = false
   memberToRemove.value = null

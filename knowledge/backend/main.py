@@ -522,6 +522,28 @@ async def get_library(library: ID, ctx: Current) -> Library:
     return Library(id=str(row[0]), name=row[1])
 
 
+@api.patch(
+    "/{library}",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE),
+    summary="重命名知识库 | Rename a library",
+    description="修改当前知识库名称，不改变成员、目录或文档关联。 | Rename a library without changing its members, directories, or document links.",
+)
+async def rename_library(library: ID, body: LibraryInput, ctx: Current) -> Library:
+    access = ctx.access
+    await access.library(library, True)
+    row = await (
+        await access.db.execute(
+            """UPDATE library SET name=%s
+               WHERE tenant=%s AND id=%s
+               RETURNING id,name""",
+            (body.name, access.user.tenant_id, library),
+        )
+    ).fetchone()
+    if row is None:
+        raise PermissionError
+    return Library(id=str(row[0]), name=row[1])
+
+
 @api.post(
     "",
     status_code=201,
