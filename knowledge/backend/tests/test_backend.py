@@ -535,6 +535,13 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(reader.json()["data"][0]["generation"])
         await self.call(2, "GET", self.library + "/documents?limit=1&cursor=invalid", 400)
 
+    async def test_document_list_requires_metadata_permission(self):
+        await self.call(1, "POST", self.path, 201)
+        self.permissions[1].discard("meta.catalog.read")
+        response = await self.call(1, "GET", self.library + "/documents?limit=1", 403)
+        self.assertEqual(response.json()["error_code"], "forbidden")
+        self.assertEqual(self.reads, 0)
+
     async def test_document_list_drops_meta_revocation_before_delivery(self):
         await self.call(1, "POST", self.path, 201)
         self.meta_item_requests = 0

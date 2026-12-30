@@ -665,6 +665,7 @@ class InfraBackupSafetyTest(unittest.TestCase):
         self.assertTrue(names[0].startswith("addp-restore-drill-meili-"))
         self.assertTrue(names[1].startswith("addp-restore-drill-minio-"))
         self.assertTrue(names[2].startswith("addp-restore-drill-pg-"))
+        self.assertTrue(all(call.kwargs.get("remove_volumes") for call in cleanup.call_args_list))
 
     def test_cleanup_verifies_no_container_remains_after_removal(self):
         payload = [{"Config": {"Labels": {"addp.restore-drill": "token"}}}]
