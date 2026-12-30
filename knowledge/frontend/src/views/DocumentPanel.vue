@@ -134,7 +134,7 @@
 import { computed, ref, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { FolderOpened, Search } from '@element-plus/icons-vue'
-import { ResourceTreePicker, createLatestRequestScope, isDocumentReadableStorageEngine } from '@common-ui'
+import { ResourceTreePicker, createLatestRequestScope, isDocumentReadableStorageEngine, isSearchableDocument } from '@common-ui'
 import DocumentPreview from '@common-ui/components/previews/DocumentPreview.vue'
 import { libraries } from '../api/libraries'
 import { knowledgeSource } from '../api/source'
@@ -160,7 +160,7 @@ const documentEngine = engine => isDocumentReadableStorageEngine(engine)
 const supportedFormats = new Set(['pdf', 'text', 'markdown'])
 const documentNodeVisible = (node, { locator }) => {
   if (!['object', 'file'].includes(locator.type)) return true
-  return supportedFormats.has(String(node?.metadata?.format || '').trim().toLowerCase())
+  return isSearchableDocument(node, { readerCapability: facts => supportedFormats.has(facts.format) })
 }
 const selectableDocument = (node, { locator }) => documentNodeVisible(node, { locator })
 const selectionFormat = selection => selection?.resource?.format || selection?.raw?.node?.metadata?.format || 'pdf'

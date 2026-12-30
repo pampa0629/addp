@@ -54,6 +54,11 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membersh
     schema_version: 'engine.capabilities/v1', engine_family: 'tabular',
     storage: { catalog: { supported: true, real_time: true }, store: { stream_read: true }, semantics: ['stream_read'] }
   }
+  const documentMetadata = (item_id, format, extraction = {}) => ({
+    item_id, format, data_type: 'document', layout: 'single', capabilities: {
+      extraction: { status: 'completed', extractor_available: true, text_extracted: true, text_truncated: false, ...extraction }
+    }
+  })
   await page.addInitScript(value => localStorage.setItem('addp-lang', value), lang)
   await page.route('**/api/v1/**', route => {
     const req = route.request(), url = new URL(req.url()), path = url.pathname, method = req.method()
@@ -109,25 +114,25 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membersh
     }
     const trees = {
       4: { id: tree, locator: tree, label: 'RustFS 文档', type: 'root', hasChildren: true, loaded: true, children: [
-        { id: locator, locator, type: 'object', label: 'manual.pdf', path: 'business/manual.pdf', metadata: { item_id: 7, format: 'pdf' }, children: [] }
-        , { id: textLocator, locator: textLocator, type: 'object', label: 'manual.md', path: 'business/manual.md', metadata: { item_id: 9, format: 'markdown' }, children: [] }
-        , { id: plainTextLocator, locator: plainTextLocator, type: 'object', label: 'manual.txt', path: 'business/manual.txt', metadata: { item_id: 9, format: 'text' }, children: [] }
-        , { id: 'addp://engine/4/path/business/manual.csv?type=object&item_id=10', locator: 'addp://engine/4/path/business/manual.csv?type=object&item_id=10', type: 'object', label: 'manual.csv', path: 'business/manual.csv', metadata: { item_id: 10, format: 'csv' }, children: [] }
+        { id: locator, locator, type: 'object', label: 'manual.pdf', path: 'business/manual.pdf', metadata: documentMetadata(7, 'pdf'), children: [] }
+        , { id: textLocator, locator: textLocator, type: 'object', label: 'manual.md', path: 'business/manual.md', metadata: documentMetadata(9, 'markdown'), children: [] }
+        , { id: plainTextLocator, locator: plainTextLocator, type: 'object', label: 'manual.txt', path: 'business/manual.txt', metadata: documentMetadata(9, 'text'), children: [] }
+        , { id: 'addp://engine/4/path/business/manual.csv?type=object&item_id=10', locator: 'addp://engine/4/path/business/manual.csv?type=object&item_id=10', type: 'object', label: 'manual.csv', path: 'business/manual.csv', metadata: documentMetadata(10, 'csv', { status: 'unsupported', extractor_available: false, text_extracted: false }), children: [] }
       ] },
       5: { id: minioTree, locator: minioTree, label: 'MinIO 文档', type: 'bucket', hasChildren: true, loaded: true, children: [
-        { id: minioLocator, locator: minioLocator, type: 'object', label: 'minio.pdf', path: 'business/minio.pdf', metadata: { item_id: 17, format: 'pdf' }, children: [] }
+        { id: minioLocator, locator: minioLocator, type: 'object', label: 'minio.pdf', path: 'business/minio.pdf', metadata: documentMetadata(17, 'pdf'), children: [] }
       ] },
       6: { id: nfsTree, locator: nfsTree, label: 'NFS 文档', type: 'root', hasChildren: true, loaded: true, children: [
-        { id: nfsLocator, locator: nfsLocator, type: 'file', label: 'nfs.pdf', path: 'business/nfs.pdf', metadata: { item_id: 27, format: 'pdf' }, children: [] }
+        { id: nfsLocator, locator: nfsLocator, type: 'file', label: 'nfs.pdf', path: 'business/nfs.pdf', metadata: documentMetadata(27, 'pdf'), children: [] }
       ] },
       9: { id: s3Tree, locator: s3Tree, label: 'S3 文档', type: 'bucket', hasChildren: true, loaded: true, children: [
-        { id: s3Locator, locator: s3Locator, type: 'object', label: 's3.pdf', path: 'business/s3.pdf', metadata: { item_id: 37, format: 'pdf' }, children: [] }
+        { id: s3Locator, locator: s3Locator, type: 'object', label: 's3.pdf', path: 'business/s3.pdf', metadata: documentMetadata(37, 'pdf'), children: [] }
       ] },
       10: { id: hdfsTree, locator: hdfsTree, label: 'HDFS 文档', type: 'root', hasChildren: true, loaded: true, children: [
-        { id: hdfsLocator, locator: hdfsLocator, type: 'file', label: 'hdfs.pdf', path: 'business/hdfs.pdf', metadata: { item_id: 47, format: 'pdf' }, children: [] }
+        { id: hdfsLocator, locator: hdfsLocator, type: 'file', label: 'hdfs.pdf', path: 'business/hdfs.pdf', metadata: documentMetadata(47, 'pdf'), children: [] }
       ] },
       11: { id: ftpTree, locator: ftpTree, label: 'FTP 文档', type: 'root', hasChildren: true, loaded: true, children: [
-        { id: ftpLocator, locator: ftpLocator, type: 'file', label: 'ftp.pdf', path: 'business/ftp.pdf', metadata: { item_id: 57, format: 'pdf' }, children: [] }
+        { id: ftpLocator, locator: ftpLocator, type: 'file', label: 'ftp.pdf', path: 'business/ftp.pdf', metadata: documentMetadata(57, 'pdf'), children: [] }
       ] }
     }
     const treeMatch = path.match(/^\/api\/v1\/meta\/resource-tree\/(4|5|6|9|10|11)(?:\/node)?$/)
