@@ -1776,6 +1776,16 @@ jobs:
         working-directory: manager/frontend
         run: npm ci
 
+      - name: Install Console dependencies for Monitor output routing integration
+        if: matrix.module == 'monitor'
+        working-directory: console/frontend
+        run: npm ci
+
+      - name: Install Manager dependencies for Monitor GLB preview integration
+        if: matrix.module == 'monitor'
+        working-directory: manager/frontend
+        run: npm ci
+
       - name: Install Develop dependencies for Console execution result navigation
         if: matrix.module == 'console'
         working-directory: develop/frontend
