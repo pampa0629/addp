@@ -31,8 +31,8 @@ class _Database:
         self.calls.append((statement, params))
         if statement.startswith("SELECT owner_membership FROM library"):
             return _Result((self.owner,))
-        if statement.startswith("SELECT engine,item,generation,state FROM pdf_generation"):
-            return _Result(rows=((4, 7, uuid4(), "active"),))
+        if statement.startswith("SELECT g.engine,g.item,generation,g.state,d.directory,d.name"):
+            return _Result(rows=((4, 7, uuid4(), "active", None, None),))
         raise AssertionError(statement)
 
 
@@ -97,8 +97,9 @@ class TestDocumentListProtectionContract(unittest.IsolatedAsyncioTestCase):
             page = await documents(9, SimpleNamespace(access=access), limit=20, status="active", format="pdf")
 
         self.assertEqual(page.data, [])
-        generation_calls = [params for statement, params in access.db.calls if statement.startswith("SELECT engine,item,generation,state")]
+        generation_calls = [params for statement, params in access.db.calls if statement.startswith("SELECT g.engine,g.item,generation,g.state")]
         self.assertEqual(generation_calls[0][2], ["active"])
+        self.assertEqual(generation_calls[0][3:5], ("pdf", "pdf"))
 
     async def test_non_owner_uses_internal_generation_binding(self):
         access = _Access(owner=99)

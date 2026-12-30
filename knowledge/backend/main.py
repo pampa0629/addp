@@ -778,10 +778,11 @@ async def documents(
                     LEFT JOIN library_directory d
                       ON d.tenant=b.tenant AND d.library=b.library AND d.id=b.directory
                     WHERE g.tenant=%s AND g.library=%s AND g.state = ANY(%s)
+                      AND (%s IS NULL OR g.source_format=%s)
                       AND (g.engine,g.item) > (%s,%s)
                     ORDER BY g.engine,g.item LIMIT %s
                     """,
-                    (access.user.tenant_id, library, [status] if status else ["building", "active"], last_engine, last_item, min(limit, 100)),
+                    (access.user.tenant_id, library, [status] if status else ["building", "active"], format, format, last_engine, last_item, min(limit, 100)),
                 )
             ).fetchall()
             if not rows:
@@ -846,9 +847,10 @@ async def documents(
                     """
                     SELECT 1 FROM pdf_generation g
                     WHERE g.tenant=%s AND g.library=%s AND g.state = ANY(%s)
+                      AND (%s IS NULL OR g.source_format=%s)
                       AND (g.engine,g.item) > (%s,%s) LIMIT 1
                     """,
-                    (access.user.tenant_id, library, [status] if status else ["building", "active"], last_engine, last_item),
+                    (access.user.tenant_id, library, [status] if status else ["building", "active"], format, format, last_engine, last_item),
                 )
             ).fetchone()
             has_more = probe is not None
