@@ -243,6 +243,34 @@ raise SystemExit(0)
 PY
 }
 
+# A requirements file may contain source distributions with a build backend
+# different from the editable project.  Applying --no-build-isolation to the
+# whole install would make pip import that backend from the runtime venv and
+# can fail before the package's own build-system requirements are installed.
+# Keep pip isolation whenever a non-editable direct/source requirement is
+# present.  Editable-only files retain the existing local-backend fast path.
+addp_python_requirements_need_build_isolation() {
+  local requirements_file="$1" line stripped
+  [ -f "$requirements_file" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    stripped="${line#"${line%%[![:space:]]*}"}"
+    case "$stripped" in
+      ''|'#'*) continue ;;
+      -r\ *|-c\ *|--requirement\ *|--constraint\ *|-e\ *|--editable\ *|--editable=*) continue ;;
+    esac
+    if [[ "$stripped" == *' @ http://'*
+       || "$stripped" == *' @ https://'*
+       || "$stripped" == *' @ git+'*
+       || "$stripped" == *' @ file:'*
+       || "$stripped" == file:*
+       || "$stripped" == ../*
+       || "$stripped" == ./* ]]; then
+      return 0
+    fi
+  done < "$requirements_file"
+  return 1
+}
+
 # 仅失效环境进入安装锁；锁内重查，避免等待者重复安装。
 addp_install_python_dependencies() {
   local project_root="$1"
@@ -269,7 +297,9 @@ addp_install_python_dependencies() {
     fi
   fi
 
-  if [ "$#" -gt 0 ] && addp_python_build_backend_ready "$python_bin" "$1"; then
+  if addp_python_requirements_need_build_isolation "$runtime_dir/requirements.txt"; then
+    echo "ℹ $label requirements 含外部源码包，保留 pip 构建隔离" >&2
+  elif [ "$#" -gt 0 ] && addp_python_build_backend_ready "$python_bin" "$1"; then
     pip_args+=(--no-build-isolation)
     echo "复用 $label venv 中已验证的 setuptools 构建后端"
   else
