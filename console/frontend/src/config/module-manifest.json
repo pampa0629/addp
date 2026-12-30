@@ -1,0 +1,28 @@
+{
+  "schema_version": "addp.frontend-module-manifest/v1",
+  "frontends": [
+    {"key":"console","directory":"console/frontend","start_flag":"START_CONSOLE","port_env":"CONSOLE_FE_PORT","default_port":5170,"console_key":null,"url_segment":null,"health_path":"/"},
+    {"key":"system","directory":"system/frontend","start_flag":"START_SYSTEM_FRONTEND","port_env":"SYSTEM_FE_PORT","default_port":5173,"console_key":"system","url_segment":"system","health_path":"/"},
+    {"key":"manager","directory":"manager/frontend","start_flag":"START_MANAGER_FRONTEND","port_env":"MANAGER_FE_PORT","default_port":5174,"console_key":"manager","url_segment":"manager","health_path":"/"},
+    {"key":"meta","directory":"meta/frontend","start_flag":"START_META_FRONTEND","port_env":"META_FE_PORT","default_port":5175,"console_key":"meta","url_segment":"meta","health_path":"/"},
+    {"key":"transfer","directory":"transfer/frontend","start_flag":"START_TRANSFER_FRONTEND","port_env":"TRANSFER_FE_PORT","default_port":5176,"console_key":"transfer","url_segment":"transfer","health_path":"/"},
+    {"key":"orchestrator","directory":"orchestrator/frontend","start_flag":"START_ORCHESTRATOR_FRONTEND","port_env":"ORCHESTRATOR_FE_PORT","default_port":5177,"console_key":"orchestrator","url_segment":"orchestrator","health_path":"/"},
+    {"key":"develop","directory":"develop/frontend","start_flag":"START_DEVELOP_FRONTEND","port_env":"DEVELOP_FE_PORT","default_port":5178,"console_key":"develop","url_segment":"develop","health_path":"/"},
+    {"key":"service","directory":"service/frontend","start_flag":"START_SERVICE_FRONTEND","port_env":"SERVICE_FE_PORT","default_port":5180,"console_key":"service","url_segment":"service","health_path":"/"},
+    {"key":"monitor","directory":"monitor/frontend","start_flag":"START_MONITOR_FRONTEND","port_env":"MONITOR_FE_PORT","default_port":5179,"console_key":"monitor","url_segment":"monitor","health_path":"/"},
+    {"key":"standard","directory":"standard/frontend","start_flag":"START_STANDARD_FRONTEND","port_env":"STANDARD_FE_PORT","default_port":5181,"console_key":"standard","url_segment":"standard","health_path":"/"},
+    {"key":"model","directory":"model/frontend","start_flag":"START_MODEL_FRONTEND","port_env":"MODEL_FE_PORT","default_port":5182,"console_key":"modeling","url_segment":"model","health_path":"/"},
+    {"key":"quality","directory":"quality/frontend","start_flag":"START_QUALITY_FRONTEND","port_env":"QUALITY_FE_PORT","default_port":5183,"console_key":"quality","url_segment":"quality","health_path":"/"},
+    {"key":"security","directory":"security/frontend","start_flag":"START_SECURITY_FRONTEND","port_env":"SECURITY_FE_PORT","default_port":5191,"console_key":"security","url_segment":"security","health_path":"/"},
+    {"key":"asset","directory":"asset/frontend","start_flag":"START_ASSET_FRONTEND","port_env":"ASSET_FE_PORT","default_port":5184,"console_key":"asset","url_segment":"asset","health_path":"/"},
+    {"key":"catalog","directory":"catalog/frontend","start_flag":"START_CATALOG_FRONTEND","port_env":"CATALOG_FE_PORT","default_port":5189,"console_key":"catalog","url_segment":"catalog","health_path":"/"},
+    {"key":"workbench","directory":"workbench/frontend","start_flag":"START_WORKBENCH_FRONTEND","port_env":"WORKBENCH_FE_PORT","default_port":5190,"console_key":"workbench","url_segment":"workbench","health_path":"/"},
+    {"key":"portal","directory":"portal/frontend","start_flag":"START_PORTAL_FRONTEND","port_env":"PORTAL_FE_PORT","default_port":5185,"console_key":null,"url_segment":null,"health_path":"/"},
+    {"key":"agent","directory":"agent/frontend","start_flag":"START_AGENT_FRONTEND","port_env":"AGENT_FE_PORT","default_port":5186,"console_key":"agent","url_segment":"agent","health_path":"/"},
+    {"key":"graph","directory":"graph/frontend","start_flag":"START_GRAPH_FRONTEND","port_env":"GRAPH_FE_PORT","default_port":5187,"console_key":"graph","url_segment":"graph","health_path":"/"},
+    {"key":"inference","directory":"inference/frontend","start_flag":"START_INFERENCE_FRONTEND","port_env":"INFERENCE_FE_PORT","default_port":5188,"console_key":"inference","url_segment":"inference","health_path":"/"},
+    {"key":"knowledge","directory":"knowledge/frontend","start_flag":"START_KNOWLEDGE_FRONTEND","port_env":"KNOWLEDGE_FE_PORT","default_port":5193,"console_key":"knowledge","url_segment":"knowledge","health_path":"/"},
+    {"key":"ontology","directory":"ontology/frontend","start_flag":"START_ONTOLOGY_FRONTEND","port_env":"ONTOLOGY_FE_PORT","default_port":5192,"console_key":"ontology","url_segment":"ontology","health_path":"/"},
+    {"key":"onemap","directory":"onemap/frontend","start_flag":"START_ONEMAP_FRONTEND","port_env":"ONEMAP_FE_PORT","default_port":5194,"console_key":"onemap","url_segment":"onemap","health_path":"/"}
+  ]
+}

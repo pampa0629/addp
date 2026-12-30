@@ -7,11 +7,12 @@ import {
   MapLocation, Collection, Cpu, Bell, Aim,
 } from '@element-plus/icons-vue'
 import { splitConsoleRoute } from '../utils/consoleNavigation'
+import moduleManifest from './module-manifest.json'
 
 // ─── 群组导航配置 ────────────────────────────────────────────────────────────
 // label 值为 i18n key，渲染时通过 t(group.label) 翻译
 
-export const MODULE_GROUPS = [
+const MODULE_GROUPS_BASE = [
   { key: 'data-prepare', label: 'console.groups.dataPrepare', icon: Coin,         modules: ['transfer', 'meta', 'security', 'manager'] },
   { key: 'data-govern',  label: 'console.groups.dataGovern',  icon: Reading,      modules: ['standard', 'modeling', 'quality', 'ontology'] },
   { key: 'dev-monitor',  label: 'console.groups.devMonitor',  icon: Tools,        modules: ['develop', 'service', 'workbench', 'orchestrator', 'monitor'] },
@@ -21,10 +22,22 @@ export const MODULE_GROUPS = [
   { key: 'system',       label: 'console.groups.system',      icon: Setting,      modules: ['system'] },
 ]
 
+const CONSOLE_MODULE_KEYS = new Set(
+  moduleManifest.frontends
+    .filter(entry => entry.console_key)
+    .map(entry => entry.console_key)
+)
+
+export const FRONTEND_MODULE_MANIFEST = moduleManifest.frontends
+export const MODULE_GROUPS = MODULE_GROUPS_BASE.map(group => ({
+  ...group,
+  modules: group.modules.filter(module => CONSOLE_MODULE_KEYS.has(module)),
+}))
+
 // ─── 首页模块卡片配置 ────────────────────────────────────────────────────────
 // label/desc 值为 i18n key，渲染时通过 t(card.label) / t(card.desc) 翻译
 
-export const ALL_HOME_CARDS = [
+const ALL_HOME_CARDS_BASE = [
   { module: 'ontology', label: 'console.modules.ontology.label', icon: Connection, cssVar: '--el-color-primary', desc: 'console.modules.ontology.desc', access: [{ context: 'tenant', permissions: ['ontology.revision.read'] }, { context: 'platform', permissions: ['ontology.platform_definition.read'] }] },
   { module: 'transfer',     label: 'console.modules.transfer.label',     icon: Upload,       cssVar: '--addp-module-transfer',     desc: 'console.modules.transfer.desc', access: [
     { context: 'tenant', permissions: ['transfer.task.read'] },
@@ -50,35 +63,21 @@ export const ALL_HOME_CARDS = [
   { module: 'graph',        label: 'console.modules.graph.label',        icon: Share,        cssVar: '--addp-module-graph',         desc: 'console.modules.graph.desc' },
 ]
 
+export const ALL_HOME_CARDS = ALL_HOME_CARDS_BASE.filter(
+  card => CONSOLE_MODULE_KEYS.has(card.module)
+)
+
 // ─── 模块 URL（开发与生产均使用 Console 同源正式入口）─────────────────
 
 function _url(module) {
   return `${window.location.origin}/module-ui/${module}/`
 }
 
-export const MODULE_URLS = {
-  ontology:     _url('ontology'),
-  system:       _url('system'),
-  manager:      _url('manager'),
-  meta:         _url('meta'),
-  transfer:     _url('transfer'),
-  orchestrator: _url('orchestrator'),
-  develop:      _url('develop'),
-  service:      _url('service'),
-  workbench:    _url('workbench'),
-  monitor:      _url('monitor'),
-  standard:     _url('standard'),
-  modeling:     _url('model'),
-  quality:      _url('quality'),
-  security:     _url('security'),
-  catalog:      _url('catalog'),
-  asset:        _url('asset'),
-  agent:        _url('agent'),
-  knowledge:    _url('knowledge'),
-  graph:        _url('graph'),
-  inference:    _url('inference'),
-  onemap:       _url('onemap'),
-}
+export const MODULE_URLS = Object.fromEntries(
+  FRONTEND_MODULE_MANIFEST
+    .filter(entry => entry.console_key && entry.url_segment)
+    .map(entry => [entry.console_key, _url(entry.url_segment)])
+)
 
 export const PORTAL_URL = window.location.origin
 

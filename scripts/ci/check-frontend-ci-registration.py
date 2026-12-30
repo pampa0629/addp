@@ -443,6 +443,16 @@ def validate_browser_archive(jobs: list[str]) -> list[str]:
 
 def validate_registration(repository: Path, *, jobs: list[str] | None = None) -> list[str]:
     repository = repository.resolve()
+    manifest_checker = repository / "scripts/dev/module-manifest.py"
+    if manifest_checker.is_file():
+        try:
+            subprocess.run(
+                [sys.executable, str(manifest_checker), "--repository", str(repository), "--check"],
+                cwd=repository, check=True, capture_output=True, text=True,
+            )
+        except subprocess.CalledProcessError as error:
+            detail = (error.stderr or error.stdout or "manifest validation failed").strip()
+            return [f"shared frontend module manifest is invalid: {detail}"]
     makefile = (repository / "Makefile").read_text(encoding="utf-8")
     logical_makefile = re.sub(r"\\\n\s*", " ", makefile)
     if jobs is None:

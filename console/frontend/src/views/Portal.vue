@@ -76,6 +76,7 @@
               :iframe-url="iframeUrl"
               :iframe-key="iframeNavigationKey"
               @load="handleIframeLoad"
+              @retry="handleIframeRetry"
             />
           </ConfigurationManagement>
 
@@ -84,6 +85,7 @@
             :iframe-url="iframeUrl"
             :iframe-key="iframeNavigationKey"
             @load="handleIframeLoad"
+            @retry="handleIframeRetry"
           />
         </div>
       </el-main>
@@ -543,6 +545,10 @@ const navigateToModule = async (module) => {
 
 const openPortal = () => {
   if (portalLandingRoute.value) window.open(PORTAL_URL + portalLandingRoute.value, '_blank')
+}
+
+const handleIframeRetry = () => {
+  iframeNavigationKey.value += 1
 }
 
 const handleIframeLoad = () => {

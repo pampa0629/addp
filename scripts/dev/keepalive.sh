@@ -113,6 +113,25 @@ trap preserve_on_exit EXIT
 trap cleanup_on_interrupt INT
 trap preserve_on_term TERM
 
+last_frontend_reconcile=0
+reconcile_missing_frontends() {
+  local now missing_log="${ROOT_DIR}/logs/frontend-readiness.log"
+  now=${SECONDS}
+  [ $((now - last_frontend_reconcile)) -ge 30 ] || return 0
+  last_frontend_reconcile=$now
+  if python3 "${SCRIPT_DIR}/frontend-readiness.py" --repository "${ROOT_DIR}" \
+      --host "${FRONTEND_HEALTH_HOST:-127.0.0.1}" >/dev/null 2>>"${missing_log}"; then
+    return 0
+  fi
+  echo "⚠️ 检测到模块前端缺失，仅补起缺失前端；不停止健康后端" >&2
+  # start.sh reuses owned listeners and its manifest-driven readiness gate.
+  # Inherited lock processing prevents a second lifecycle owner.
+  if ! ADDP_LIFECYCLE_REQUEST_PROCESSING=1 "${SCRIPT_DIR}/start.sh" -console \
+      >>"${missing_log}" 2>&1; then
+    echo "⚠️ 前端定向补起未完成，详见 ${missing_log}" >&2
+  fi
+}
+
 echo ""
 echo "✅ ADDP 开发环境已启动，keepalive 正在前台保活。"
 echo "   适用于 Codex 等命令结束后会回收后台进程的托管执行环境。"
@@ -120,6 +139,7 @@ echo "   按 Ctrl+C 退出并停止开发服务。"
 
 while true; do
   addp_process_keepalive_requests
+  reconcile_missing_frontends
   if [ "${ADDP_KEEPALIVE_STOP_REQUESTED:-0}" = 1 ]; then
     echo "ℹ️ 已完成显式 stop 请求，keepalive 退出并保留锁清理结果"
     exit 0
