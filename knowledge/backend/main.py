@@ -1,5 +1,6 @@
 """Knowledge API. All source operations are synchronous with the originating request."""
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -37,6 +38,32 @@ from source import InternalSourceReader, ManagerSourceReader, UnavailableSourceR
 from protection import ProjectionStore
 from registry import readiness, registered
 from search import SearchIndex
+
+
+# Meta item reads are metadata-only and can safely overlap. Keep the fan-out
+# bounded so a large library page cannot exhaust the Meta or Knowledge HTTP
+# connection pools. Authorization and Security rechecks remain sequential at
+# the call sites, preserving their request-time ordering.
+DOCUMENT_META_FETCH_CONCURRENCY = 8
+
+
+async def _fetch_meta_items(meta, item_ids):
+    """Fetch a page of Meta items with bounded concurrency and stable order.
+
+    The caller still handles HTTP errors per item. Unknown transport or
+    payload errors propagate exactly as they did in the former serial loop.
+    """
+
+    semaphore = asyncio.Semaphore(DOCUMENT_META_FETCH_CONCURRENCY)
+
+    async def fetch(item_id):
+        async with semaphore:
+            try:
+                return await meta.get(f"/api/v1/meta/items/{item_id}")
+            except (PermissionError, httpx.HTTPStatusError) as exc:
+                return exc
+
+    return await asyncio.gather(*(fetch(item_id) for item_id in item_ids))
 
 
 @dataclass(frozen=True)
@@ -631,11 +658,14 @@ async def documents(
             if not rows:
                 exhausted = True
                 break
-            for engine, item, generation, state in rows:
+            metadata_results = await _fetch_meta_items(meta, [item for _, item, _, _ in rows])
+            for (engine, item, generation, state), metadata_result in zip(rows, metadata_results):
                 last_engine, last_item = engine, item
                 examined += 1
                 try:
-                    metadata = await meta.get(f"/api/v1/meta/items/{item}")
+                    if isinstance(metadata_result, Exception):
+                        raise metadata_result
+                    metadata = metadata_result
                     target = document_target(
                         Document(access.user.tenant_id, library, engine, item),
                         metadata,
@@ -698,9 +728,12 @@ async def documents(
     # longer visible or no longer satisfy the canonical format contract.
     visible: list[DocumentSummary] = []
     async with MetaClient(access.settings.meta_url, user_token=access._token) as final_meta:
-        for candidate in output:
+        metadata_results = await _fetch_meta_items(final_meta, [candidate.item_id for candidate in output])
+        for candidate, metadata_result in zip(output, metadata_results):
             try:
-                metadata = await final_meta.get(f"/api/v1/meta/items/{candidate.item_id}")
+                if isinstance(metadata_result, Exception):
+                    raise metadata_result
+                metadata = metadata_result
                 target = document_target(
                     Document(access.user.tenant_id, library, candidate.engine_id, candidate.item_id),
                     metadata,
