@@ -81,7 +81,19 @@
     <el-dialog v-model="previewVisible" destroy-on-close :title="previewTitle" width="min(960px, 96vw)"
                @closed="closePreview">
       <el-skeleton v-if="previewLoading" :rows="8" animated />
-      <el-alert v-else-if="previewError" type="error" :title="t('knowledge.previewFailed')" :closable="false" show-icon />
+      <el-alert v-else-if="previewError" type="error" :title="previewAuthorizationRequired ? t('knowledge.sourceAuthorizationRequired') : t('knowledge.previewFailed')" :closable="false" show-icon />
+      <div v-if="previewAuthorizationRequired" class="source-read-request">
+        <el-button type="primary" :loading="sourceReadRequestBusy" @click="requestSourceReadAccess">
+          {{ t('knowledge.requestSourceRead') }}
+        </el-button>
+        <el-button v-if="sourceReadRequestId" text :loading="sourceReadRequestBusy" @click="refreshSourceReadRequest">
+          {{ t('knowledge.refreshSourceReadRequest') }}
+        </el-button>
+        <el-button v-if="sourceReadRequestStatus === 'pending'" text :loading="sourceReadRequestBusy" @click="cancelSourceReadAccess">
+          {{ t('knowledge.cancelSourceReadRequest') }}
+        </el-button>
+        <p class="source-read-request-status">{{ sourceReadRequestStatusText }}</p>
+      </div>
       <DocumentPreview v-else-if="previewData" :data="previewData" />
       <el-empty v-else :description="t('knowledge.previewEmpty')" />
     </el-dialog>
@@ -99,6 +111,18 @@
       <el-button native-type="submit" type="primary" :icon="Search" :disabled="busy || !query.trim()">{{ t('knowledge.search') }}</el-button>
     </form>
     <el-alert v-if="message" :type="failed ? 'error' : 'info'" :title="t('knowledge.' + message)" :closable="false" show-icon />
+    <div v-if="message === 'sourceAuthorizationRequired'" class="source-read-request">
+      <el-button type="primary" :loading="sourceReadRequestBusy" @click="requestSourceReadAccess">
+        {{ t('knowledge.requestSourceRead') }}
+      </el-button>
+      <el-button v-if="sourceReadRequestId" text :loading="sourceReadRequestBusy" @click="refreshSourceReadRequest">
+        {{ t('knowledge.refreshSourceReadRequest') }}
+      </el-button>
+      <el-button v-if="sourceReadRequestStatus === 'pending'" text :loading="sourceReadRequestBusy" @click="cancelSourceReadAccess">
+        {{ t('knowledge.cancelSourceReadRequest') }}
+      </el-button>
+      <p class="source-read-request-status">{{ sourceReadRequestStatusText }}</p>
+    </div>
     <el-progress v-if="busy" :percentage="100" :indeterminate="true" :show-text="false" />
     <article v-for="hit in hits" :key="hit.engine_id + ':' + hit.item_id + ':' + hit.generation + ':' + hit.part">
       <div class="row">
@@ -136,7 +160,8 @@ import { FolderOpened, Search } from '@element-plus/icons-vue'
 import { ResourceTreePicker, createLatestRequestScope, isDocumentReadableStorageEngine } from '@common-ui'
 import DocumentPreview from '@common-ui/components/previews/DocumentPreview.vue'
 import { libraries } from '../api/libraries'
-import { knowledgeSource } from '../api/source'
+import { cancelSourceReadRequest, createSourceReadRequest, getSourceReadRequest, knowledgeSource } from '../api/source'
+import { sourceReadAuthorizationRequired, sourceReadRequestStatusLabel } from '../sourceReadRequest'
 import { parseLocatorSafe } from '../../../../common-frontend/basic/src/types/resourceLocator.js'
 import { documentPath, documentPathFromIds } from '../document'
 import { useAuthStore } from '../store/auth'
@@ -154,6 +179,8 @@ const directoryDialogVisible = ref(false), directoryTarget = ref(null), director
 const documentStatus = ref(''), documentFormat = ref('')
 const directoryOptions = ref([]), directoryLoading = ref(false), directorySaving = ref(false), directoryBindingFailed = ref(false)
 const previewVisible = ref(false), previewLoading = ref(false), previewError = ref(false), previewData = ref(null), previewTitle = ref('')
+const previewAuthorizationRequired = ref(false)
+const sourceReadRequestBusy = ref(false), sourceReadRequestId = ref(''), sourceReadRequestStatus = ref(''), sourceReadRequestContext = ref(null)
 let previewObjectUrl = ''
 const documentEngine = engine => isDocumentReadableStorageEngine(engine)
 const supportedFormats = new Set(['pdf', 'text', 'markdown'])
@@ -176,7 +203,67 @@ function closePreview() {
   revokePreviewObjectUrl()
   previewData.value = null
   previewError.value = false
+  previewAuthorizationRequired.value = false
   previewLoading.value = false
+}
+const sourceReadRequestStatusText = computed(() => {
+  if (!sourceReadRequestStatus.value) return t('knowledge.sourceReadRequestHint')
+  return t('knowledge.sourceReadRequestStatus_' + sourceReadRequestStatusLabel(sourceReadRequestStatus.value))
+})
+function setSourceReadRequestContext(locator, name = '') {
+  sourceReadRequestContext.value = locator ? { locator, name } : null
+}
+function resetSourceReadRequest() {
+  sourceReadRequestId.value = ''
+  sourceReadRequestStatus.value = ''
+  sourceReadRequestContext.value = null
+}
+function sourceReadRequestErrorMessage(error) {
+  if (sourceReadAuthorizationRequired(error)) return 'sourceAuthorizationRequired'
+  return null
+}
+async function requestSourceReadAccess() {
+  const context = sourceReadRequestContext.value || (selection.value && {
+    locator: selection.value.identity?.locator,
+    name: selection.value.display?.label
+  })
+  if (!context?.locator || sourceReadRequestBusy.value) return
+  sourceReadRequestBusy.value = true
+  try {
+    const result = await createSourceReadRequest({
+      locator: context.locator,
+      library: props.library,
+      purpose: 'knowledge.read',
+      reason: `用于知识库${props.library}中的文档预览、关联和检索${context.name ? `：${context.name}` : ''}`
+    })
+    sourceReadRequestId.value = result.request_id || ''
+    sourceReadRequestStatus.value = sourceReadRequestStatusLabel(result.status)
+  } catch (error) {
+    const status = error?.response?.data?.error_code
+    sourceReadRequestStatus.value = status === 'source_read_already_granted' ? 'approved' : 'unavailable'
+  } finally {
+    sourceReadRequestBusy.value = false
+  }
+}
+async function refreshSourceReadRequest() {
+  if (!sourceReadRequestId.value || sourceReadRequestBusy.value) return
+  sourceReadRequestBusy.value = true
+  try {
+    const result = await getSourceReadRequest(sourceReadRequestId.value)
+    sourceReadRequestStatus.value = sourceReadRequestStatusLabel(result.status)
+  } finally {
+    sourceReadRequestBusy.value = false
+  }
+}
+async function cancelSourceReadAccess() {
+  if (!sourceReadRequestId.value || sourceReadRequestBusy.value || sourceReadRequestStatus.value !== 'pending') return
+  sourceReadRequestBusy.value = true
+  try {
+    const result = await cancelSourceReadRequest(sourceReadRequestId.value)
+    sourceReadRequestStatus.value = sourceReadRequestStatusLabel(result.status)
+  } finally {
+    sourceReadRequestBusy.value = false
+  }
 }
 function bytesFromResponse(value) {
   if (value instanceof ArrayBuffer) return new Uint8Array(value)
@@ -196,7 +283,9 @@ async function previewNode(node) {
   previewVisible.value = true
   previewLoading.value = true
   previewError.value = false
+  previewAuthorizationRequired.value = false
   previewData.value = null
+  setSourceReadRequestContext(locator, previewTitle.value)
   try {
     const response = await previewScope.request(options => knowledgeSource.get('/knowledge/source-stream', {
       ...options,
@@ -210,7 +299,10 @@ async function previewNode(node) {
       : { kind: format, text: new TextDecoder('utf-8', { fatal: true }).decode(bytes), metadata: { format } }
     previewData.value = { object: { path: storageRef, name: node.label, content } }
   } catch (error) {
-    if (previewScope.current(ticket)) previewError.value = true
+    if (previewScope.current(ticket)) {
+      previewError.value = true
+      previewAuthorizationRequired.value = sourceReadAuthorizationRequired(error)
+    }
   } finally {
     if (previewScope.current(ticket)) previewLoading.value = false
   }
@@ -220,6 +312,7 @@ function select() {
   scope.invalidate()
   closePdf()
   textCitation.value = ''
+  resetSourceReadRequest()
   selection.value = draft.value
   query.value = message.value = generation.value = ''
   hits.value = []
@@ -237,6 +330,7 @@ function selectListed(document) {
   scope.invalidate()
   closePdf()
   textCitation.value = ''
+  resetSourceReadRequest()
   selection.value = {
     identity: { locator: document.locator },
     display: { label: document.name, engine_name: t('knowledge.engineNumber', { id: document.engine_id }), path: document.name },
@@ -365,7 +459,13 @@ async function execute(action, path, work, onSuccess) {
     hits.value = []
     failed.value = true
     const status = error.response?.status
-    message.value = status === 403 ? 'denied' : status === 409 ? 'conflict' : 'error'
+    const sourceMessage = sourceReadRequestErrorMessage(error)
+    if (sourceMessage) {
+      message.value = sourceMessage
+      setSourceReadRequestContext(selection.value?.identity?.locator, selection.value?.display?.label)
+    } else {
+      message.value = status === 403 ? 'denied' : status === 409 ? 'conflict' : 'error'
+    }
   } finally {
     if (scope.current(ticket)) busy.value = false
   }
@@ -414,6 +514,7 @@ watch(() => props.library, () => {
   selection.value = null
   generation.value = ''
   hits.value = []
+  resetSourceReadRequest()
   loadDocuments(true)
 })
 onBeforeUnmount(() => { scope.dispose(); documentsScope.dispose(); previewScope.dispose(); directoryScope.dispose(); closeCitation(); closePreview() })
@@ -436,6 +537,8 @@ onBeforeUnmount(() => { scope.dispose(); documentsScope.dispose(); previewScope.
 h3 { margin: 0; font-size: 16px; }
 small, p { color: var(--addp-text-secondary); }
 .hit-source { margin-left: 10px; }
+.source-read-request { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.source-read-request-status { flex: 1 1 100%; margin: 0; }
 p { line-height: 1.7; font-size: 14px; }
 .search { margin: 18px 0; flex-wrap: nowrap; }
 article { margin-top: 14px; padding: 16px; border-radius: 8px; border: 1px solid var(--addp-border-color); }
