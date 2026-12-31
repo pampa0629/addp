@@ -80,6 +80,24 @@ test('native approval observation accepts exact numeric IDs and requires the tru
   await assert.rejects(readNativeApprovalFacts(native, async () => { throw new Error('dependency unavailable') }), /dependency unavailable/)
 })
 
+test('Git file approval accepts service, namespace, repository and ref paths', async () => {
+  const native = { engine_id: 49, version: 'catalog.path/v1', segments: [
+    { term: 'service', kind: 'service', name: '' },
+    { term: 'namespace', kind: 'namespace', name: 'pampa0629' },
+    { term: 'repository', kind: 'repository', name: 'gischain' },
+    { term: 'ref', kind: 'branch', name: 'feature/api' },
+    { term: 'directory', kind: 'directory', name: 'docs' },
+    { term: 'file', kind: 'file', name: 'README.md' }
+  ] }
+  const name = native.segments.slice(1).map(part => part.name).join('/')
+  const candidate = Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`49:${name}`))).toString('hex')
+  const facts = { schema_version: 'meta.data_item_authorization_facts/v1', engine_id: '49', item_type: 'file', full_name: name,
+    item_fingerprint: candidate, basis_state: 'complete', boundary_hash: 'c'.repeat(64), boundary: { layout: 'single', native_target: native } }
+  const observed = await observeNativeApprovalBinding(native, async (id, fp) => { assert.equal(id, '49'); assert.equal(fp, candidate); return facts })
+  assert.deepEqual(observed.native_target, native)
+  await assert.rejects(observeNativeApprovalBinding({ ...native, segments: native.segments.map((part, index) => index === 1 ? { ...part, name: '../owner' } : part) }, async () => facts), /invalidDataItemBoundary/)
+})
+
 const filePath = (name = 'Model.3DS') => ({ engine_id: 33, version: 'catalog.path/v1', segments: [
   { term: 'root', kind: 'root', name: '' }, { term: 'directory', kind: 'directory', name: 'models' }, { term: 'file', kind: 'file', name }
 ] })
