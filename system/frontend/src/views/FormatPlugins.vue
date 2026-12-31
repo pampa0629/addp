@@ -91,6 +91,9 @@
             <span v-if="row.runtime_hosts && row.runtime_hosts.length">{{ row.runtime_hosts[0].engine_name }} (#{{ row.runtime_hosts[0].engine_id }})</span>
             <span v-else>{{ t('system.formatPlugins.noRuntimeHost') }}</span>
           </div>
+          <el-button text class="format-plugins__details-button" @click="openCapabilityDetails(row)">
+            {{ t('system.formatPlugins.details') }}
+          </el-button>
         </article>
         <el-empty v-if="!loading && !capabilityRows.length" :description="t('system.formatPlugins.runtimeBoundEmpty')" :image-size="56" />
       </div>
@@ -154,6 +157,57 @@
         class="format-plugins__pagination"
       />
     </section>
+
+    <el-drawer v-model="capabilityDetailsOpen" :title="capabilityDetailsTitle" size="min(520px, calc(100vw - 24px))">
+      <template v-if="selectedCapability">
+        <div class="format-plugins__detail-hero">
+          <div>
+            <code>{{ selectedCapability.format_id }}</code>
+            <p>{{ selectedCapability.descriptor?.i18n_key || t('system.formatPlugins.builtinFormat') }}</p>
+          </div>
+          <el-tag :type="selectedCapability.runtime_available ? 'success' : 'warning'">
+            {{ runtimeState(selectedCapability.runtime_status) }}
+          </el-tag>
+        </div>
+        <p class="format-plugins__detail-hint">{{ t('system.formatPlugins.detailsHint') }}</p>
+
+        <section class="format-plugins__detail-section">
+          <h4>{{ t('system.formatPlugins.capabilityScope') }}</h4>
+          <div class="format-plugins__capability-tags">
+            <el-tag
+              v-for="capability in selectedCapability.runtime_capabilities || []"
+              :key="`detail-${selectedCapability.format_id}-${capability}`"
+              effect="plain"
+            >{{ runtimeCapabilityLabel(capability) }}</el-tag>
+            <span v-if="!selectedCapability.runtime_capabilities || !selectedCapability.runtime_capabilities.length" class="format-plugins__muted">—</span>
+          </div>
+        </section>
+
+        <el-descriptions :column="1" border size="small">
+          <el-descriptions-item :label="t('system.formatPlugins.format')">{{ selectedCapability.format_id }}</el-descriptions-item>
+          <el-descriptions-item :label="t('system.formatPlugins.runtimeBound')">
+            {{ selectedCapability.runtime_bound ? t('system.formatPlugins.supported') : t('system.formatPlugins.notSupported') }}
+          </el-descriptions-item>
+          <el-descriptions-item :label="t('system.formatPlugins.externalTableOverride')">
+            {{ selectedCapability.external_table_override ? t('system.formatPlugins.supported') : t('system.formatPlugins.notSupported') }}
+          </el-descriptions-item>
+        </el-descriptions>
+
+        <section class="format-plugins__detail-section">
+          <h4>{{ t('system.formatPlugins.runtimeHosts') }}</h4>
+          <div v-if="selectedCapability.runtime_hosts && selectedCapability.runtime_hosts.length" class="format-plugins__detail-hosts">
+            <div v-for="host in selectedCapability.runtime_hosts" :key="`${selectedCapability.format_id}-${host.engine_id}`" class="format-plugins__detail-host">
+              <div>
+                <strong>{{ host.engine_name }} (#{{ host.engine_id }})</strong>
+                <small>{{ host.lifecycle_state || '—' }} · {{ host.connection_status || '—' }}</small>
+              </div>
+              <el-tag size="small" :type="host.available ? 'success' : 'warning'">{{ runtimeState(host.status) }}</el-tag>
+            </div>
+          </div>
+          <el-empty v-else :description="t('system.formatPlugins.noRuntimeHost')" :image-size="52" />
+        </section>
+      </template>
+    </el-drawer>
 
     <el-dialog v-if="platform" v-model="approvalOpen" :title="t('system.formatPlugins.approve')" width="min(640px, calc(100vw - 24px))"
       :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving">
@@ -221,6 +275,8 @@ const listError = ref('')
 const saving = ref(false)
 const approvalOpen = ref(false)
 const approvalError = ref('')
+const capabilityDetailsOpen = ref(false)
+const selectedCapability = ref(null)
 const hosts = ref([])
 const hostsLoading = ref(false)
 const hostsError = ref('')
@@ -244,6 +300,9 @@ const approvalReady = computed(() => approval.value.verified && Number.isSafeInt
 const runtimeAvailableCount = computed(() => capabilityRows.value.filter(row => row.runtime_available).length)
 const availableFormatCount = computed(() => capabilityRows.value.filter(row => row.runtime_available).length)
 const enabledCount = computed(() => rows.value.filter(row => row.selected && row.available).length)
+const capabilityDetailsTitle = computed(() => selectedCapability.value
+  ? t('system.formatPlugins.detailsTitle', { format: selectedCapability.value.format_id })
+  : t('system.formatPlugins.details'))
 
 let read
 let requestID = 0
@@ -340,6 +399,10 @@ function runtimeHostName(row) {
 }
 function runtimeCapabilityLabel(value) {
   return t(`system.formatPlugins.runtimeCapabilities.${value}`, value)
+}
+function openCapabilityDetails(row) {
+  selectedCapability.value = row
+  capabilityDetailsOpen.value = true
 }
 
 async function confirmChange(row) {
@@ -614,6 +677,68 @@ async function submitApproval() {
   padding-top: 8px;
   border-top: 1px solid var(--el-border-color-lighter);
   color: var(--el-text-color-regular);
+  font-size: 12px;
+}
+.format-plugins__details-button {
+  justify-self: start;
+  padding: 0;
+  color: var(--el-color-primary);
+  font-size: 12px;
+}
+.format-plugins__detail-hero {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+.format-plugins__detail-hero code {
+  color: var(--addp-text-primary);
+  font-size: 19px;
+  font-weight: 700;
+}
+.format-plugins__detail-hero p,
+.format-plugins__detail-hint {
+  margin: 6px 0 0;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.format-plugins__detail-hint {
+  margin: 16px 0 20px;
+}
+.format-plugins__detail-section {
+  display: grid;
+  gap: 10px;
+  margin-top: 20px;
+}
+.format-plugins__detail-section h4 {
+  margin: 0;
+  color: var(--addp-text-primary);
+  font-size: 14px;
+}
+.format-plugins__detail-hosts {
+  display: grid;
+  gap: 8px;
+}
+.format-plugins__detail-host {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 12px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  background: var(--el-fill-color-lighter);
+}
+.format-plugins__detail-host > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.format-plugins__detail-host small {
+  color: var(--el-text-color-secondary);
   font-size: 12px;
 }
 .format-plugins__host-dot {
