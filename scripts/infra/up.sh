@@ -397,7 +397,15 @@ if [[ "${ADDP_INFRA_DATABASE_PROVIDER:-postgres}" == postgres ]]; then
       break
     fi
     sleep 1; printf "%s" "."
-    if [ "$i" -eq "$max_wait" ]; then echo -e "\n${RED}✗ PostgreSQL 等待超时${NC}"; exit 1; fi
+    if [ "$i" -eq "$max_wait" ]; then
+      echo -e "\n${RED}✗ PostgreSQL 等待超时${NC}"
+      echo 'PostgreSQL readiness diagnostics:' >&2
+      docker inspect --format 'status={{.State.Status}} exit_code={{.State.ExitCode}} error={{.State.Error}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}unconfigured{{end}}' addp-postgres 2>&1 || true
+      docker logs --tail=120 addp-postgres 2>&1 || true
+      probe=$(compose exec -T postgres pg_isready -U "${POSTGRES_USER:-addp}" -d "${POSTGRES_DB:-addp}" 2>&1 || true)
+      [ -n "$probe" ] && printf 'pg_isready: %s\n' "$probe" >&2
+      exit 1
+    fi
   done
 
   # Initialize PostgreSQL (pg_hba.conf + extensions + schemas)
