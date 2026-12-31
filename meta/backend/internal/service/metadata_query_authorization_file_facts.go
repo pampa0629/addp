@@ -16,6 +16,7 @@ import (
 	"github.com/addp/common/format/plugins/fbx"
 	"github.com/addp/common/format/plugins/netcdf"
 	commonjson "github.com/addp/common/jsonmap"
+	commonmodels "github.com/addp/common/models"
 	"github.com/addp/common/resourcetree"
 	"github.com/addp/meta/internal/metaitem"
 	"github.com/addp/meta/internal/models"
@@ -58,6 +59,13 @@ func projectGitFileAuthorizationFacts(lookup metadataNodeLookup, item models.Met
 	}
 	if len(target.Segments) == 0 || target.Segments[len(target.Segments)-1].Term != plugin.EngineCatalogTermFile {
 		return finish(authorizationfacts.AuthorizationBasisUnsupported)
+	}
+	candidate, err := authorizationfacts.NativeCandidateBinding(target)
+	if err != nil {
+		return finish(authorizationfacts.AuthorizationBasisUnsupported)
+	}
+	if candidate.ItemFingerprint != item.Fingerprint || item.Fingerprint != commonmodels.GenerateItemFingerprint(item.EngineID, item.FullName) {
+		return finish(authorizationfacts.AuthorizationBasisNeedsRefresh)
 	}
 	facts.Boundary = &authorizationfacts.AuthorizationBoundary{Layout: "single", NativeTarget: target}
 	hash, err := facts.ComputeBoundaryHash()
