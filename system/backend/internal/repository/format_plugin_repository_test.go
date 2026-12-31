@@ -81,6 +81,49 @@ func TestListFormatPluginHostsKeepsOnlyActiveBuiltinGeopythonRuntimes(t *testing
 	}
 }
 
+func TestListRuntimeFormatCapabilitiesReportsBuiltinRuntimeInventory(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	if err := db.AutoMigrate(&models.Engine{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&models.Engine{
+		Name: "GeoPython online", EngineType: "geopython_workflow", RuntimeRegistrar: "addp-geopython",
+		IsBuiltin: true, LifecycleState: models.EngineLifecycleActive, ConnectionStatus: models.EngineConnectionOnline,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	rows, err := repository.ListRuntimeFormatCapabilities(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) == 0 {
+		t.Fatal("runtime-bound inventory is empty")
+	}
+	var feather, netcdf *repository.RuntimeFormatCapability
+	for i := range rows {
+		switch rows[i].FormatID {
+		case "feather":
+			feather = &rows[i]
+		case "netcdf":
+			netcdf = &rows[i]
+		}
+	}
+	if feather == nil || !feather.RuntimeAvailable || !feather.ExternalTableOverride || len(feather.RuntimeHosts) != 1 {
+		t.Fatalf("feather capability = %#v", feather)
+	}
+	if netcdf == nil || netcdf.ExternalTableOverride || netcdf.RuntimeCapabilities == nil {
+		t.Fatalf("netcdf capability = %#v", netcdf)
+	}
+}
+
 func TestApproveRuntimeBoundTableFormatAllowsExternalOverride(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {

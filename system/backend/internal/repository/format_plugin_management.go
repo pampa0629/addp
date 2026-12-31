@@ -53,6 +53,92 @@ type FormatPluginHost struct {
 	ConnectionStatus string `json:"connection_status"`
 }
 
+// RuntimeFormatCapability is the read-only inventory of built-in formats that
+// require a controlled workflow runtime. It deliberately does not represent a
+// publishable external release or a tenant activation.
+type RuntimeFormatCapability struct {
+	FormatID              string                  `json:"format_id"`
+	Descriptor            format.FormatDescriptor `json:"descriptor"`
+	RuntimeBound          bool                    `json:"runtime_bound"`
+	RuntimeCapabilities   []string                `json:"runtime_capabilities"`
+	RuntimeStatus         string                  `json:"runtime_status"`
+	RuntimeAvailable      bool                    `json:"runtime_available"`
+	RuntimeHosts          []FormatRuntimeHost     `json:"runtime_hosts"`
+	ExternalTableOverride bool                    `json:"external_table_override"`
+}
+
+// ListRuntimeFormatCapabilities returns the built-in Runtime-bound inventory
+// together with the currently registered GeoPython host status. Host online
+// status is an availability signal only. It does not prove that every
+// format-specific operator is installed on every host.
+func ListRuntimeFormatCapabilities(ctx context.Context, db *gorm.DB) ([]RuntimeFormatCapability, error) {
+	hosts, err := ListFormatPluginHosts(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	runtimeHosts := make([]FormatRuntimeHost, 0, len(hosts))
+	runtimeAvailable := false
+	for _, host := range hosts {
+		status := strings.ToLower(strings.TrimSpace(host.ConnectionStatus))
+		if status == "" {
+			status = "unknown"
+		}
+		available := status == string(models.EngineConnectionOnline)
+		if available {
+			runtimeAvailable = true
+		}
+		runtimeHosts = append(runtimeHosts, FormatRuntimeHost{
+			EngineID: host.ID, EngineName: host.Name,
+			LifecycleState:   string(models.EngineLifecycleActive),
+			ConnectionStatus: host.ConnectionStatus, Status: status, Available: available,
+		})
+	}
+	status := "unavailable"
+	if runtimeAvailable {
+		status = "available"
+	}
+	result := make([]RuntimeFormatCapability, 0)
+	for _, snapshot := range format.ListRuntimeBoundFormatCapabilitySnapshots() {
+		result = append(result, RuntimeFormatCapability{
+			FormatID:              string(snapshot.Descriptor.Format),
+			Descriptor:            snapshot.Descriptor,
+			RuntimeBound:          snapshot.RuntimeBound,
+			RuntimeCapabilities:   runtimeCapabilityNames(snapshot.Implementations),
+			RuntimeStatus:         status,
+			RuntimeAvailable:      runtimeAvailable,
+			RuntimeHosts:          runtimeHosts,
+			ExternalTableOverride: format.AllowsExternalTableRuntimeOverride(snapshot.Descriptor.Format),
+		})
+	}
+	return result, nil
+}
+
+func runtimeCapabilityNames(snapshot format.FormatImplementationSnapshot) []string {
+	result := make([]string, 0, 7)
+	if snapshot.RuntimeTable {
+		result = append(result, "table")
+	}
+	if snapshot.RuntimeFormatDetector {
+		result = append(result, "format_detection")
+	}
+	if snapshot.RuntimeContainerInfo {
+		result = append(result, "container_info")
+	}
+	if snapshot.RuntimeContainerSlice {
+		result = append(result, "container_slice")
+	}
+	if snapshot.RuntimeMediaInfo {
+		result = append(result, "media_info")
+	}
+	if snapshot.RuntimeScopeTableReader {
+		result = append(result, "scope_table_read")
+	}
+	if snapshot.RuntimeScopeTableWriter {
+		result = append(result, "scope_table_write")
+	}
+	return result
+}
+
 type tenantFormatChoiceRow struct {
 	TenantFormatChoice
 	ManifestDigest   string

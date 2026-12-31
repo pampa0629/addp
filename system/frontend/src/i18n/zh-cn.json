@@ -14,6 +14,10 @@
       "empty": "暂无格式插件",
       "search": "搜索格式、插件或版本",
       "summary": "共 {total} 条格式插件记录",
+      "runtimeBoundTitle": "内置 Runtime-bound 格式",
+      "runtimeBoundHint": "这些格式仍由 Common Format 提供身份和边界，读取能力依赖受控 Workflow Runtime。",
+      "runtimeBoundEmpty": "当前没有 Runtime-bound 内置格式",
+      "runtimeCapabilities": "Runtime 能力",
       "approve": "核准发布",
       "withdraw": "撤回",
       "enable": "启用",
@@ -54,6 +58,15 @@
         "missing": "没有承载 Runtime",
         "unavailable": "暂不可用",
         "unknown": "状态未知"
+      },
+      "runtimeCapabilities": {
+        "table": "单文件表格",
+        "format_detection": "格式探测",
+        "container_info": "容器信息",
+        "container_slice": "容器切片",
+        "media_info": "媒体信息",
+        "scope_table_read": "Scope 表读取",
+        "scope_table_write": "Scope 表写入"
       },
       "confirm": {
         "withdraw": "撤回 {plugin} 的 {version} 版本后，使用该版本的租户将无法继续读取。",
