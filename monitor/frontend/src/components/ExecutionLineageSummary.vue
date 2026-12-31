@@ -128,7 +128,11 @@ const ResourceFactCard = defineComponent({
         )))
       }
 
-      return h('article', { class: 'execution-lineage__card' }, [
+      return h('article', {
+        class: 'execution-lineage__card',
+        'data-lineage-direction': resource.direction,
+        'data-resource-locator': resource.locator
+      }, [
         h('div', { class: 'execution-lineage__resource-main' }, [
           resource.port
             ? h(ElTag, { size: 'small', type: 'primary', effect: 'dark' }, () => resource.port)
