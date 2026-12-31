@@ -27,6 +27,40 @@
       {{ t('system.formatPlugins.summary', { total }) }}
     </div>
     <el-alert v-if="listError" :title="listError" type="error" :closable="false" show-icon />
+    <section class="format-plugins__builtin" aria-labelledby="runtime-bound-formats-title">
+      <div class="format-plugins__section-header">
+        <h3 id="runtime-bound-formats-title">{{ t('system.formatPlugins.runtimeBoundTitle') }}</h3>
+        <span class="format-plugins__runtime-detail">{{ t('system.formatPlugins.runtimeBoundHint') }}</span>
+      </div>
+      <el-table v-loading="loading" :data="capabilityRows" border stripe row-key="format_id">
+        <el-table-column prop="format_id" :label="t('system.formatPlugins.format')" min-width="130" show-overflow-tooltip />
+        <el-table-column :label="t('system.formatPlugins.runtimeCapabilities')" min-width="220" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ Array.isArray(row.runtime_capabilities) && row.runtime_capabilities.length
+              ? row.runtime_capabilities.map(runtimeCapabilityLabel).join(', ') : '—' }}
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('system.formatPlugins.runtime')" min-width="240" show-overflow-tooltip>
+          <template #default="{ row }">
+            <div v-if="Array.isArray(row.runtime_hosts) && row.runtime_hosts.length">
+              <div v-for="host in row.runtime_hosts" :key="`${row.format_id}-${host.engine_id}`" class="format-plugins__runtime-host">
+                <span>{{ host.engine_name }} (#{{ host.engine_id }})</span>
+                <el-tag size="small" :type="host.available ? 'success' : 'warning'">{{ runtimeState(host.status) }}</el-tag>
+              </div>
+            </div>
+            <span v-else class="format-plugins__runtime-detail">{{ runtimeState(row.runtime_status) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('system.formatPlugins.state')" min-width="150">
+          <template #default="{ row }">
+            <el-tag :type="row.runtime_available ? 'success' : 'warning'">
+              {{ runtimeState(row.runtime_status) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <template #empty><el-empty :description="t('system.formatPlugins.runtimeBoundEmpty')" :image-size="56" /></template>
+      </el-table>
+    </section>
     <el-table v-loading="loading" :data="rows" border stripe :row-key="rowKey">
       <el-table-column prop="format_id" :label="t('system.formatPlugins.format')" min-width="130" show-overflow-tooltip />
       <el-table-column prop="plugin_id" :label="t('system.formatPlugins.plugin')" min-width="190" show-overflow-tooltip />
@@ -146,6 +180,7 @@ const searchDraft = ref('')
 const search = ref('')
 const total = ref(0)
 const rows = ref([])
+const capabilityRows = ref([])
 const loading = ref(false)
 const listError = ref('')
 const saving = ref(false)
@@ -189,9 +224,14 @@ async function loadList() {
   try {
     const params = { page: page.value, page_size: pageSize.value, ...(search.value ? { search: search.value } : {}) }
     const response = await (platform.value ? formatPluginsAPI.listReleases : formatPluginsAPI.listChoices)(params, request.signal)
+    const capabilityResponse = await (platform.value
+      ? formatPluginsAPI.listPlatformCapabilities(request.signal)
+      : formatPluginsAPI.listTenantCapabilities(request.signal))
     if (request.signal.aborted || ticket !== requestID) return
     if (!response || !Array.isArray(response.data) || !Number.isInteger(response.total) || response.total < 0) throw new Error('invalid_response')
+    if (!Array.isArray(capabilityResponse)) throw new Error('invalid_response')
     total.value = response.total
+    capabilityRows.value = capabilityResponse
     const last = Math.max(1, Number.isInteger(response.total_pages) ? response.total_pages : Math.ceil(response.total / pageSize.value))
     if (page.value > last) page.value = last
     else rows.value = response.data
@@ -209,6 +249,7 @@ watch(scope, () => {
   listError.value = ''
   approvalOpen.value = false
   rows.value = []
+  capabilityRows.value = []
   total.value = 0
   searchDraft.value = ''
   search.value = ''
@@ -252,6 +293,9 @@ function runtimeState(status) {
 }
 function runtimeLabel(row) {
   return runtimeState(row.runtime_status)
+}
+function runtimeCapabilityLabel(value) {
+  return t(`system.formatPlugins.runtimeCapabilities.${value}`, value)
 }
 
 async function confirmChange(row) {
@@ -384,6 +428,21 @@ async function submitApproval() {
 .format-plugins__summary {
   color: var(--el-text-color-secondary);
   font-size: 13px;
+}
+.format-plugins__builtin {
+  display: grid;
+  gap: 8px;
+}
+.format-plugins__section-header {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.format-plugins__section-header h3 {
+  margin: 0;
+  color: var(--addp-text-primary);
+  font-size: 16px;
 }
 .format-plugins__pagination {
   justify-content: flex-end;
