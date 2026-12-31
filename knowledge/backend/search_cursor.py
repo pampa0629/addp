@@ -19,9 +19,10 @@ import json
 import secrets
 import re
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Iterable
+from typing import Any, Iterable, Protocol
 
 
 SCHEMA = "knowledge.search-continuation/v1"
@@ -169,6 +170,52 @@ class SearchCursorContext:
         )
 
 
+class SearchCursorStateStore(Protocol):
+    """Durable state boundary for opaque continuation handles.
+
+    Production callers must provide an Infra-backed implementation.  The
+    cursor token only authenticates a random handle, so losing this state must
+    fail closed instead of silently restarting a search.
+    """
+
+    def put(self, handle: bytes, cursor: "SearchCursor") -> None:
+        ...
+
+    def get(self, handle: bytes) -> "SearchCursor | None":
+        ...
+
+    def delete(self, handle: bytes) -> None:
+        ...
+
+
+class MemorySearchCursorStateStore:
+    """Bounded in-memory store for unit tests and local contract exercises.
+
+    This implementation is deliberately not a production default.  A new
+    process has a new store, and eviction can invalidate a still-live cursor.
+    """
+
+    def __init__(self, *, max_entries: int = 1024) -> None:
+        if type(max_entries) is not int or not 1 <= max_entries <= 4096:
+            raise ValueError("search cursor store size is invalid")
+        self._max_entries = max_entries
+        self._states: OrderedDict[bytes, SearchCursor] = OrderedDict()
+
+    def put(self, handle: bytes, cursor: "SearchCursor") -> None:
+        if not isinstance(handle, bytes) or not handle:
+            raise ValueError("search cursor handle is invalid")
+        self._states.pop(handle, None)
+        self._states[handle] = cursor
+        while len(self._states) > self._max_entries:
+            self._states.popitem(last=False)
+
+    def get(self, handle: bytes) -> "SearchCursor | None":
+        return self._states.get(handle)
+
+    def delete(self, handle: bytes) -> None:
+        self._states.pop(handle, None)
+
+
 @dataclass(frozen=True)
 class SearchCursor:
     context: SearchCursorContext
@@ -224,13 +271,20 @@ def _now_seconds(now: int | float | datetime | None) -> int:
 class SearchCursorCodec:
     """Encode and decode a purpose-bound opaque state handle.
 
-    The default state map is intentionally process-local and exists only for
-    this pure contract slice.  Production integration must replace it with an
-    Infra-backed state store so a handle survives a request across instances.
-    The token itself never contains context, offsets, candidate IDs, or JSON.
+    The state store is explicit.  Production integration must provide an
+    Infra-backed implementation so a handle survives a request across
+    instances.  The token itself never contains context, offsets, candidate
+    IDs, or JSON.
     """
 
-    def __init__(self, secret: bytes | str, *, ttl_seconds: int = DEFAULT_TTL_SECONDS, namespace: str = SCHEMA):
+    def __init__(
+        self,
+        secret: bytes | str,
+        *,
+        store: SearchCursorStateStore,
+        ttl_seconds: int = DEFAULT_TTL_SECONDS,
+        namespace: str = SCHEMA,
+    ):
         if isinstance(secret, str):
             secret = secret.encode("utf-8")
         if not isinstance(secret, bytes) or not secret:
@@ -239,9 +293,11 @@ class SearchCursorCodec:
             raise ValueError("search cursor TTL is invalid")
         if not isinstance(namespace, str) or not namespace:
             raise ValueError("search cursor namespace is required")
+        if not all(hasattr(store, method) for method in ("put", "get", "delete")):
+            raise TypeError("search cursor state store is required")
         self._key = hmac.new(secret, namespace.encode("utf-8"), hashlib.sha256).digest()
         self.ttl_seconds = ttl_seconds
-        self._states: dict[bytes, SearchCursor] = {}
+        self._store = store
 
     def issue(
         self,
@@ -265,7 +321,7 @@ class SearchCursorCodec:
 
     def encode(self, cursor: SearchCursor) -> str:
         handle = secrets.token_bytes(_HANDLE_BYTES)
-        self._states[handle] = cursor
+        self._store.put(handle, cursor)
         signature = hmac.new(self._key, handle, hashlib.sha256).digest()
         token = base64.urlsafe_b64encode(handle + signature).rstrip(b"=").decode("ascii")
         if len(token) > MAX_TOKEN_LENGTH:
@@ -290,7 +346,7 @@ class SearchCursorCodec:
             expected_signature = hmac.new(self._key, raw, hashlib.sha256).digest()
             if not hmac.compare_digest(signature, expected_signature):
                 raise SearchCursorError("search cursor is invalid")
-            cursor = self._states.get(raw)
+            cursor = self._store.get(raw)
             if cursor is None:
                 raise SearchCursorError("search cursor is invalid")
         except SearchCursorError:
@@ -300,7 +356,7 @@ class SearchCursorCodec:
 
         current = _now_seconds(now)
         if current >= cursor.expires_at:
-            self._states.pop(raw, None)
+            self._store.delete(raw)
             raise SearchCursorExpired("search continuation has expired")
         if cursor.issued_at > current:
             raise SearchCursorError("search cursor is invalid")

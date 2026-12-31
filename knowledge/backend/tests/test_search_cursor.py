@@ -6,6 +6,7 @@ from search_cursor import (
     SearchCursorChanged,
     SearchCursorCodec,
     SearchCursorContext,
+    MemorySearchCursorStateStore,
     SearchCursorError,
     SearchCursorExpired,
 )
@@ -32,8 +33,11 @@ def context(**overrides):
 
 
 class TestSearchCursor(unittest.TestCase):
+    def codec(self, *, secret="private deployment key", max_entries=1024):
+        return SearchCursorCodec(secret, store=MemorySearchCursorStateStore(max_entries=max_entries))
+
     def test_round_trip_binds_context_without_query_text(self):
-        codec = SearchCursorCodec("private deployment key")
+        codec = self.codec()
         token = codec.issue(context(), position=17, pending_ids=["a_1"], previous_ids=["b_2"], now=100)
         cursor = codec.decode(token, expected=context(), now=101)
 
@@ -47,7 +51,7 @@ class TestSearchCursor(unittest.TestCase):
         self.assertEqual(cursor.expires_at, 400)
 
     def test_query_membership_observation_and_revision_changes_reject(self):
-        codec = SearchCursorCodec("private deployment key")
+        codec = self.codec()
         token = codec.issue(context(), now=100)
         for changed in (
             {"query": "different"},
@@ -70,7 +74,7 @@ class TestSearchCursor(unittest.TestCase):
         self.assertIsNone(tenant.library)
 
     def test_expiry_is_distinct_and_not_extended_by_advance(self):
-        codec = SearchCursorCodec("private deployment key")
+        codec = self.codec()
         token = codec.issue(context(), now=100)
         cursor = codec.decode(token, expected=context(), now=399)
         advanced = cursor.advance(position=20)
@@ -81,22 +85,22 @@ class TestSearchCursor(unittest.TestCase):
             codec.decode(token, expected=context(), now=400)
 
     def test_tampering_and_wrong_key_are_rejected(self):
-        codec = SearchCursorCodec("private deployment key")
+        codec = self.codec()
         token = codec.issue(context(), now=100)
         replacement = "A" if token[-1] != "A" else "B"
         tampered = token[:-1] + replacement
-        for candidate, decoder in ((tampered, codec), (token, SearchCursorCodec("other key"))):
+        for candidate, decoder in ((tampered, codec), (token, self.codec(secret="other key"))):
             with self.subTest(candidate=candidate == tampered):
                 with self.assertRaises(SearchCursorError):
                     decoder.decode(candidate, expected=context(), now=101)
 
     def test_handle_is_not_accepted_by_another_codec_instance(self):
-        token = SearchCursorCodec("private deployment key").issue(context(), now=100)
+        token = self.codec().issue(context(), now=100)
         with self.assertRaises(SearchCursorError):
-            SearchCursorCodec("private deployment key").decode(token, expected=context(), now=101)
+            self.codec().decode(token, expected=context(), now=101)
 
     def test_future_issued_cursor_and_malformed_payload_fail_closed(self):
-        codec = SearchCursorCodec("private deployment key")
+        codec = self.codec()
         token = codec.issue(context(), now=datetime(2030, 1, 1, tzinfo=timezone.utc))
         with self.assertRaises(SearchCursorError):
             codec.decode(token, expected=context(), now=datetime(2029, 12, 31, tzinfo=timezone.utc))
@@ -104,11 +108,22 @@ class TestSearchCursor(unittest.TestCase):
             with self.assertRaises(SearchCursorError):
                 codec.decode(bad, expected=context(), now=100)
 
+    def test_state_store_is_explicit_and_bounded(self):
+        with self.assertRaises(TypeError):
+            SearchCursorCodec("key")
+        store = MemorySearchCursorStateStore(max_entries=1)
+        codec = SearchCursorCodec("key", store=store)
+        first = codec.issue(context(), now=100)
+        second = codec.issue(context(), now=100)
+        with self.assertRaises(SearchCursorError):
+            codec.decode(first, expected=context(), now=101)
+        self.assertEqual(codec.decode(second, expected=context(), now=101).issued_at, 100)
+
     def test_ttl_cannot_be_extended_or_configured_above_contract(self):
         with self.assertRaises(ValueError):
-            SearchCursorCodec("key", ttl_seconds=301)
+            SearchCursorCodec("key", store=MemorySearchCursorStateStore(), ttl_seconds=301)
         with self.assertRaises(ValueError):
-            SearchCursorCodec("key", ttl_seconds=0)
+            SearchCursorCodec("key", store=MemorySearchCursorStateStore(), ttl_seconds=0)
 
 
 if __name__ == "__main__":
