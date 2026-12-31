@@ -14,6 +14,10 @@
       "empty": "No format plugins",
       "search": "Search format, plugin, or version",
       "summary": "{total} format plugin records",
+      "runtimeBoundTitle": "Built-in Runtime-bound formats",
+      "runtimeBoundHint": "Common Format keeps the identity and item boundary. Reading still depends on a controlled Workflow Runtime.",
+      "runtimeBoundEmpty": "No Runtime-bound built-in formats",
+      "runtimeCapabilities": "Runtime capability",
       "approve": "Approve release",
       "withdraw": "Withdraw",
       "enable": "Enable",
@@ -54,6 +58,15 @@
         "missing": "No runtime deployment",
         "unavailable": "Unavailable",
         "unknown": "Unknown"
+      },
+      "runtimeCapabilities": {
+        "table": "single-file table",
+        "format_detection": "format detection",
+        "container_info": "container info",
+        "container_slice": "container slice",
+        "media_info": "media info",
+        "scope_table_read": "scope table read",
+        "scope_table_write": "scope table write"
       },
       "confirm": {
         "withdraw": "Withdrawing {plugin} version {version} stops reads for tenants using this release.",

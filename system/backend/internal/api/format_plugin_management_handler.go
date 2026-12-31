@@ -29,6 +29,58 @@ type TenantFormatChoicePage struct {
 	Data []repository.TenantFormatChoice `json:"data"`
 }
 
+// ListRuntimeFormatCapabilities godoc
+// @Summary 查询 Runtime-bound 内置格式能力 | List built-in Runtime-bound format capabilities
+// @Description 返回需要受控 Workflow Runtime 的内置格式及当前 GeoPython 宿主可用性。该清单不代表外部发布或租户启用。 | Returns built-in formats that require a controlled Workflow Runtime and current GeoPython host availability. This inventory is not an external release or tenant activation.
+// @Tags 格式插件 | Format plugins
+// @Security BearerAuth
+// @Produce json
+// @Success 200 {array} repository.RuntimeFormatCapability
+// @Failure 401 {object} models.ErrorResponse
+// @Failure 403 {object} models.ErrorResponse
+// @Failure 500 {object} models.ErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["system.format_release.update"]
+// @Router /platform/format-capabilities [get]
+func (h *FormatPluginHandler) ListRuntimeFormatCapabilities(c *gin.Context) {
+	if _, err := iamPlatformUserActor(c); err != nil {
+		formatManagementError(c, err)
+		return
+	}
+	rows, err := repository.ListRuntimeFormatCapabilities(c.Request.Context(), h.db)
+	if err != nil {
+		formatManagementError(c, err)
+		return
+	}
+	c.JSON(200, rows)
+}
+
+// ListTenantRuntimeFormatCapabilities godoc
+// @Summary 查询租户可见的 Runtime-bound 内置格式能力 | List tenant-visible built-in Runtime-bound format capabilities
+// @Description Runtime 可用性是平台级信号，租户启用仍然只作用于外部格式发布。 | Runtime availability is a platform signal. Tenant activation remains limited to external releases.
+// @Tags 格式插件 | Format plugins
+// @Security BearerAuth
+// @Produce json
+// @Success 200 {array} repository.RuntimeFormatCapability
+// @Failure 401 {object} models.ErrorResponse
+// @Failure 403 {object} models.ErrorResponse
+// @Failure 500 {object} models.ErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["system.format_activation.update"]
+// @Router /tenant/format-activations/capabilities [get]
+func (h *FormatPluginHandler) ListTenantRuntimeFormatCapabilities(c *gin.Context) {
+	if _, _, err := iamTenantUserActor(c); err != nil {
+		formatManagementError(c, err)
+		return
+	}
+	rows, err := repository.ListRuntimeFormatCapabilities(c.Request.Context(), h.db)
+	if err != nil {
+		formatManagementError(c, err)
+		return
+	}
+	c.JSON(200, rows)
+}
+
 // ListFormatPluginHosts godoc
 // @Summary 查询格式插件核准宿主 | List hosts for format plugin approval
 // @Description 返回可作为格式插件部署证据的活动内置 geopython 宿主，不包含连接信息 | Returns active built-in geopython hosts that can provide deployment evidence without connection details

@@ -636,8 +636,17 @@ definitions:
       name:
         type: string
     type: object
+  authorizationfacts.ExternalTablePlugin:
+    properties:
+      id:
+        type: string
+      version:
+        type: string
+    type: object
   authorizationfacts.FileCompositionBoundary:
     properties:
+      external_plugin:
+        $ref: '#/definitions/authorizationfacts.ExternalTablePlugin'
       format:
         type: string
       refs:
@@ -1741,6 +1750,32 @@ definitions:
       srid:
         type: integer
     type: object
+  datatype.DataType:
+    enum:
+    - unknown
+    - key_value
+    - table
+    - document
+    - media
+    - container
+    - graph
+    - cad
+    - model_3d
+    - point_cloud
+    - gaussian_splat
+    type: string
+    x-enum-varnames:
+    - Unknown
+    - KeyValue
+    - Table
+    - Document
+    - Media
+    - Container
+    - Graph
+    - CAD
+    - Model3D
+    - PointCloud
+    - GaussianSplat
   datatype.EnumInfo:
     properties:
       name:
@@ -2290,6 +2325,244 @@ definitions:
       engine_version:
         type: string
     type: object
+  format.FormatDescriptor:
+    properties:
+      data_type:
+        $ref: '#/definitions/datatype.DataType'
+      format:
+        $ref: '#/definitions/format.FormatType'
+      i18n_key:
+        type: string
+      id:
+        type: string
+      identification:
+        $ref: '#/definitions/format.FormatIdentification'
+      layouts:
+        items:
+          type: string
+        type: array
+      priority:
+        type: integer
+      version:
+        type: string
+    type: object
+  format.FormatIdentification:
+    properties:
+      content_signatures:
+        items:
+          type: string
+        type: array
+      extensions:
+        items:
+          type: string
+        type: array
+      file_names:
+        items:
+          type: string
+        type: array
+      mime_types:
+        items:
+          type: string
+        type: array
+      relative_paths:
+        items:
+          type: string
+        type: array
+    type: object
+  format.FormatType:
+    enum:
+    - iceberg
+    - shapefile
+    - geopackage
+    - kml
+    - gml
+    - topojson
+    - kmz
+    - csv
+    - excel
+    - tsv
+    - smwu
+    - pdf
+    - doc
+    - docx
+    - rtf
+    - pptx
+    - wps
+    - html
+    - text
+    - markdown
+    - image
+    - jpeg
+    - png
+    - gif
+    - tiff
+    - img
+    - envi
+    - grd
+    - jpeg2000
+    - webp
+    - bmp
+    - svg
+    - avif
+    - heic
+    - sqlite
+    - access
+    - udb
+    - udbx
+    - filegdb
+    - pgeo
+    - postgres
+    - mysql
+    - json
+    - mongodb_extended_jsonl
+    - geojson
+    - xml
+    - parquet
+    - orc
+    - feather
+    - netcdf
+    - grib
+    - avro
+    - zip
+    - raster_mosaic
+    - pmtiles
+    - video
+    - audio
+    - mp4
+    - mov
+    - mkv
+    - avi
+    - webm
+    - mp3
+    - wav
+    - flac
+    - aac
+    - ogg
+    - glb
+    - gltf
+    - obj
+    - stl
+    - fbx
+    - dae
+    - 3ds
+    - sgm
+    - skp
+    - max
+    - ifc
+    - ply
+    - splat
+    - ksplat
+    - las
+    - laz
+    - copc
+    - e57
+    - pcd
+    - xyz
+    - ept
+    - 3dtiles
+    - dwg
+    - dxf
+    - s3m
+    - osgb
+    - osgb_scene
+    - unknown
+    type: string
+    x-enum-varnames:
+    - FormatIceberg
+    - FormatShapefile
+    - FormatGeoPackage
+    - FormatKML
+    - FormatGML
+    - FormatTopoJSON
+    - FormatKMZ
+    - FormatCSV
+    - FormatExcel
+    - FormatTSV
+    - FormatSMWU
+    - FormatPDF
+    - FormatDOC
+    - FormatDOCX
+    - FormatRTF
+    - FormatPPTX
+    - FormatWPS
+    - FormatHTML
+    - FormatText
+    - FormatMarkdown
+    - FormatImage
+    - FormatJPEG
+    - FormatPNG
+    - FormatGIF
+    - FormatTIFF
+    - FormatIMG
+    - FormatENVI
+    - FormatGRD
+    - FormatJPEG2000
+    - FormatWebP
+    - FormatBMP
+    - FormatSVG
+    - FormatAVIF
+    - FormatHEIC
+    - FormatSQLite
+    - FormatAccess
+    - FormatUDB
+    - FormatUDBX
+    - FormatFileGDB
+    - FormatPGeo
+    - FormatPostgres
+    - FormatMySQL
+    - FormatJSON
+    - FormatMongoDBExtendedJSONL
+    - FormatGeoJSON
+    - FormatXML
+    - FormatParquet
+    - FormatORC
+    - FormatFeather
+    - FormatNetCDF
+    - FormatGRIB
+    - FormatAvro
+    - FormatZIP
+    - FormatRasterMosaic
+    - FormatPMTiles
+    - FormatVideo
+    - FormatAudio
+    - FormatMP4
+    - FormatMOV
+    - FormatMKV
+    - FormatAVI
+    - FormatWebM
+    - FormatMP3
+    - FormatWAV
+    - FormatFLAC
+    - FormatAAC
+    - FormatOGG
+    - FormatGLB
+    - FormatGLTF
+    - FormatOBJ
+    - FormatSTL
+    - FormatFBX
+    - FormatDAE
+    - Format3DS
+    - FormatSGM
+    - FormatSKP
+    - FormatMAX
+    - FormatIFC
+    - FormatPLY
+    - FormatSplat
+    - FormatKSplat
+    - FormatLAS
+    - FormatLAZ
+    - FormatCOPC
+    - FormatE57
+    - FormatPCD
+    - FormatXYZ
+    - FormatEPT
+    - Format3DTiles
+    - FormatDWG
+    - FormatDXF
+    - FormatS3M
+    - FormatOSGB
+    - FormatOSGBScene
+    - FormatUnknown
   fosite.RFC6749ErrorJson:
     properties:
       error:
@@ -4694,6 +4967,29 @@ definitions:
       lifecycle_state:
         type: string
       status:
+        type: string
+    type: object
+  github_com_addp_system_internal_repository.RuntimeFormatCapability:
+    properties:
+      descriptor:
+        $ref: '#/definitions/format.FormatDescriptor'
+      external_table_override:
+        type: boolean
+      format_id:
+        type: string
+      runtime_available:
+        type: boolean
+      runtime_bound:
+        type: boolean
+      runtime_capabilities:
+        items:
+          type: string
+        type: array
+      runtime_hosts:
+        items:
+          $ref: '#/definitions/github_com_addp_system_internal_repository.FormatRuntimeHost'
+        type: array
+      runtime_status:
         type: string
     type: object
   github_com_addp_system_internal_repository.TenantFormatChoice:
@@ -15430,6 +15726,41 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - platform.engine_deployment.read
+  /platform/format-capabilities:
+    get:
+      description: 返回需要受控 Workflow Runtime 的内置格式及当前 GeoPython 宿主可用性。该清单不代表外部发布或租户启用。
+        | Returns built-in formats that require a controlled Workflow Runtime and
+        current GeoPython host availability. This inventory is not an external release
+        or tenant activation.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/github_com_addp_system_internal_repository.RuntimeFormatCapability'
+            type: array
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询 Runtime-bound 内置格式能力 | List built-in Runtime-bound format capabilities
+      tags:
+      - 格式插件 | Format plugins
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.format_release.update
   /platform/format-releases:
     get:
       description: 返回平台核准或撤回的格式发布 | Returns approved or withdrawn platform format
@@ -21457,6 +21788,40 @@ paths:
       security:
       - BearerAuth: []
       summary: 启用租户格式 | Enable a format for the tenant
+      tags:
+      - 格式插件 | Format plugins
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.format_activation.update
+  /tenant/format-activations/capabilities:
+    get:
+      description: Runtime 可用性是平台级信号，租户启用仍然只作用于外部格式发布。 | Runtime availability is a
+        platform signal. Tenant activation remains limited to external releases.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/github_com_addp_system_internal_repository.RuntimeFormatCapability'
+            type: array
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询租户可见的 Runtime-bound 内置格式能力 | List tenant-visible built-in Runtime-bound
+        format capabilities
       tags:
       - 格式插件 | Format plugins
       x-addp-auth-mode: permission
