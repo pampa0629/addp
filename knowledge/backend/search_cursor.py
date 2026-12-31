@@ -238,6 +238,78 @@ class SearchCursor:
             for value in values:
                 _bounded_text(value, field)
 
+    def to_record(self) -> dict[str, Any]:
+        """Return the storage-only state record, excluding the random handle.
+
+        The record contains only validated request bindings and technical
+        progress.  It is suitable for an Infra state table and deliberately
+        excludes query text, credentials, authorization decisions and content.
+        """
+
+        return {
+            "schema": SCHEMA,
+            "context": {
+                "principal": self.context.principal,
+                "tenant": self.context.tenant,
+                "membership": self.context.membership,
+                "scope": self.context.scope,
+                "library": self.context.library,
+                "limit": self.context.limit,
+                "query_digest": self.context.query_digest,
+                "filter_digest": self.context.filter_digest,
+                "search_revision": self.context.search_revision,
+                "sort": self.context.sort,
+                "observation_tag": self.context.observation_tag,
+                "engine": self.context.engine,
+                "model_revision": self.context.model_revision,
+                "run_id": self.context.run_id,
+            },
+            "issued_at": self.issued_at,
+            "expires_at": self.expires_at,
+            "position": self.position,
+            "pending_ids": list(self.pending_ids),
+            "previous_ids": list(self.previous_ids),
+        }
+
+    @classmethod
+    def from_record(cls, record: Any) -> "SearchCursor":
+        """Validate and rebuild a cursor from an Infra state record."""
+
+        if not isinstance(record, dict) or record.get("schema") != SCHEMA:
+            raise SearchCursorError("search cursor state is invalid")
+        if set(record) != {
+            "schema", "context", "issued_at", "expires_at", "position", "pending_ids", "previous_ids"
+        }:
+            raise SearchCursorError("search cursor state is invalid")
+        context_data = record.get("context")
+        if not isinstance(context_data, dict):
+            raise SearchCursorError("search cursor state is invalid")
+        context_keys = {
+            "principal", "tenant", "membership", "scope", "library", "limit",
+            "query_digest", "filter_digest", "search_revision", "sort",
+            "observation_tag", "engine", "model_revision", "run_id",
+        }
+        if set(context_data) != context_keys:
+            raise SearchCursorError("search cursor state is invalid")
+        try:
+            context = SearchCursorContext(**context_data)
+            pending_ids = record["pending_ids"]
+            previous_ids = record["previous_ids"]
+            if not isinstance(pending_ids, list) or not isinstance(previous_ids, list):
+                raise SearchCursorError("search cursor state is invalid")
+            return cls(
+                context=context,
+                issued_at=record["issued_at"],
+                expires_at=record["expires_at"],
+                position=record["position"],
+                pending_ids=tuple(pending_ids),
+                previous_ids=tuple(previous_ids),
+            )
+        except SearchCursorError:
+            raise
+        except (KeyError, TypeError, ValueError):
+            raise SearchCursorError("search cursor state is invalid") from None
+
     def advance(self, *, position: int, pending_ids: Iterable[str] = (), previous_ids: Iterable[str] = ()) -> "SearchCursor":
         """Advance without changing issuance or expiry.
 

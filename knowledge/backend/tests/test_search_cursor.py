@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from search_cursor import (
     SearchCursorChanged,
     SearchCursorCodec,
+    SearchCursor,
     SearchCursorContext,
     MemorySearchCursorStateStore,
     SearchCursorError,
@@ -107,6 +108,18 @@ class TestSearchCursor(unittest.TestCase):
         for bad in ("", "not-base64", "AA"):
             with self.assertRaises(SearchCursorError):
                 codec.decode(bad, expected=context(), now=100)
+
+    def test_state_record_rejects_unknown_or_malformed_fields(self):
+        codec = self.codec()
+        token = codec.issue(context(), now=100)
+        record = codec.decode(token, expected=context(), now=101).to_record()
+        record["unexpected"] = True
+        with self.assertRaises(SearchCursorError):
+            SearchCursor.from_record(record)
+        record = codec.decode(token, expected=context(), now=101).to_record()
+        record["context"]["query_digest"] = "bad"
+        with self.assertRaises(SearchCursorError):
+            SearchCursor.from_record(record)
 
     def test_advance_preserves_monotonic_position_and_deduplication_state(self):
         codec = self.codec()
