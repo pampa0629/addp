@@ -23,6 +23,27 @@ describe('dataExplorerRoute', () => {
     })
   })
 
+  it('preserves the explicit embedded preview mode for a direct result link', () => {
+    expect(buildDataExplorerQuery(locator, 'preview', 'embedded')).toEqual({
+      locator,
+      tab: undefined,
+      preview: 'embedded'
+    })
+    expect(resolveDataExplorerRouteState({ locator, preview: 'embedded' })).toMatchObject({
+      locator,
+      preview: 'embedded',
+      query: { locator, preview: 'embedded' }
+    })
+  })
+
+  it('drops unsupported embedded preview modes', () => {
+    expect(resolveDataExplorerRouteState({ locator, preview: 'download' })).toMatchObject({
+      locator,
+      query: { locator },
+      changed: true
+    })
+  })
+
   it('builds a Console-owned CatalogEntry route for cross-module navigation', () => {
     expect(buildCatalogEntryConsoleRoute(' 30b94349-9434-407d-8577-b3f1472cd7ea ')).toBe(
       '/catalog/entries/30b94349-9434-407d-8577-b3f1472cd7ea'

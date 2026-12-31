@@ -644,6 +644,10 @@ const props = defineProps({
   loading: {
     type: Boolean,
     default: false
+  },
+  autoPreviewEmbedded: {
+    type: Boolean,
+    default: false
   }
 })
 
@@ -1323,6 +1327,14 @@ const previewEmbedded = ref(false)
 const offlineModelUrl = computed(() =>
   showDownloadControl.value && !isMetadataOnly.value && fileExtension.value === 'HTML'
     ? storageDownloadUrl.value : '')
+
+watch(
+  [offlineModelUrl, () => props.autoPreviewEmbedded, () => props.selectedNode?.locator || ''],
+  ([url, autoPreview]) => {
+    if (autoPreview && url) previewEmbedded.value = true
+  },
+  { immediate: true }
+)
 
 const downloadDisabled = computed(() => !downloadInfo.value.available)
 const downloadTip = computed(() => downloadInfo.value.reason || '')

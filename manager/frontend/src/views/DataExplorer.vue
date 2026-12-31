@@ -83,6 +83,7 @@
           :selected-child-name="store.selectedChildName"
           :selected-ref-path="store.selectedRefPath"
           :selected-nested-child-path="store.selectedNestedChildPath"
+          :auto-preview-embedded="routePreviewMode === 'embedded'"
           :loading="itemPreviewPending"
           @page-change="handlePageChange"
           @child-change="handleChildChange"
@@ -142,7 +143,9 @@ const locatorFailure = ref(null)
 const recordPreviewFailure = (error) => {
   if (!store.previewError) locatorFailure.value = previewFailureFromError(error)
 }
-const activeTab = ref(resolveDataExplorerRouteState(route.query).tab)
+const initialRouteState = resolveDataExplorerRouteState(route.query)
+const activeTab = ref(initialRouteState.tab)
+const routePreviewMode = ref(initialRouteState.preview)
 const itemMetadataRevision = ref(0)
 const refreshingCatalog = ref(false)
 const ENGINE_STATUS_REFRESH_INTERVAL_MS = 15000
@@ -480,7 +483,7 @@ const locateRouteLocator = async (targetLocator, options = {}) => {
     if (route.query.locator === targetLocator) {
       await router.replace({
         name: 'DataExplorer',
-        query: buildDataExplorerQuery(resolvedLocator, activeTab.value)
+        query: buildDataExplorerQuery(resolvedLocator, activeTab.value, routePreviewMode.value)
       })
     }
     return
@@ -566,6 +569,7 @@ watch(() => route.query, async (query) => {
   const routeState = resolveDataExplorerRouteState(query)
   const previousTab = activeTab.value
   activeTab.value = routeState.tab
+  routePreviewMode.value = routeState.preview
   if (routeState.changed) {
     const location = { name: 'DataExplorer', query: routeState.query }
     if (route.fullPath !== router.resolve(location).fullPath) {

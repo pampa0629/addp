@@ -33,8 +33,10 @@ async function install(page, respond, locale = 'zh-cn', options = {}) {
     if (path.endsWith('/manager/downloads/file')) return respond(route)
     return json(route, {})
   })
-  await page.goto(`/data-explorer?locator=${encodeURIComponent(selectedLocator)}`)
-  await page.getByRole('treeitem', { name: label, exact: true }).click()
+  const query = new URLSearchParams({ locator: selectedLocator })
+  if (options.previewMode) query.set('preview', options.previewMode)
+  await page.goto(`/data-explorer?${query}`)
+  if (!options.previewMode) await page.getByRole('treeitem', { name: label, exact: true }).click()
   if (options.supported === false) await expect(page.getByRole('button', { name: /^(下载|Download)$/i })).toHaveCount(0)
   else await expect(page.getByRole('button', { name: /^(下载|Download)$/i })).toBeEnabled()
 }
@@ -202,6 +204,22 @@ test('offline viewer reads only the authorized attachment on demand and never ex
   expect(calls).toBe(1)
   await page.getByRole('button', { name: 'View source' }).click()
   await expect(page.locator('.model-preview')).toHaveCount(0)
+})
+
+test('embedded preview route opens the authorized offline viewer automatically', async ({ page }) => {
+  const source = readFileSync(new URL('../../../business/fixtures/manager/addp_online_model_fixture.glb', import.meta.url))
+  let calls = 0
+  await install(page, route => {
+    calls++
+    expect(route.request().headers().authorization).toBe('Bearer addp_at_model-download-test')
+    return route.fulfill({ headers: { 'Content-Disposition': 'attachment; filename=city.html' }, body:
+      '<script>window.parent.offlineExecuted = true</script>ADDP &nbsp; / &nbsp; MODEL3D' +
+      '<script type="application/octet-stream" id="model">' + source.toString('base64') + '</script>' })
+  }, 'en', { ...offline, previewMode: 'embedded' })
+  const canvas = page.locator('.model-preview canvas')
+  await expect(canvas).toBeVisible()
+  expect(await page.evaluate(() => window.offlineExecuted)).toBeUndefined()
+  expect(calls).toBe(1)
 })
 
 test('without download capability there is no embedded model action', async ({ page }) => {
