@@ -1,6 +1,7 @@
 package engineaccess
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -9,6 +10,8 @@ import (
 	shared "github.com/addp/common/authorization"
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
+	gitplugin "github.com/addp/common/engine/plugins/git"
+	commonmodels "github.com/addp/common/models"
 	"github.com/google/uuid"
 )
 
@@ -93,5 +96,33 @@ func TestCreateGrantOnlyForDirectPersonalTimeBoundDirectory(t *testing.T) {
 		if _, err := prepareIndependentGrant(input); !errors.Is(err, commonapi.ErrBadRequest) {
 			t.Fatalf("invalid case %d: %v", i, err)
 		}
+	}
+}
+
+func TestValidateSourceGrantTargetAcceptsGitNativeFile(t *testing.T) {
+	target := gitplugin.FilePath(gitplugin.RefPath(49, []string{"pampa0629"}, "gischain", gitplugin.KindBranch, "main"), "README.md")
+	binding, err := authorizationfacts.NativeCandidateBinding(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalogPath, err := json.Marshal(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := &sourceGrant{
+		RequestID:       uuid.New(),
+		ApprovalMode:    approvalModeIndependent,
+		CatalogPath:     catalogPath,
+		ItemFingerprint: binding.ItemFingerprint,
+		BoundaryHash:    binding.BoundaryHash,
+		RecipientType:   "user",
+		RecipientID:     31,
+		Action:          shared.SourceAccessRead,
+	}
+	if err := validateSourceGrantTarget(grant); err != nil {
+		t.Fatalf("Git native file grant rejected: %v", err)
+	}
+	if got := commonmodels.GenerateItemFingerprint(target.EngineID, target.StringPath()); got != grant.ItemFingerprint {
+		t.Fatalf("unexpected Git item fingerprint %q", grant.ItemFingerprint)
 	}
 }

@@ -409,6 +409,13 @@ func isGitFileTarget(p plugin.EngineCatalogPath) bool {
 	return file.Term == plugin.EngineCatalogTermFile && file.Kind == plugin.EngineCatalogTermFile && validNativeSegmentName(file.Name)
 }
 
+// IsGitFileTarget exposes the immutable Git file grammar to authorization
+// consumers that persist native-target bindings without importing the Git
+// transport plugin.
+func IsGitFileTarget(p plugin.EngineCatalogPath) bool {
+	return isGitFileTarget(p)
+}
+
 func validNativeSegmentName(name string) bool {
 	return name != "" && name != "." && name != ".." && utf8.ValidString(name) && !strings.ContainsRune(name, 0) && !strings.ContainsAny(name, "/\\")
 }
