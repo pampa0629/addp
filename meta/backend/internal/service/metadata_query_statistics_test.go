@@ -79,7 +79,18 @@ func TestVisibilityTreeSkipsSourceStatisticsButPreservesAuthorizedProjection(t *
 		ID: engine, TenantID: &tenant, Name: "Warehouse", EngineType: "postgresql", LifecycleState: "active",
 	})
 	root := createResourceTreeNode(t, db, models.MetaNode{TenantID: tenant, EngineID: engine, NodeType: "server", Name: "Warehouse", FullName: "", Depth: 1, ScanStatus: "completed"})
-	schema := createResourceTreeNode(t, db, models.MetaNode{TenantID: tenant, EngineID: engine, ParentNodeID: &root.ID, NodeType: "schema", Name: "public", FullName: "public", Depth: 2, ScanStatus: "completed"})
+	schema := createResourceTreeNode(t, db, models.MetaNode{TenantID: tenant, EngineID: engine, ParentNodeID: &root.ID, NodeType: "schema", Name: "public", FullName: "public", Depth: 2, ScanStatus: "completed",
+		Attributes: models.JSONMap{
+			"storage": map[string]interface{}{
+				"catalog_path": map[string]interface{}{
+					"version":   "catalog.path/v1",
+					"engine_id": engine,
+					"segments":  []interface{}{map[string]interface{}{"term": "schema", "kind": "namespace", "name": "public"}},
+				},
+				"physical_path": "private-source-detail",
+			},
+			"private": "private-node-detail",
+		}})
 	createResourceTreeItem(t, db, models.MetaItem{TenantID: tenant, EngineID: engine, NodeID: schema.ID, ItemType: "table", Name: "documents", FullName: "public.documents", Fingerprint: "documents"})
 
 	light, err := svc.metadataQueryService.GetMetadataTreeForVisibility(t.Context(), tenant, engine)
@@ -88,6 +99,10 @@ func TestVisibilityTreeSkipsSourceStatisticsButPreservesAuthorizedProjection(t *
 	}
 	if len(light.TopNodes) != 1 || len(light.ChildNodes) != 1 || light.TopNodes[0].ItemCount != 0 || light.ChildNodes[0].ItemCount != 0 || light.ChildNodes[0].HasChildren {
 		t.Fatalf("visibility query loaded source statistics: %#v", light)
+	}
+	storage, ok := light.ChildNodes[0].Attributes["storage"].(map[string]interface{})
+	if !ok || storage["physical_path"] != nil || light.ChildNodes[0].Attributes["private"] != nil || storage["catalog_path"] == nil {
+		t.Fatalf("visibility query lost or exposed provider identity attributes: %#v", light.ChildNodes[0].Attributes)
 	}
 
 	full, err := svc.metadataQueryService.GetMetadataTree(t.Context(), tenant, engine)
