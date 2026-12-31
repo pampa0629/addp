@@ -233,6 +233,7 @@ func respondKnowledgeSourceStreamObservationError(c *gin.Context, err error) {
 		return
 	}
 	code := knowledgeSourceAuthorizationRequiredCode
+	c.Header("X-ADDP-Error-Code", code)
 	c.JSON(http.StatusForbidden, IAMErrorResponse{
 		Error:     commoni18n.T(c, commoni18n.MsgForbidden),
 		ErrorCode: &code,
