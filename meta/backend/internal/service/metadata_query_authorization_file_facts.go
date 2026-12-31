@@ -16,6 +16,7 @@ import (
 	"github.com/addp/common/format/plugins/fbx"
 	"github.com/addp/common/format/plugins/netcdf"
 	commonjson "github.com/addp/common/jsonmap"
+	"github.com/addp/common/resourcetree"
 	"github.com/addp/meta/internal/metaitem"
 	"github.com/addp/meta/internal/models"
 	"gorm.io/gorm"
@@ -27,6 +28,45 @@ type fileAuthorizationRef struct {
 	Required  *bool  `json:"required"`
 	Primary   bool   `json:"primary"`
 	Extension string `json:"extension"`
+}
+
+// projectGitFileAuthorizationFacts emits an exact native boundary for a Git
+// file. Git files are already immutable catalog leaves identified by service,
+// namespace, repository, ref and file segments, so composition inference is
+// unnecessary and would reject ordinary text formats such as Markdown.
+func projectGitFileAuthorizationFacts(lookup metadataNodeLookup, item models.MetaItem, facts *authorizationfacts.AuthorizationFacts) (bool, error) {
+	if item.ItemType != plugin.EngineCatalogTermFile {
+		return false, nil
+	}
+	catalogPath, ok := resourcetree.CatalogPathFromAttributes(item.Attributes)
+	if !ok || !resourcetree.CatalogPathHasProviderSpecificSegments(*catalogPath) {
+		return false, nil
+	}
+	finish := func(state authorizationfacts.AuthorizationBasisState) (bool, error) {
+		facts.BasisState = state
+		return true, facts.Validate()
+	}
+	if commonjson.String(item.Attributes, "item", "layout") != "single" {
+		return finish(authorizationfacts.AuthorizationBasisUnsupported)
+	}
+	if commonjson.String(item.Attributes, "storage", "physical_path") != item.FullName {
+		return finish(authorizationfacts.AuthorizationBasisNeedsRefresh)
+	}
+	target, err := metadataItemTarget(lookup, item)
+	if err != nil {
+		return finish(authorizationfacts.AuthorizationBasisNeedsRefresh)
+	}
+	if len(target.Segments) == 0 || target.Segments[len(target.Segments)-1].Term != plugin.EngineCatalogTermFile {
+		return finish(authorizationfacts.AuthorizationBasisUnsupported)
+	}
+	facts.Boundary = &authorizationfacts.AuthorizationBoundary{Layout: "single", NativeTarget: target}
+	hash, err := facts.ComputeBoundaryHash()
+	if err != nil {
+		return true, err
+	}
+	facts.BoundaryHash = &hash
+	facts.BasisState = authorizationfacts.AuthorizationBasisComplete
+	return true, facts.Validate()
 }
 
 // This projection consumes committed facts only. Source reads and current

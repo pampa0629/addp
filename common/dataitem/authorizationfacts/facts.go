@@ -302,13 +302,16 @@ func (f AuthorizationFacts) ComputeBoundaryHash() (string, error) {
 // IsIcebergTarget identifies the native namespace grammar. Shape, table UUID
 // and the complete path are verified when resolving the boundary.
 func IsIcebergTarget(path plugin.EngineCatalogPath) bool {
-	return len(path.Segments) >= 3 && path.Segments[1].Term == "namespace"
+	return len(path.Segments) >= 3 && path.Segments[0].Term == "server" && path.Segments[0].Kind == "server" && path.Segments[1].Term == "namespace"
 }
 
 // nativeSingleIdentity validates exact typed coordinates. A dotted full name is
 // an identity input, never a substitute for comparing the complete native path.
 func nativeSingleIdentity(p plugin.EngineCatalogPath) (string, string, error) {
 	invalid := errors.New("unsupported native authorization target")
+	if isGitFileTarget(p) {
+		return plugin.EngineCatalogTermFile, p.StringPath(), nil
+	}
 	if plugin.IsExactTopicPath(p) {
 		return "topic", p.Segments[1].Name, nil
 	}
@@ -361,6 +364,57 @@ func nativeSingleIdentity(p plugin.EngineCatalogPath) (string, string, error) {
 		}
 	}
 	return leaf.Term, namespace.Name + "." + leaf.Name, nil
+}
+
+// isGitFileTarget recognizes the provider-owned Git catalog grammar without
+// importing the engine plugin. The authorization package only needs the
+// immutable shape and must remain independent from transport code.
+func isGitFileTarget(p plugin.EngineCatalogPath) bool {
+	if p.EngineID == 0 || len(p.Segments) < 5 {
+		return false
+	}
+	root := p.Segments[0]
+	if root.Term != "service" || root.Kind != "service" || root.Name != "" {
+		return false
+	}
+	index := 1
+	for index < len(p.Segments) && p.Segments[index].Term == "namespace" {
+		segment := p.Segments[index]
+		if segment.Kind != "namespace" || !validNativeSegmentName(segment.Name) {
+			return false
+		}
+		index++
+	}
+	if index+2 >= len(p.Segments) {
+		return false
+	}
+	repository := p.Segments[index]
+	if repository.Term != "repository" || repository.Kind != "repository" || !validNativeSegmentName(repository.Name) {
+		return false
+	}
+	index++
+	ref := p.Segments[index]
+	if ref.Term != "ref" || (ref.Kind != "branch" && ref.Kind != "tag" && ref.Kind != "commit") || !validRefSegmentName(ref.Name) {
+		return false
+	}
+	index++
+	for index < len(p.Segments)-1 {
+		segment := p.Segments[index]
+		if segment.Term != "directory" || segment.Kind != "directory" || !validNativeSegmentName(segment.Name) {
+			return false
+		}
+		index++
+	}
+	file := p.Segments[len(p.Segments)-1]
+	return file.Term == plugin.EngineCatalogTermFile && file.Kind == plugin.EngineCatalogTermFile && validNativeSegmentName(file.Name)
+}
+
+func validNativeSegmentName(name string) bool {
+	return name != "" && name != "." && name != ".." && utf8.ValidString(name) && !strings.ContainsRune(name, 0) && !strings.ContainsAny(name, "/\\")
+}
+
+func validRefSegmentName(name string) bool {
+	return name != "" && name != "." && name != ".." && utf8.ValidString(name) && !strings.ContainsRune(name, 0) && !strings.ContainsRune(name, '\\')
 }
 
 // SingleRead returns the additional content proof for a metadata-bound item.
