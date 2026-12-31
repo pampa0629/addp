@@ -17,7 +17,14 @@ for (const lang of ['zh-cn', 'en']) test(`NetCDF slices preserve exact values, i
   const slices = []
   const parentReads = []
   const errors = []
+  const previewResponses = []
   page.on('pageerror', error => errors.push(error.message))
+  page.on('response', response => {
+    const url = new URL(response.url())
+    if (url.pathname.endsWith('/manager/preview')) {
+      previewResponses.push({ status: response.status(), hasGridSlice: url.searchParams.has('grid_slice') })
+    }
+  })
   await page.addInitScript(lang => localStorage.setItem('addp-lang', lang), lang)
   const json = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
   if (lang !== 'en') await page.route('**/plugins/manifest.json', route => json(route, { scripts: ['/plugins/grid-file-preview.js'] }))
@@ -106,6 +113,9 @@ for (const lang of ['zh-cn', 'en']) test(`NetCDF slices preserve exact values, i
   await expect(page.getByTestId('grid-slice-result')).toHaveCount(0)
   expect(slices).toHaveLength(beforeReplacement)
   expect(parentReads).toEqual(['', '', ''])
+  expect(previewResponses.filter(response => !response.hasGridSlice).every(response => response.status === 200)).toBe(true)
+  expect(previewResponses.some(response => response.hasGridSlice && response.status === 200)).toBe(true)
+  expect(previewResponses.some(response => response.hasGridSlice && response.status === 409)).toBe(true)
   expect(errors).toEqual([])
 })
 
