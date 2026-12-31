@@ -123,7 +123,7 @@ ALTER TABLE system.engine_access_grants
    AND system.valid_source_single_identity(catalog_path,engine_id,item_fingerprint) AND boundary_hash ~ '^[0-9a-f]{64}$'
  WHEN node_recursive IS NULL THEN system.valid_source_single_identity(catalog_path,engine_id,item_fingerprint) AND boundary_hash ~ '^[0-9a-f]{64}$'
  ELSE approval_mode='independent' AND item_fingerprint='' AND boundary_hash='' AND file_composition IS NULL
-   AND scope_boundary IS NULL AND system.valid_source_node_path(catalog_path,engine_id) END) IS TRUE));
+   AND scope_boundary IS NULL AND system.valid_source_node_path(catalog_path,engine_id) END) IS TRUE);
 
 ALTER TABLE system.engine_access_grants
  DROP CONSTRAINT source_grant_file_composition,
@@ -134,6 +134,6 @@ ALTER TABLE system.engine_access_grants
  THEN approval_mode IN ('independent','upload_creation','task_production')
    AND file_composition IS NOT NULL
    AND system.valid_source_file_composition(file_composition,catalog_path,engine_id)
- ELSE file_composition IS NULL END) IS TRUE));
+ ELSE file_composition IS NULL END) IS TRUE);
 
 COMMIT;
