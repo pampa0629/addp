@@ -188,6 +188,19 @@ class SearchCursorStateStore(Protocol):
         ...
 
 
+class AsyncSearchCursorStateStore(Protocol):
+    """Async state boundary used by the FastAPI/PostgreSQL runtime."""
+
+    async def put(self, handle: bytes, cursor: "SearchCursor") -> None:
+        ...
+
+    async def get(self, handle: bytes) -> "SearchCursor | None":
+        ...
+
+    async def delete(self, handle: bytes) -> None:
+        ...
+
+
 class MemorySearchCursorStateStore:
     """Bounded in-memory store for unit tests and local contract exercises.
 
@@ -346,6 +359,56 @@ def _now_seconds(now: int | float | datetime | None) -> int:
     raise SearchCursorError("now is invalid")
 
 
+def _derive_key(secret: bytes | str, namespace: str) -> bytes:
+    if isinstance(secret, str):
+        secret = secret.encode("utf-8")
+    if not isinstance(secret, bytes) or not secret:
+        raise ValueError("search cursor secret is required")
+    if not isinstance(namespace, str) or not namespace:
+        raise ValueError("search cursor namespace is required")
+    return hmac.new(secret, namespace.encode("utf-8"), hashlib.sha256).digest()
+
+
+def _encode_token(key: bytes, handle: bytes) -> str:
+    signature = hmac.new(key, handle, hashlib.sha256).digest()
+    token = base64.urlsafe_b64encode(handle + signature).rstrip(b"=").decode("ascii")
+    if len(token) > MAX_TOKEN_LENGTH:
+        raise SearchCursorError("search cursor is too large")
+    return token
+
+
+def _decode_handle(key: bytes, token: str) -> bytes:
+    if not isinstance(token, str) or not 1 <= len(token) <= MAX_TOKEN_LENGTH:
+        raise SearchCursorError("search cursor is invalid")
+    try:
+        padded = token + "=" * (-len(token) % 4)
+        encoded = base64.urlsafe_b64decode(padded.encode("ascii"))
+        canonical = base64.urlsafe_b64encode(encoded).rstrip(b"=").decode("ascii")
+        if token != canonical or len(encoded) != _HANDLE_BYTES + hashlib.sha256().digest_size:
+            raise SearchCursorError("search cursor is invalid")
+        raw, signature = encoded[:_HANDLE_BYTES], encoded[_HANDLE_BYTES:]
+        expected_signature = hmac.new(key, raw, hashlib.sha256).digest()
+        if not hmac.compare_digest(signature, expected_signature):
+            raise SearchCursorError("search cursor is invalid")
+        return raw
+    except SearchCursorError:
+        raise
+    except (ValueError, TypeError, UnicodeError, json.JSONDecodeError):
+        raise SearchCursorError("search cursor is invalid") from None
+
+
+def _validate_loaded_cursor(
+    cursor: SearchCursor, expected: SearchCursorContext, now: int | float | datetime | None
+) -> None:
+    current = _now_seconds(now)
+    if current >= cursor.expires_at:
+        raise SearchCursorExpired("search continuation has expired")
+    if cursor.issued_at > current:
+        raise SearchCursorError("search cursor is invalid")
+    if cursor.context != expected:
+        raise SearchCursorChanged("search observation or request context changed")
+
+
 class SearchCursorCodec:
     """Encode and decode a purpose-bound opaque state handle.
 
@@ -363,17 +426,11 @@ class SearchCursorCodec:
         ttl_seconds: int = DEFAULT_TTL_SECONDS,
         namespace: str = SCHEMA,
     ):
-        if isinstance(secret, str):
-            secret = secret.encode("utf-8")
-        if not isinstance(secret, bytes) or not secret:
-            raise ValueError("search cursor secret is required")
         if type(ttl_seconds) is not int or not 1 <= ttl_seconds <= MAX_TTL_SECONDS:
             raise ValueError("search cursor TTL is invalid")
-        if not isinstance(namespace, str) or not namespace:
-            raise ValueError("search cursor namespace is required")
         if not all(hasattr(store, method) for method in ("put", "get", "delete")):
             raise TypeError("search cursor state store is required")
-        self._key = hmac.new(secret, namespace.encode("utf-8"), hashlib.sha256).digest()
+        self._key = _derive_key(secret, namespace)
         self.ttl_seconds = ttl_seconds
         self._store = store
 
@@ -400,11 +457,7 @@ class SearchCursorCodec:
     def encode(self, cursor: SearchCursor) -> str:
         handle = secrets.token_bytes(_HANDLE_BYTES)
         self._store.put(handle, cursor)
-        signature = hmac.new(self._key, handle, hashlib.sha256).digest()
-        token = base64.urlsafe_b64encode(handle + signature).rstrip(b"=").decode("ascii")
-        if len(token) > MAX_TOKEN_LENGTH:
-            raise SearchCursorError("search cursor is too large")
-        return token
+        return _encode_token(self._key, handle)
 
     def decode(
         self,
@@ -413,31 +466,81 @@ class SearchCursorCodec:
         expected: SearchCursorContext,
         now: int | float | datetime | None = None,
     ) -> SearchCursor:
-        if not isinstance(token, str) or not 1 <= len(token) <= MAX_TOKEN_LENGTH:
+        raw = _decode_handle(self._key, token)
+        cursor = self._store.get(raw)
+        if cursor is None:
             raise SearchCursorError("search cursor is invalid")
         try:
-            padded = token + "=" * (-len(token) % 4)
-            encoded = base64.urlsafe_b64decode(padded.encode("ascii"))
-            if len(encoded) != _HANDLE_BYTES + hashlib.sha256().digest_size:
-                raise SearchCursorError("search cursor is invalid")
-            raw, signature = encoded[:_HANDLE_BYTES], encoded[_HANDLE_BYTES:]
-            expected_signature = hmac.new(self._key, raw, hashlib.sha256).digest()
-            if not hmac.compare_digest(signature, expected_signature):
-                raise SearchCursorError("search cursor is invalid")
-            cursor = self._store.get(raw)
-            if cursor is None:
-                raise SearchCursorError("search cursor is invalid")
-        except SearchCursorError:
-            raise
-        except (ValueError, TypeError, UnicodeError, json.JSONDecodeError):
-            raise SearchCursorError("search cursor is invalid") from None
-
-        current = _now_seconds(now)
-        if current >= cursor.expires_at:
+            _validate_loaded_cursor(cursor, expected, now)
+        except SearchCursorExpired:
             self._store.delete(raw)
-            raise SearchCursorExpired("search continuation has expired")
-        if cursor.issued_at > current:
+            raise
+        return cursor
+
+
+class AsyncSearchCursorCodec:
+    """Async counterpart for durable stores used by the web service.
+
+    It shares the same token and state-record contract as SearchCursorCodec.
+    The synchronous codec remains useful for pure tests, while this class
+    avoids blocking the event loop when the store is PostgreSQL-backed.
+    """
+
+    def __init__(
+        self,
+        secret: bytes | str,
+        *,
+        store: AsyncSearchCursorStateStore,
+        ttl_seconds: int = DEFAULT_TTL_SECONDS,
+        namespace: str = SCHEMA,
+    ):
+        if type(ttl_seconds) is not int or not 1 <= ttl_seconds <= MAX_TTL_SECONDS:
+            raise ValueError("search cursor TTL is invalid")
+        if not all(hasattr(store, method) for method in ("put", "get", "delete")):
+            raise TypeError("search cursor state store is required")
+        self._key = _derive_key(secret, namespace)
+        self.ttl_seconds = ttl_seconds
+        self._store = store
+
+    async def issue(
+        self,
+        context: SearchCursorContext,
+        *,
+        position: int = 0,
+        pending_ids: Iterable[str] = (),
+        previous_ids: Iterable[str] = (),
+        now: int | float | datetime | None = None,
+    ) -> str:
+        issued = _now_seconds(now)
+        cursor = SearchCursor(
+            context=context,
+            issued_at=issued,
+            expires_at=issued + self.ttl_seconds,
+            position=position,
+            pending_ids=tuple(pending_ids),
+            previous_ids=tuple(previous_ids),
+        )
+        return await self.encode(cursor)
+
+    async def encode(self, cursor: SearchCursor) -> str:
+        handle = secrets.token_bytes(_HANDLE_BYTES)
+        await self._store.put(handle, cursor)
+        return _encode_token(self._key, handle)
+
+    async def decode(
+        self,
+        token: str,
+        *,
+        expected: SearchCursorContext,
+        now: int | float | datetime | None = None,
+    ) -> SearchCursor:
+        raw = _decode_handle(self._key, token)
+        cursor = await self._store.get(raw)
+        if cursor is None:
             raise SearchCursorError("search cursor is invalid")
-        if cursor.context != expected:
-            raise SearchCursorChanged("search observation or request context changed")
+        try:
+            _validate_loaded_cursor(cursor, expected, now)
+        except SearchCursorExpired:
+            await self._store.delete(raw)
+            raise
         return cursor

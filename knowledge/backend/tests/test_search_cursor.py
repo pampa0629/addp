@@ -3,6 +3,7 @@ import unittest
 from datetime import datetime, timezone
 
 from search_cursor import (
+    AsyncSearchCursorCodec,
     SearchCursorChanged,
     SearchCursorCodec,
     SearchCursor,
@@ -31,6 +32,20 @@ def context(**overrides):
     }
     values.update(overrides)
     return SearchCursorContext.from_query(**values)
+
+
+class AsyncMemorySearchCursorStateStore:
+    def __init__(self):
+        self.states = {}
+
+    async def put(self, handle, cursor):
+        self.states[handle] = cursor
+
+    async def get(self, handle):
+        return self.states.get(handle)
+
+    async def delete(self, handle):
+        self.states.pop(handle, None)
 
 
 class TestSearchCursor(unittest.TestCase):
@@ -165,6 +180,25 @@ class TestSearchCursor(unittest.TestCase):
             SearchCursorCodec("key", store=MemorySearchCursorStateStore(), ttl_seconds=301)
         with self.assertRaises(ValueError):
             SearchCursorCodec("key", store=MemorySearchCursorStateStore(), ttl_seconds=0)
+
+
+class TestAsyncSearchCursor(unittest.IsolatedAsyncioTestCase):
+    async def test_async_codec_shares_state_and_expires(self):
+        store = AsyncMemorySearchCursorStateStore()
+        issuer = AsyncSearchCursorCodec("key", store=store)
+        reader = AsyncSearchCursorCodec("key", store=store)
+        token = await issuer.issue(context(), position=8, now=100)
+        self.assertEqual((await reader.decode(token, expected=context(), now=101)).position, 8)
+        with self.assertRaises(SearchCursorExpired):
+            await reader.decode(token, expected=context(), now=400)
+        self.assertEqual(store.states, {})
+
+    async def test_async_codec_rejects_wrong_context(self):
+        store = AsyncMemorySearchCursorStateStore()
+        codec = AsyncSearchCursorCodec("key", store=store)
+        token = await codec.issue(context(), now=100)
+        with self.assertRaises(SearchCursorChanged):
+            await codec.decode(token, expected=context(query="changed"), now=101)
 
 
 if __name__ == "__main__":
