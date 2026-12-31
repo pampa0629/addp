@@ -7,6 +7,8 @@ from urllib.parse import quote, urlsplit
 from flask import Response, request
 import httpx
 
+from runtime_table_formats import MAX_INPUT_BYTES, SUPPORTED_RUNTIME_TABLE_FORMATS, handle as handle_runtime_table
+
 
 class FormatPluginHost:
     def __init__(self, app):
@@ -16,12 +18,24 @@ class FormatPluginHost:
         if path:
             for item in json.loads(Path(path).read_text(encoding="utf-8")):
                 plugin = item["plugin_id"]
-                endpoint = urlsplit(item["endpoint"])
-                if (plugin in self.plugins or endpoint.scheme not in {"http", "https"}
-                        or not endpoint.hostname or endpoint.username or endpoint.password
-                        or endpoint.query or endpoint.fragment):
+                runtime_table_format = item.get("runtime_table_format", "")
+                endpoint = urlsplit(item.get("endpoint", ""))
+                if runtime_table_format:
+                    if (runtime_table_format not in SUPPORTED_RUNTIME_TABLE_FORMATS
+                            or item.get("protocol") != "addp.format.table/v1"
+                            or item.get("format", runtime_table_format) != runtime_table_format
+                            or "endpoint" in item):
+                        raise ValueError("invalid runtime table format deployment")
+                elif (not item.get("endpoint") or endpoint.scheme not in {"http", "https"}
+                      or not endpoint.hostname or endpoint.username or endpoint.password
+                      or endpoint.query or endpoint.fragment):
                     raise ValueError("invalid format plugin deployment")
-                self.plugins[plugin] = item
+                if plugin in self.plugins:
+                    raise ValueError("invalid format plugin deployment")
+                deployment = dict(item)
+                if runtime_table_format:
+                    deployment["_runtime_table_format"] = runtime_table_format
+                self.plugins[plugin] = deployment
         else:
             # The first-party LAS reader lives in this GeoPython process.  It
             # is opt-in because the manifest digest must match the approved
@@ -82,6 +96,15 @@ class FormatPluginHost:
         if deployment.get("_in_process"):
             from well_log_las import handle
             return handle(operation)
+
+        if runtime_table_format := deployment.get("_runtime_table_format"):
+            if operation != "probe" and request.content_length is not None and request.content_length > MAX_INPUT_BYTES:
+                return Response(status=400)
+            body = request.stream.read(8193 if operation == "probe" else MAX_INPUT_BYTES + 1)
+            if operation == "probe" and len(body) > 8192:
+                return Response(status=400)
+            return handle_runtime_table(runtime_table_format, operation, body,
+                                        {key: value for key, value in request.args.items()})
 
         if operation == "probe":
             body = request.stream.read(8193)

@@ -1,4 +1,5 @@
 import json
+import io
 from threading import Thread
 
 from flask import Flask, Response, jsonify, request
@@ -173,3 +174,81 @@ def test_geo_host_executes_in_process_well_log_reader(monkeypatch):
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+@pytest.mark.parametrize("format_type", ["feather", "orc"])
+def test_geo_host_adapts_existing_runtime_table_codec(serve, monkeypatch, format_type):
+    import pyarrow as pa
+    import pyarrow.feather as feather_writer
+    import pyarrow.ipc as ipc
+    import pyorc
+    import tempfile
+
+    if format_type == "feather":
+        with tempfile.NamedTemporaryFile(suffix=".feather") as source:
+            feather_writer.write_feather(pa.table({"id": [1, None, 3], "name": ["a", None, "c"]}), source.name)
+            source.seek(0)
+            payload = source.read()
+        plugin_id = "addp.geopython-feather"
+        extension = ".feather"
+    else:
+        output = io.BytesIO()
+        with pyorc.Writer(output, "struct<id:bigint,name:string>") as writer:
+            writer.writerows([(1, "a"), (None, None), (3, "c")])
+        payload = output.getvalue()
+        plugin_id = "addp.geopython-orc"
+        extension = ".orc"
+
+    digest = "sha256:" + "e" * 64
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".json") as config:
+        json.dump([{
+            "plugin_id": plugin_id,
+            "version": "1.0.0",
+            "manifest_digest": digest,
+            "protocol": "addp.format.table/v1",
+            "format": format_type,
+            "runtime_table_format": format_type,
+        }], config)
+        config.flush()
+        monkeypatch.setenv("GEOPYTHON_FORMAT_PLUGINS_FILE", config.name)
+
+        system = Flask(f"system-runtime-{format_type}")
+        binding = dict(engine_id=9, manifest_digest=digest, manifest=dict(
+            protocol="addp.format.table/v1",
+            descriptor=dict(id=plugin_id, version="1.0.0", format=format_type,
+                            data_type="table", layouts=["single"],
+                            identification={"extensions": [extension]}),
+        ))
+
+        @system.get(f"/api/v1/system/runtime/format-bindings/{format_type}")
+        def resolve():
+            return jsonify(binding)
+
+        monkeypatch.setenv("SYSTEM_URL", serve(system))
+        app = Flask(f"host-runtime-{format_type}")
+        host = FormatPluginHost(app)
+        host.engine_id = 9
+        caller = app.test_client()
+        base = f"/api/formats/{format_type}/{digest}"
+        headers = {"Authorization": "Bearer tenant-service"}
+
+        probe = caller.post(base + "/probe", data=payload[:8192],
+                            content_type="application/octet-stream", headers=headers)
+        assert probe.status_code == 200 and probe.get_json() == {"matched": True}
+        inspect = caller.post(base + "/inspect", data=payload,
+                              content_type="application/octet-stream", headers=headers)
+        assert inspect.status_code == 200
+        facts = inspect.get_json()
+        assert facts["table"]["row_count"] == 3
+        assert [field["name"] for field in facts["table"]["fields"]] == ["id", "name"]
+        read = caller.post(base + "/read?offset=1&limit=2", data=payload,
+                           content_type="application/octet-stream", headers=headers)
+        assert read.status_code == 200
+        stream = ipc.open_stream(io.BytesIO(read.data))
+        table = stream.read_all()
+        assert table.column("id").to_pylist() == [None, 3]
+        assert table.column("name").to_pylist() == [None, "c"]
+
+        invalid = caller.post(base + "/read?offset=-1", data=payload,
+                              content_type="application/octet-stream", headers=headers)
+        assert invalid.status_code == 400
