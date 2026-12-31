@@ -111,6 +111,18 @@ test('format plugin list searches by plugin identity', async ({ page }) => {
   expect(requests.some(item => item.method === 'GET' && item.query.search === 'well-log')).toBe(true)
 })
 
+test('runtime-bound formats can be narrowed by capability', async ({ page }) => {
+  await fixture(page, 'tenant', ['system.format_activation.update'])
+  await page.goto(path)
+  await expect(page.getByText('显示 1 / 1 个格式', { exact: true })).toBeVisible()
+  const capabilityFilters = page.getByRole('group', { name: 'Runtime 格式筛选' })
+  await capabilityFilters.getByText('按能力筛选', { exact: true }).click()
+  await page.getByRole('option', { name: '单文件表格', exact: true }).click()
+  await expect(page.getByText('显示 1 / 1 个格式', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '重置', exact: true }).last().click()
+  await expect(capabilityFilters.getByRole('combobox').first()).toBeVisible()
+})
+
 test('platform approval submits the verified image digest and withdrawal uses the exact version', async ({ page }) => {
   const requests = await fixture(page, 'platform', ['system.format_release.update'])
   const manifest = { protocol: 'addp.format.table/v1', descriptor: { id: pluginID, version: release.release_version, format: formatID } }
