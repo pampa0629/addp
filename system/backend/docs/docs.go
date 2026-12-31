@@ -3,7 +3,7 @@ package docs
 
 import "github.com/swaggo/swag"
 
-const docTemplate = `{
+const docTemplatesystem = `{
     "schemes": {{ marshal .Schemes }},
     "swagger": "2.0",
     "info": {
@@ -10757,56 +10757,6 @@ const docTemplate = `{
                 ]
             }
         },
-        "/platform/format-capabilities": {
-            "get": {
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ],
-                "description": "返回需要受控 Workflow Runtime 的内置格式及当前 GeoPython 宿主可用性。该清单不代表外部发布或租户启用。 | Returns built-in formats that require a controlled Workflow Runtime and current GeoPython host availability. This inventory is not an external release or tenant activation.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "格式插件 | Format plugins"
-                ],
-                "summary": "查询 Runtime-bound 内置格式能力 | List built-in Runtime-bound format capabilities",
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "type": "array",
-                            "items": {
-                                "$ref": "#/definitions/github_com_addp_system_internal_repository.RuntimeFormatCapability"
-                            }
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
-                        }
-                    }
-                },
-                "x-addp-auth-mode": "permission",
-                "x-addp-required-permissions": [
-                    "system.format_release.update"
-                ]
-            }
-        },
         "/platform/format-releases": {
             "get": {
                 "security": [
@@ -10939,6 +10889,56 @@ const docTemplate = `{
                     },
                     "409": {
                         "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.format_release.update"
+                ]
+            }
+        },
+        "/platform/format-releases/capabilities": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "返回需要受控 Workflow Runtime 的内置格式及当前 GeoPython 宿主可用性。该清单不代表外部发布或租户启用。 | Returns built-in formats that require a controlled Workflow Runtime and current GeoPython host availability. This inventory is not an external release or tenant activation.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "格式插件 | Format plugins"
+                ],
+                "summary": "查询 Runtime-bound 内置格式能力 | List built-in Runtime-bound format capabilities",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/github_com_addp_system_internal_repository.RuntimeFormatCapability"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
                         "schema": {
                             "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
                         }
@@ -34801,20 +34801,20 @@ const docTemplate = `{
     }
 }`
 
-// SwaggerInfo holds exported Swagger Info so clients can modify it
-var SwaggerInfo = &swag.Spec{
+// SwaggerInfosystem holds exported Swagger Info so clients can modify it
+var SwaggerInfosystem = &swag.Spec{
 	Version:          "1.0",
 	Host:             "localhost:8180",
 	BasePath:         "/api/v1/system",
 	Schemes:          []string{},
 	Title:            "ADDP System API",
 	Description:      "",
-	InfoInstanceName: "swagger",
-	SwaggerTemplate:  docTemplate,
+	InfoInstanceName: "system",
+	SwaggerTemplate:  docTemplatesystem,
 	LeftDelim:        "{{",
 	RightDelim:       "}}",
 }
 
 func init() {
-	swag.Register(SwaggerInfo.InstanceName(), SwaggerInfo)
+	swag.Register(SwaggerInfosystem.InstanceName(), SwaggerInfosystem)
 }
