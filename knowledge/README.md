@@ -29,6 +29,8 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 
 每次传递当前普通用户的第一方租户访问令牌，拒绝服务令牌及请求体指定租户。遵循[来源授权](../docs/spec/authorization/数据项与组成授权.md)。以 `/api/v1/knowledge/libraries` 为前缀。下表中的 D 代表 `/{library}/engines/{engine}/items/{item}`，G 代表 `D/generations/{generation}`。
 
+集合检索的续查游标按[集合检索鉴权与续查](../docs/spec/authorization/集合检索鉴权与续查.md)设计为不透明服务端状态。`knowledge/backend/search_cursor.py` 当前只提供显式状态存储接口和契约测试，生产实现必须注入 Infra 持久化存储，测试用有界内存实现不能用于服务部署。公开集合检索接口在持久化状态和授权交付链路完成前仍保持现有 `limit`、`offset` 和裸数组响应，不能把本切片当作已上线的分页接口。
+
 | 方法与相对路径 | 输入和结果 |
 | --- | --- |
 | GET 前缀本身 | 按编号降序返回本人创建和已加入的库。传 `page` 和 `page_size`，默认第 1 页、20 条，上限 100 条。返回 `data`、`total`、`page`、`page_size` 和 `total_pages`，每个库仅含字符串 id 和名称 name。 |
