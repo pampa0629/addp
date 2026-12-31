@@ -1,0 +1,309 @@
+"""Authenticated continuation cursors for Knowledge search.
+
+This module deliberately contains no search-engine or database code.  It only
+defines the request-bound state that a future search owner may carry between
+pages.  The token is opaque to callers and does not contain query text,
+credentials, authorization decisions, names, passages, or highlights.
+
+The owner must still re-check the current authorization and observation before
+delivering a page.  A valid cursor proves integrity and binding only.  It is
+not an authorization ticket.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import secrets
+import re
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Iterable
+
+
+SCHEMA = "knowledge.search-continuation/v1"
+DEFAULT_TTL_SECONDS = 5 * 60
+MAX_TTL_SECONDS = DEFAULT_TTL_SECONDS
+_HANDLE_BYTES = 32
+MAX_TOKEN_LENGTH = 128
+MAX_BATCH_IDS = 100
+MAX_STRING_LENGTH = 256
+_HEX_DIGEST = re.compile(r"^[0-9a-f]{64}$")
+_OBSERVATION_TAG = re.compile(r"^[A-Za-z0-9._~:-]{1,256}$")
+
+
+class SearchCursorError(ValueError):
+    """Base error for cursor parsing and context validation."""
+
+    code = "invalid_search_cursor"
+
+
+class SearchCursorExpired(SearchCursorError):
+    code = "search_continuation_expired"
+
+
+class SearchCursorChanged(SearchCursorError):
+    code = "search_context_changed"
+
+
+def _positive_int(value: Any, field: str) -> int:
+    if type(value) is not int or value <= 0:
+        raise SearchCursorError(f"{field} must be a positive integer")
+    return value
+
+
+def _optional_positive_int(value: Any, field: str) -> int | None:
+    if value is None:
+        return None
+    return _positive_int(value, field)
+
+
+def _bounded_text(value: Any, field: str, *, allow_empty: bool = False) -> str:
+    if not isinstance(value, str) or (not allow_empty and not value) or len(value) > MAX_STRING_LENGTH:
+        raise SearchCursorError(f"{field} is invalid")
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
+        raise SearchCursorError(f"{field} is invalid")
+    return value
+
+
+def _timestamp(value: Any, field: str) -> int:
+    if type(value) is not int or value < 0:
+        raise SearchCursorError(f"{field} is invalid")
+    return value
+
+
+@dataclass(frozen=True)
+class SearchCursorContext:
+    """The facts that make a continuation cursor specific to one search."""
+
+    principal: int
+    tenant: int
+    membership: int
+    scope: str
+    library: int | None
+    limit: int
+    query_digest: str
+    filter_digest: str
+    search_revision: str
+    sort: str
+    observation_tag: str
+    engine: int | None = None
+    model_revision: str = ""
+    run_id: str = ""
+
+    def __post_init__(self) -> None:
+        _positive_int(self.principal, "principal")
+        _positive_int(self.tenant, "tenant")
+        _positive_int(self.membership, "membership")
+        if self.scope not in {"library", "tenant"}:
+            raise SearchCursorError("scope is invalid")
+        if self.scope == "library":
+            _positive_int(self.library, "library")
+        elif self.library is not None:
+            raise SearchCursorError("tenant cursor cannot contain a library")
+        _optional_positive_int(self.engine, "engine")
+        if type(self.limit) is not int or not 1 <= self.limit <= 20:
+            raise SearchCursorError("limit is invalid")
+        if not isinstance(self.query_digest, str) or not _HEX_DIGEST.fullmatch(self.query_digest):
+            raise SearchCursorError("query_digest is invalid")
+        if not isinstance(self.filter_digest, str) or not _HEX_DIGEST.fullmatch(self.filter_digest):
+            raise SearchCursorError("filter_digest is invalid")
+        _bounded_text(self.search_revision, "search_revision")
+        _bounded_text(self.sort, "sort")
+        if not isinstance(self.observation_tag, str) or not _OBSERVATION_TAG.fullmatch(self.observation_tag):
+            raise SearchCursorError("observation_tag is invalid")
+        _bounded_text(self.model_revision, "model_revision", allow_empty=True)
+        _bounded_text(self.run_id, "run_id", allow_empty=True)
+
+    @classmethod
+    def from_query(
+        cls,
+        *,
+        principal: int,
+        tenant: int,
+        membership: int,
+        scope: str,
+        library: int | None,
+        limit: int,
+        query: str,
+        filters: dict[str, Any] | None = None,
+        search_revision: str,
+        sort: str,
+        observation_tag: str,
+        engine: int | None = None,
+        model_revision: str = "",
+        run_id: str = "",
+    ) -> "SearchCursorContext":
+        """Build a context without putting the query itself into the token."""
+
+        if not isinstance(query, str):
+            raise SearchCursorError("query is invalid")
+        if filters is None:
+            filters = {}
+        if not isinstance(filters, dict):
+            raise SearchCursorError("filters are invalid")
+        try:
+            filter_json = json.dumps(
+                filters, ensure_ascii=True, separators=(",", ":"), sort_keys=True, allow_nan=False
+            ).encode("ascii")
+        except (TypeError, ValueError):
+            raise SearchCursorError("filters are invalid") from None
+        return cls(
+            principal=principal,
+            tenant=tenant,
+            membership=membership,
+            scope=scope,
+            library=library,
+            limit=limit,
+            query_digest=hashlib.sha256(query.encode("utf-8")).hexdigest(),
+            filter_digest=hashlib.sha256(filter_json).hexdigest(),
+            search_revision=search_revision,
+            sort=sort,
+            observation_tag=observation_tag,
+            engine=engine,
+            model_revision=model_revision,
+            run_id=run_id,
+        )
+
+
+@dataclass(frozen=True)
+class SearchCursor:
+    context: SearchCursorContext
+    issued_at: int
+    expires_at: int
+    position: int
+    pending_ids: tuple[str, ...] = ()
+    previous_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        issued = _timestamp(self.issued_at, "issued_at")
+        expires = _timestamp(self.expires_at, "expires_at")
+        if expires <= issued:
+            raise SearchCursorError("cursor expiry must be after issuance")
+        if type(self.position) is not int or self.position < 0:
+            raise SearchCursorError("position is invalid")
+        for field, values in (("pending_ids", self.pending_ids), ("previous_ids", self.previous_ids)):
+            if not isinstance(values, tuple) or len(values) > MAX_BATCH_IDS:
+                raise SearchCursorError(f"{field} is invalid")
+            for value in values:
+                _bounded_text(value, field)
+
+    def advance(self, *, position: int, pending_ids: Iterable[str] = (), previous_ids: Iterable[str] = ()) -> "SearchCursor":
+        """Advance without changing issuance or expiry.
+
+        A later page must not extend the original five-minute window.  The
+        owner should call this only after the current observation has been
+        checked and before encoding the next cursor.
+        """
+
+        return SearchCursor(
+            context=self.context,
+            issued_at=self.issued_at,
+            expires_at=self.expires_at,
+            position=position,
+            pending_ids=tuple(pending_ids),
+            previous_ids=tuple(previous_ids),
+        )
+
+
+def _now_seconds(now: int | float | datetime | None) -> int:
+    if now is None:
+        return int(time.time())
+    if isinstance(now, datetime):
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        return int(now.timestamp())
+    if isinstance(now, (int, float)) and now >= 0:
+        return int(now)
+    raise SearchCursorError("now is invalid")
+
+
+class SearchCursorCodec:
+    """Encode and decode a purpose-bound opaque state handle.
+
+    The default state map is intentionally process-local and exists only for
+    this pure contract slice.  Production integration must replace it with an
+    Infra-backed state store so a handle survives a request across instances.
+    The token itself never contains context, offsets, candidate IDs, or JSON.
+    """
+
+    def __init__(self, secret: bytes | str, *, ttl_seconds: int = DEFAULT_TTL_SECONDS, namespace: str = SCHEMA):
+        if isinstance(secret, str):
+            secret = secret.encode("utf-8")
+        if not isinstance(secret, bytes) or not secret:
+            raise ValueError("search cursor secret is required")
+        if type(ttl_seconds) is not int or not 1 <= ttl_seconds <= MAX_TTL_SECONDS:
+            raise ValueError("search cursor TTL is invalid")
+        if not isinstance(namespace, str) or not namespace:
+            raise ValueError("search cursor namespace is required")
+        self._key = hmac.new(secret, namespace.encode("utf-8"), hashlib.sha256).digest()
+        self.ttl_seconds = ttl_seconds
+        self._states: dict[bytes, SearchCursor] = {}
+
+    def issue(
+        self,
+        context: SearchCursorContext,
+        *,
+        position: int = 0,
+        pending_ids: Iterable[str] = (),
+        previous_ids: Iterable[str] = (),
+        now: int | float | datetime | None = None,
+    ) -> str:
+        issued = _now_seconds(now)
+        cursor = SearchCursor(
+            context=context,
+            issued_at=issued,
+            expires_at=issued + self.ttl_seconds,
+            position=position,
+            pending_ids=tuple(pending_ids),
+            previous_ids=tuple(previous_ids),
+        )
+        return self.encode(cursor)
+
+    def encode(self, cursor: SearchCursor) -> str:
+        handle = secrets.token_bytes(_HANDLE_BYTES)
+        self._states[handle] = cursor
+        signature = hmac.new(self._key, handle, hashlib.sha256).digest()
+        token = base64.urlsafe_b64encode(handle + signature).rstrip(b"=").decode("ascii")
+        if len(token) > MAX_TOKEN_LENGTH:
+            raise SearchCursorError("search cursor is too large")
+        return token
+
+    def decode(
+        self,
+        token: str,
+        *,
+        expected: SearchCursorContext,
+        now: int | float | datetime | None = None,
+    ) -> SearchCursor:
+        if not isinstance(token, str) or not 1 <= len(token) <= MAX_TOKEN_LENGTH:
+            raise SearchCursorError("search cursor is invalid")
+        try:
+            padded = token + "=" * (-len(token) % 4)
+            encoded = base64.urlsafe_b64decode(padded.encode("ascii"))
+            if len(encoded) != _HANDLE_BYTES + hashlib.sha256().digest_size:
+                raise SearchCursorError("search cursor is invalid")
+            raw, signature = encoded[:_HANDLE_BYTES], encoded[_HANDLE_BYTES:]
+            expected_signature = hmac.new(self._key, raw, hashlib.sha256).digest()
+            if not hmac.compare_digest(signature, expected_signature):
+                raise SearchCursorError("search cursor is invalid")
+            cursor = self._states.get(raw)
+            if cursor is None:
+                raise SearchCursorError("search cursor is invalid")
+        except SearchCursorError:
+            raise
+        except (ValueError, TypeError, UnicodeError, json.JSONDecodeError):
+            raise SearchCursorError("search cursor is invalid") from None
+
+        current = _now_seconds(now)
+        if current >= cursor.expires_at:
+            self._states.pop(raw, None)
+            raise SearchCursorExpired("search continuation has expired")
+        if cursor.issued_at > current:
+            raise SearchCursorError("search cursor is invalid")
+        if cursor.context != expected:
+            raise SearchCursorChanged("search observation or request context changed")
+        return cursor

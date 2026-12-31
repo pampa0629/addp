@@ -1,0 +1,115 @@
+import base64
+import unittest
+from datetime import datetime, timezone
+
+from search_cursor import (
+    SearchCursorChanged,
+    SearchCursorCodec,
+    SearchCursorContext,
+    SearchCursorError,
+    SearchCursorExpired,
+)
+
+
+def context(**overrides):
+    values = {
+        "principal": 11,
+        "tenant": 7,
+        "membership": 21,
+        "scope": "library",
+        "library": 9,
+        "limit": 20,
+        "query": "energy storage",
+        "search_revision": "index-42",
+        "sort": "relevance,id",
+        "observation_tag": "obs-abc",
+        "engine": 4,
+        "model_revision": "model-3",
+        "run_id": "run-1",
+    }
+    values.update(overrides)
+    return SearchCursorContext.from_query(**values)
+
+
+class TestSearchCursor(unittest.TestCase):
+    def test_round_trip_binds_context_without_query_text(self):
+        codec = SearchCursorCodec("private deployment key")
+        token = codec.issue(context(), position=17, pending_ids=["a_1"], previous_ids=["b_2"], now=100)
+        cursor = codec.decode(token, expected=context(), now=101)
+
+        self.assertEqual(cursor.position, 17)
+        self.assertEqual(cursor.pending_ids, ("a_1",))
+        self.assertEqual(cursor.previous_ids, ("b_2",))
+        raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
+        self.assertNotIn(b"energy storage", raw)
+        self.assertNotIn(b"schema", raw)
+        self.assertEqual(len(raw), 64)
+        self.assertEqual(cursor.expires_at, 400)
+
+    def test_query_membership_observation_and_revision_changes_reject(self):
+        codec = SearchCursorCodec("private deployment key")
+        token = codec.issue(context(), now=100)
+        for changed in (
+            {"query": "different"},
+            {"filters": {"format": "markdown"}},
+            {"limit": 10},
+            {"membership": 22},
+            {"observation_tag": "obs-new"},
+            {"search_revision": "index-43"},
+            {"model_revision": "model-4"},
+            {"sort": "id"},
+        ):
+            with self.subTest(changed=changed):
+                with self.assertRaises(SearchCursorChanged):
+                    codec.decode(token, expected=context(**changed), now=101)
+
+    def test_tenant_context_cannot_carry_library(self):
+        with self.assertRaises(SearchCursorError):
+            context(scope="tenant")
+        tenant = context(scope="tenant", library=None)
+        self.assertIsNone(tenant.library)
+
+    def test_expiry_is_distinct_and_not_extended_by_advance(self):
+        codec = SearchCursorCodec("private deployment key")
+        token = codec.issue(context(), now=100)
+        cursor = codec.decode(token, expected=context(), now=399)
+        advanced = cursor.advance(position=20)
+        next_token = codec.encode(advanced)
+        with self.assertRaises(SearchCursorExpired):
+            codec.decode(next_token, expected=context(), now=400)
+        with self.assertRaises(SearchCursorExpired):
+            codec.decode(token, expected=context(), now=400)
+
+    def test_tampering_and_wrong_key_are_rejected(self):
+        codec = SearchCursorCodec("private deployment key")
+        token = codec.issue(context(), now=100)
+        replacement = "A" if token[-1] != "A" else "B"
+        tampered = token[:-1] + replacement
+        for candidate, decoder in ((tampered, codec), (token, SearchCursorCodec("other key"))):
+            with self.subTest(candidate=candidate == tampered):
+                with self.assertRaises(SearchCursorError):
+                    decoder.decode(candidate, expected=context(), now=101)
+
+    def test_handle_is_not_accepted_by_another_codec_instance(self):
+        token = SearchCursorCodec("private deployment key").issue(context(), now=100)
+        with self.assertRaises(SearchCursorError):
+            SearchCursorCodec("private deployment key").decode(token, expected=context(), now=101)
+
+    def test_future_issued_cursor_and_malformed_payload_fail_closed(self):
+        codec = SearchCursorCodec("private deployment key")
+        token = codec.issue(context(), now=datetime(2030, 1, 1, tzinfo=timezone.utc))
+        with self.assertRaises(SearchCursorError):
+            codec.decode(token, expected=context(), now=datetime(2029, 12, 31, tzinfo=timezone.utc))
+        for bad in ("", "not-base64", "AA"):
+            with self.assertRaises(SearchCursorError):
+                codec.decode(bad, expected=context(), now=100)
+
+    def test_ttl_cannot_be_extended_or_configured_above_contract(self):
+        with self.assertRaises(ValueError):
+            SearchCursorCodec("key", ttl_seconds=301)
+        with self.assertRaises(ValueError):
+            SearchCursorCodec("key", ttl_seconds=0)
+
+
+if __name__ == "__main__":
+    unittest.main()
