@@ -297,6 +297,24 @@ class TestLibrarySearchContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0].citation.generation, authorized)
 
+    async def test_all_stale_source_boundaries_return_empty_without_unavailable_error(self):
+        first = uuid4()
+        second = uuid4()
+        db = _Database(first, _parts(), ((second, _parts()),))
+        index = _Index([f"{first.hex}_0", f"{second.hex}_0"])
+        access = _Access("a" * 64)
+
+        async def check_source_read(doc, source_format):
+            access.source_checks += 1
+            raise SourceAuthorizationBoundaryChanged
+
+        access.check_source_read = check_source_read
+        hits = await Knowledge(db, None, None, "", index).search_library(access, 1, 9, "query")
+
+        self.assertEqual(hits, [])
+        self.assertEqual(access.source_checks, 2)
+        self.assertFalse(any(statement.startswith("SELECT parts FROM") for statement in db.statements))
+
     async def test_library_search_fetches_only_index_candidates_from_database(self):
         generation = uuid4()
         unrelated = uuid4()
