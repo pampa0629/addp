@@ -25,7 +25,7 @@ def _crown_height(area, properties):
 
 
 def _settings(options):
-    if not isinstance(options, dict) or options.keys() - {"height_m", "height_field", "height_strategy", "min_area_m2", "trunk_radius_m", "segments"}:
+    if not isinstance(options, dict) or options.keys() - {"height_m", "height_field", "height_strategy", "min_area_m2", "max_area_m2", "trunk_radius_m", "segments"}:
         raise ValueError("Invalid tree options")
     field = options.get("height_field", "")
     if not isinstance(field, str):
@@ -39,6 +39,7 @@ def _settings(options):
         raise ValueError("height_field requires height_strategy=attribute")
     height = _number(options.get("height_m", 6), "height_m")
     minimum = _number(options.get("min_area_m2", 0), "min_area_m2", positive=False)
+    maximum = _number(options.get("max_area_m2", 120), "max_area_m2", positive=False)
     trunk = _number(options.get("trunk_radius_m", 0.12), "trunk_radius_m")
     segments = options.get("segments", 8)
     if type(segments) is not int or not 6 <= segments <= 16:
@@ -49,7 +50,7 @@ def _settings(options):
             return _number(properties.get(field), "tree height")
         return height
 
-    return resolve, minimum, trunk, segments, strategy
+    return resolve, minimum, maximum, trunk, segments, strategy
 
 
 def _crown_axes(shape):
@@ -149,7 +150,7 @@ def _foliage(cx, cy, radius, height, trunk_radius, segments, stretch, angle, pha
 
 
 def build_scene(path: Path, options: dict):
-    resolve_height, minimum, trunk_radius, segments, height_strategy = _settings(options)
+    resolve_height, minimum, maximum, trunk_radius, segments, height_strategy = _settings(options)
     try:
         features, frame, local, areas = read_polygons(path)
         geometry_source = "polygon"
@@ -191,8 +192,13 @@ def build_scene(path: Path, options: dict):
 
     east, north = frame["origin_m"]
     count = 0
+    ground_cover_filtered = 0
     for i, (feature, shape, area) in enumerate(zip(features, local, areas)):
         if area < minimum:
+            continue
+        compactness = 4 * math.pi * float(area) / max(shape.length * shape.length, 1e-9)
+        if maximum and (area > maximum or (area > 36 and compactness < 0.42)):
+            ground_cover_filtered += 1
             continue
         properties = feature.get("properties") or {}
         if not isinstance(properties, dict):
@@ -227,6 +233,8 @@ def build_scene(path: Path, options: dict):
         doc['scenes'][0]['nodes'].append(node)
         count += 1
     if not count:
-        raise ValueError("No tree features meet the minimum area")
+        raise ValueError("No tree features meet the area and ground-cover filters")
     doc['buffers'] = [dict(byteLength=len(binary))]
-    return doc, bytes(binary), dict(**frame, input_count=len(features), tree_count=count)
+    return doc, bytes(binary), dict(**frame, input_count=len(features), tree_count=count,
+                                 ground_cover_filtered_count=ground_cover_filtered,
+                                 ground_cover_max_area_m2=maximum)
