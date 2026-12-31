@@ -9,6 +9,7 @@ import (
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/datatype"
 	plugin "github.com/addp/common/engine/plugin"
+	gitplugin "github.com/addp/common/engine/plugins/git"
 	"github.com/addp/system/internal/engineaccess"
 	"github.com/addp/system/internal/models"
 )
@@ -274,6 +275,28 @@ func TestHDFSIndependentFileGrant(t *testing.T) {
 	}
 	if _, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, plugin.FileItemPath(39, "other/orders.csv"), proof); err == nil {
 		t.Fatal("FTP accepted sibling")
+	}
+}
+
+func TestGitIndependentFileGrant(t *testing.T) {
+	tenant := uint(7)
+	engine := &models.Engine{ID: 49, TenantID: &tenant, EngineType: "git", LifecycleState: models.EngineLifecycleActive, Version: 25}
+	target := gitplugin.FilePath(gitplugin.RefPath(engine.ID, []string{"pampa0629"}, "gischain", gitplugin.KindBranch, "main"), "README.md")
+	entry := &plugin.EngineCatalogEntry{Path: target, Term: gitplugin.TermFile, Kind: gitplugin.KindFile, Role: plugin.EngineCatalogRoleLeaf}
+	verifier := &IndependentGrantTargetVerifier{engines: independentEngineLookup{engine: engine}, resolve: func(context.Context, *models.Engine, plugin.EngineCatalogPath) (*plugin.EngineCatalogEntry, error) {
+		return entry, nil
+	}}
+	if v, err := verifier.VerifyIndependentReadTarget(t.Context(), int64(tenant), target, engineaccess.IndependentReadIdentity{}); err != nil || v != engine.Version {
+		t.Fatalf("Git exact file: %d %v", v, err)
+	}
+	entry.Path = gitplugin.FilePath(gitplugin.RefPath(engine.ID, []string{"pampa0629"}, "gischain", gitplugin.KindBranch, "main"), "doc/README.md")
+	if _, err := verifier.VerifyIndependentReadTarget(t.Context(), int64(tenant), target, engineaccess.IndependentReadIdentity{}); !errors.Is(err, commonapi.ErrBadRequest) {
+		t.Fatalf("Git path substitution accepted: %v", err)
+	}
+	entry.Path = target
+	entry.Role = plugin.EngineCatalogRoleBranch
+	if _, err := verifier.VerifyIndependentReadTarget(t.Context(), int64(tenant), target, engineaccess.IndependentReadIdentity{}); !errors.Is(err, commonapi.ErrBadRequest) {
+		t.Fatalf("Git branch entry accepted: %v", err)
 	}
 }
 

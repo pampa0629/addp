@@ -77,7 +77,10 @@ func (v *IndependentGrantTargetVerifier) VerifyIndependentReadTarget(ctx context
 	} else if identity.FileComposition.SingleTableFile() != (engine.EngineType == "hdfs") {
 		return 0, commonapi.ErrForbidden
 	}
-	fileCandidate := engine.EngineType == "hdfs" || engine.EngineType == "ftp" || engine.EngineType == "nfs" || objectEngine
+	// Git files are independently readable catalog leaves. Their immutable
+	// repository/ref/path identity is already carried by the catalog path and
+	// verified by the live provider resolution below.
+	fileCandidate := engine.EngineType == "git" || engine.EngineType == "hdfs" || engine.EngineType == "ftp" || engine.EngineType == "nfs" || objectEngine
 	if file && (!fileCandidate ||
 		objectEngine != (path.Segments[len(path.Segments)-1].Term == engineplugin.EngineCatalogTermObject)) {
 		return 0, commonapi.ErrForbidden
