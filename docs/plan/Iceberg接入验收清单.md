@@ -28,6 +28,10 @@ Iceberg 表、DataItem、表 UUID 和快照是独立事实。空表、字段改�
 
 Polaris、专用 PostgreSQL 和 MinIO 使用 ARM64 镜像及持久卷，重启后原表、UUID、快照和样本一致。
 
+#### 五服务统一换载后的版本复核
+
+本轮由 PR 合并会话按标准生命周期入口统一换载，五个 ADDP 服务均回读同一主线提交 `a570a4ecf71958d20429fca42528c1aa87eea6e4`，并保持 `ready`。Gateway 8000 的 `system_registry_snapshot` 为 `ready`，System 8180、Manager 8081、Meta 8082、Develop 8185 均为 `ready`，Manager、Meta、Develop 的 `registration_state` 为 `registered`。换载初期 Manager 和 Meta 短暂不可用，22:32:29 已恢复并与其他服务一致。此次只核对运行版本和注册状态，没有修改业务数据或授权。
+
 #### Business 容器重启策略
 
 Polaris/专用 PostgreSQL 使用 `unless-stopped`。显式停止后不假定自动恢复，按启动入口恢复并读取原 warehouse；旧默认恢复路径已停用。
@@ -36,11 +40,11 @@ Polaris/专用 PostgreSQL 使用 `unless-stopped`。显式停止后不假定自�
 
 | 项目 | 结果 | 证据与缺口 |
 |---|---|---|
-| 服务版本 | 已核对 | Gateway、System、Meta、Manager、Develop 与 Polaris/MinIO 均健康，ADDP 主线 `9f4a61182527458c845c150f324f7bb1ced7f2f6`；本轮未重启服务。 |
+| 服务版本 | 已核对 | 五个 ADDP 服务均为 `a570a4ecf71958d20429fca42528c1aa87eea6e4`，全部 `ready`，Gateway 注册快照为 `ready`，Manager、Meta、Develop 已注册。Polaris/MinIO 保持健康。 |
 | Polaris/MinIO 样表 | 已核对 | `science/projection_sample` 为三列 `station`、`reading`、`quality`，3 条记录，表 UUID `4dba380d-9013-42c9-b3ff-3efa16589c96`；`science/observations` 为单列 41 行，UUID `c49115b7-9523-410a-b92a-405b4910d4c9`。 |
 | Meta 扫描 | 已通过 | `science` 深扫成功，执行 UUID `9d867480-80f9-4fe2-915b-c323d8fc4fa3`，状态 success，100%，耗时 833ms。 |
 | System 精确授权 | 已通过 | System 为 `ADDP 权限验收账号` 对 `science/observations` 签发精确 DataItem `read` Grant，长期有效直到撤销，原因为本机 IS NULL 预览联验。 |
-| Manager、DuckDB、Spark 普通账号读取 | 待补 | 当前浏览器只有管理员会话，普通验收账号密码不在仓库或本机环境中，不能提取或重置。管理员页面隐藏 Iceberg 是无该账号 Grant 时的预期结果。未把管理员页面、历史 Hosted 或本机 Polaris API 读回冒充普通账号内容验收。 |
+| Manager、DuckDB、Spark 普通账号读取 | 待补 | 统一换载后仍只有管理员会话，普通验收账号没有可复用的浏览器会话或本机标准夹具令牌，不能提取或重置凭据。管理员页面隐藏 Iceberg 是无该账号 Grant 时的预期结果。未把管理员页面、历史 Hosted 或本机 Polaris API 读回冒充普通账号内容验收。 |
 | IS NULL、空结果、撤权后 403 | 未执行 | 依赖普通账号登录和 Console 读取链路。下一步应在获得既有普通账号会话后，先复验 Manager，再分别通过 Develop Console 运行 DuckDB/Spark `IS NULL` 与空结果查询，撤销同一 DataItem Grant 后验证原游标和新交付返回 HTTP 403，最后按原授权恢复或清理临时 Grant。 |
 
 #### Docker Desktop 重启后的自动恢复复验
