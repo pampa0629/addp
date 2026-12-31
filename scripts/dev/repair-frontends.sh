@@ -8,6 +8,25 @@ FRONTEND_BIND_HOST="${FRONTEND_BIND_HOST:-127.0.0.1}"
 FRONTEND_HEALTH_HOST="${FRONTEND_HEALTH_HOST:-127.0.0.1}"
 MAX_WAIT="${ADDP_FRONTEND_REPAIR_TIMEOUT:-30}"
 
+show_usage() {
+  echo "用法: $0 [--help]"
+  echo "说明: 只补起 manifest 中缺失且未被占用的前端，不停止现有进程。"
+}
+
+if [ "$#" -gt 0 ]; then
+  case "$1" in
+    -h|--help)
+      show_usage
+      exit 0
+      ;;
+    *)
+      echo "未知参数: $1" >&2
+      show_usage >&2
+      exit 2
+      ;;
+  esac
+fi
+
 source "${SCRIPT_DIR}/node-dependencies.sh"
 if [ -f "${ROOT_DIR}/.dev-state/ports.env" ]; then
   # shellcheck disable=SC1091
@@ -49,7 +68,7 @@ start_one() {
   (
     cd "${ROOT_DIR}/${directory}"
     addp_clear_node_service_credentials || exit 1
-    npm run dev -- --host "$FRONTEND_BIND_HOST" --port "$port" --strictPort \
+    exec nohup npm run dev -- --host "$FRONTEND_BIND_HOST" --port "$port" --strictPort \
       < /dev/null > "${ROOT_DIR}/logs/${name}-frontend.log" 2>&1
   ) &
   pid=$!
