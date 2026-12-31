@@ -146,7 +146,8 @@ func (p *fileCatalogPreviewProvider) previewFile(
 	ctxTimeout, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	meta, err := getFileCatalogPreviewStorageFacts(ctxTimeout, factsProvider, connInfo, engine, filePath)
+	targetPath := fileCatalogTargetPath(req, engine.ID, filePath)
+	meta, err := getFileCatalogPreviewStorageFacts(ctxTimeout, factsProvider, connInfo, targetPath, filePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to stat file: %w", err)
 	}
@@ -199,7 +200,7 @@ func (p *fileCatalogPreviewProvider) previewFile(
 		if handler != nil {
 			if streamHandler, ok := handler.(objectcontent.StreamableContentHandler); ok {
 				streamer := func() (io.ReadCloser, error) {
-					return openFileCatalogContent(ctxTimeout, contentReader, connInfo, engine.ID, filePath)
+					return openFileCatalogContentAtPath(ctxTimeout, contentReader, connInfo, targetPath)
 				}
 				content, truncated, err := streamHandler.HandleStream(ctx, contentReq, streamer)
 				if err != nil {
@@ -217,7 +218,7 @@ func (p *fileCatalogPreviewProvider) previewFile(
 					if limit <= 0 {
 						limit = maxTextPreviewBytes
 					}
-					rc, err := openFileCatalogContent(ctxTimeout, contentReader, connInfo, engine.ID, filePath)
+					rc, err := openFileCatalogContentAtPath(ctxTimeout, contentReader, connInfo, targetPath)
 					if err != nil {
 						return nil, false, err
 					}
@@ -277,8 +278,12 @@ func verifiedStorageItemLocator(locator string, engineID uint) (string, *resourc
 }
 
 func openFileCatalogContent(ctx context.Context, contentReader plugin.ContentReadableProvider, connInfo plugin.ConnectionInfo, engineID uint, path string) (io.ReadCloser, error) {
+	return openFileCatalogContentAtPath(ctx, contentReader, connInfo, plugin.FileItemPath(engineID, path))
+}
+
+func openFileCatalogContentAtPath(ctx context.Context, contentReader plugin.ContentReadableProvider, connInfo plugin.ConnectionInfo, target plugin.EngineCatalogPath) (io.ReadCloser, error) {
 	if contentReader != nil {
-		return contentReader.OpenContent(ctx, connInfo, plugin.FileItemPath(engineID, path), plugin.ReadOptions{})
+		return contentReader.OpenContent(ctx, connInfo, target, plugin.ReadOptions{})
 	}
 	return nil, fs.ErrNotExist
 }
@@ -307,15 +312,29 @@ func listFileCatalogPreviewChildren(ctx context.Context, catalogProvider plugin.
 	return children, nil
 }
 
-func getFileCatalogPreviewStorageFacts(ctx context.Context, factsProvider plugin.EngineCatalogFactsProvider, connInfo plugin.ConnectionInfo, engine *commonModels.Engine, path string) (*plugin.StorageObjectFacts, error) {
+func getFileCatalogPreviewStorageFacts(ctx context.Context, factsProvider plugin.EngineCatalogFactsProvider, connInfo plugin.ConnectionInfo, target plugin.EngineCatalogPath, fallbackPath string) (*plugin.StorageObjectFacts, error) {
 	if factsProvider == nil {
 		return nil, fs.ErrNotExist
 	}
-	item, err := factsProvider.DescribeEngineCatalogFacts(ctx, connInfo, plugin.FileItemPath(engine.ID, path), plugin.EngineCatalogFactsOptions{})
+	item, err := factsProvider.DescribeEngineCatalogFacts(ctx, connInfo, target, plugin.EngineCatalogFactsOptions{})
 	if err != nil {
 		return nil, err
 	}
-	return resourceutil.EngineCatalogFactsToStorageObjectFacts(item, path), nil
+	return resourceutil.EngineCatalogFactsToStorageObjectFacts(item, fallbackPath), nil
+}
+
+// fileCatalogTargetPath keeps provider-specific service catalog segments such
+// as Git repository and ref kinds. The generic FileItemPath loses those
+// segments and points the provider at a different resource.
+func fileCatalogTargetPath(req *PreviewRequest, engineID uint, fallbackPath string) plugin.EngineCatalogPath {
+	if req != nil && req.ProviderPath.EngineID == engineID && req.ProviderPath.Version == plugin.EngineCatalogPathVersion && len(req.ProviderPath.Segments) > 1 {
+		root := req.ProviderPath.Segments[0]
+		leaf := req.ProviderPath.Segments[len(req.ProviderPath.Segments)-1]
+		if root.Term == plugin.EngineCatalogTermService && leaf.Term == plugin.EngineCatalogTermFile && leaf.Kind == plugin.EngineCatalogKindFile {
+			return req.ProviderPath
+		}
+	}
+	return plugin.FileItemPath(engineID, fallbackPath)
 }
 
 // nfsPhysicalPath 将 locator 的 schema/table 转换为 NFS 绝对路径

@@ -7,11 +7,13 @@ import (
 	"io"
 	"math"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/addp/common/engine/plugin"
+	gitplugin "github.com/addp/common/engine/plugins/git"
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/format"
 	commonJSON "github.com/addp/common/jsonmap"
@@ -42,6 +44,58 @@ func TestNFSPhysicalPath(t *testing.T) {
 				t.Fatalf("nfsPhysicalPath(%q, %q) = %q, want %q", tt.schema, tt.table, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestFileCatalogTargetPathPreservesGitProviderPath(t *testing.T) {
+	providerPath := gitplugin.FilePath(gitplugin.RefPath(49, []string{"pampa0629"}, "gischain", gitplugin.KindBranch, "main"), "README.md")
+	request := &PreviewRequest{
+		Engine:       &models.Engine{EngineType: gitplugin.Type, ID: 49},
+		ProviderPath: providerPath,
+	}
+	if got := fileCatalogTargetPath(request, 49, "pampa0629/gischain/main/README.md"); !reflect.DeepEqual(got, providerPath) {
+		t.Fatalf("Git target path = %#v, want %#v", got, providerPath)
+	}
+
+	nfs := &PreviewRequest{Engine: &models.Engine{EngineType: "nfs", ID: 7}}
+	wantNFS := plugin.FileItemPath(7, "datasets/readme.md")
+	if got := fileCatalogTargetPath(nfs, 7, "datasets/readme.md"); !reflect.DeepEqual(got, wantNFS) {
+		t.Fatalf("NFS target path = %#v, want %#v", got, wantNFS)
+	}
+}
+
+func TestFileCatalogPreviewReadsGitFileWithStructuredProviderPath(t *testing.T) {
+	previous, previousErr := plugin.Get(gitplugin.Type)
+	enginePlugin := &recordingFileCatalogPreviewPlugin{engineType: gitplugin.Type, contentType: "text/plain", content: []byte("hello from git\n")}
+	plugin.Register(enginePlugin)
+	defer func() {
+		if previousErr == nil {
+			plugin.Register(previous)
+			return
+		}
+		plugin.Unregister(enginePlugin.Type())
+	}()
+
+	providerPath := gitplugin.FilePath(gitplugin.RefPath(49, []string{"pampa0629"}, "gischain", gitplugin.KindBranch, "main"), "README.md")
+	provider := NewFileCatalogPreviewProvider(nil, objectcontent.NewObjectContentRegistry())
+	objectcontent.LoadObjectContentPlugins(provider.(*fileCatalogPreviewProvider).content, "../../plugins")
+	preview, err := provider.Preview(context.Background(), &PreviewRequest{
+		Engine:       &models.Engine{EngineType: gitplugin.Type, ID: 49},
+		Locator:      "addp://engine/49/path/pampa0629/gischain/main/README.md?type=file&item_id=50005",
+		Schema:       "pampa0629",
+		Table:        "gischain/main/README.md",
+		ProviderPath: providerPath,
+		ItemType:     "file",
+		Attributes:   map[string]interface{}{"item": map[string]interface{}{"data_type": "document", "format": "markdown", "layout": "single"}},
+	})
+	if err != nil {
+		t.Fatalf("Preview() error = %v", err)
+	}
+	if preview.Object == nil || preview.Object.Content == nil {
+		t.Fatalf("Git file content = %#v, want a content preview", preview.Object)
+	}
+	if !reflect.DeepEqual(enginePlugin.describedItemPath, providerPath) || !reflect.DeepEqual(enginePlugin.openedContentPath, providerPath) {
+		t.Fatalf("provider paths describe=%#v open=%#v, want %#v", enginePlugin.describedItemPath, enginePlugin.openedContentPath, providerPath)
 	}
 }
 
@@ -770,6 +824,7 @@ type recordingFileCatalogPreviewPlugin struct {
 	sizeBytes         int64
 	expectedPath      string
 	content           []byte
+	openedContentPath plugin.EngineCatalogPath
 }
 
 func (p *recordingFileCatalogPreviewPlugin) Type() string         { return p.engineType }
@@ -827,8 +882,9 @@ func (p *recordingFileCatalogPreviewPlugin) DescribeEngineCatalogFacts(_ context
 		UpdatedAt: &now,
 	}, nil
 }
-func (p *recordingFileCatalogPreviewPlugin) OpenContent(context.Context, plugin.ConnectionInfo, plugin.EngineCatalogPath, plugin.ReadOptions) (io.ReadCloser, error) {
+func (p *recordingFileCatalogPreviewPlugin) OpenContent(_ context.Context, _ plugin.ConnectionInfo, path plugin.EngineCatalogPath, _ plugin.ReadOptions) (io.ReadCloser, error) {
 	p.openContentCalls++
+	p.openedContentPath = path
 	if len(p.content) > 0 {
 		return io.NopCloser(strings.NewReader(string(p.content))), nil
 	}
