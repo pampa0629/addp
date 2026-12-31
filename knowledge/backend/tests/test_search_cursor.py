@@ -120,6 +120,22 @@ class TestSearchCursor(unittest.TestCase):
         self.assertEqual(advanced.position, 5)
         self.assertEqual(advanced.previous_ids, ("doc-1", "doc-2"))
 
+    def test_instances_can_share_an_injected_store(self):
+        store = MemorySearchCursorStateStore()
+        issuer = SearchCursorCodec("key", store=store)
+        reader = SearchCursorCodec("key", store=store)
+        token = issuer.issue(context(), position=8, now=100)
+        self.assertEqual(reader.decode(token, expected=context(), now=101).position, 8)
+
+    def test_expiry_removes_state_from_the_store(self):
+        store = MemorySearchCursorStateStore()
+        codec = SearchCursorCodec("key", store=store)
+        token = codec.issue(context(), now=100)
+        with self.assertRaises(SearchCursorExpired):
+            codec.decode(token, expected=context(), now=400)
+        with self.assertRaises(SearchCursorError):
+            codec.decode(token, expected=context(), now=101)
+
     def test_state_store_is_explicit_and_bounded(self):
         with self.assertRaises(TypeError):
             SearchCursorCodec("key")
