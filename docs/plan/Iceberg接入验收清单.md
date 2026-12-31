@@ -32,6 +32,17 @@ Polaris、专用 PostgreSQL 和 MinIO 使用 ARM64 镜像及持久卷，重启�
 
 Polaris/专用 PostgreSQL 使用 `unless-stopped`。显式停止后不假定自动恢复，按启动入口恢复并读取原 warehouse；旧默认恢复路径已停用。
 
+### 本轮 IS NULL 本机联验（普通账号边界）
+
+| 项目 | 结果 | 证据与缺口 |
+|---|---|---|
+| 服务版本 | 已核对 | Gateway、System、Meta、Manager、Develop 与 Polaris/MinIO 均健康，ADDP 主线 `9f4a61182527458c845c150f324f7bb1ced7f2f6`；本轮未重启服务。 |
+| Polaris/MinIO 样表 | 已核对 | `science/projection_sample` 为三列 `station`、`reading`、`quality`，3 条记录，表 UUID `4dba380d-9013-42c9-b3ff-3efa16589c96`；`science/observations` 为单列 41 行，UUID `c49115b7-9523-410a-b92a-405b4910d4c9`。 |
+| Meta 扫描 | 已通过 | `science` 深扫成功，执行 UUID `9d867480-80f9-4fe2-915b-c323d8fc4fa3`，状态 success，100%，耗时 833ms。 |
+| System 精确授权 | 已通过 | System 为 `ADDP 权限验收账号` 对 `science/observations` 签发精确 DataItem `read` Grant，长期有效直到撤销，原因为本机 IS NULL 预览联验。 |
+| Manager、DuckDB、Spark 普通账号读取 | 待补 | 当前浏览器只有管理员会话，普通验收账号密码不在仓库或本机环境中，不能提取或重置。管理员页面隐藏 Iceberg 是无该账号 Grant 时的预期结果。未把管理员页面、历史 Hosted 或本机 Polaris API 读回冒充普通账号内容验收。 |
+| IS NULL、空结果、撤权后 403 | 未执行 | 依赖普通账号登录和 Console 读取链路。下一步应在获得既有普通账号会话后，先复验 Manager，再分别通过 Develop Console 运行 DuckDB/Spark `IS NULL` 与空结果查询，撤销同一 DataItem Grant 后验证原游标和新交付返回 HTTP 403，最后按原授权恢复或清理临时 Grant。 |
+
 #### Docker Desktop 重启后的自动恢复复验
 
 已观察 MinIO、Polaris 和专用 PostgreSQL 按策略恢复并从原 warehouse 读回表。此次只验证服务恢复和持久性，未重跑普通用户撤权、预览或 Hosted。
