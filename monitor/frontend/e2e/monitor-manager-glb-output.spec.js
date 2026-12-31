@@ -136,7 +136,14 @@ async function installBackend(page) {
               frontend_renderer: 'model_3d',
               preview_material: 'url',
               url: '/api/v1/manager/storage-stream?' + new URLSearchParams({ locator: resolvedLocator, storage_ref: outputPath }),
-              metadata: { format: 'glb', vertices: 2426, triangles: 398 }
+              metadata: {
+                format: 'glb',
+                model_3d: {
+                  model_kind: 'mesh_scene',
+                  vertex_count: 2426,
+                  triangle_count: 398
+                }
+              }
             }
           },
           item_meta: { id: itemID, full_name: outputPath }
@@ -160,10 +167,19 @@ test('Monitor output opens the path locator, resolves Meta item_id, and renders 
   const monitorOrigin = browserTestOrigin('monitor')
   await page.goto(`${monitorOrigin}/executions?execution_id=${executionID}`)
 
+  const executionRows = page.locator('.execution-list .el-table__body-wrapper tbody tr')
+  await expect(executionRows).toHaveCount(1)
+  await expect(executionRows.first()).toContainText(taskName)
+  await expect(executionRows.first()).toContainText('develop')
+  await expect(executionRows.first()).toContainText('成功')
+  const listCall = backend.calls.find(call => call.path === '/api/v1/monitor/executions')
+  expect(listCall?.query.execution_id).toBe(executionID)
+
   const outputCard = page.locator('article.execution-lineage__card[data-lineage-direction="output"]')
     .filter({ hasText: outputName })
   await expect(outputCard).toHaveCount(1)
   await expect(outputCard).toHaveAttribute('data-resource-locator', outputLocator)
+  await expect(page.locator('.execution-detail-identity code')).toHaveText(executionID)
   const outputButton = outputCard.getByRole('button', { name: '在数据探查中查看', exact: true })
   await expect(outputButton).toHaveCount(1)
   await outputButton.click()
@@ -173,6 +189,10 @@ test('Monitor output opens the path locator, resolves Meta item_id, and renders 
   const managerFrame = page.frameLocator('iframe.module-iframe')
   await expect(page.locator('iframe.module-iframe')).toHaveAttribute('src', new RegExp('/module-ui/manager/data-explorer\\?locator='))
   await expect(managerFrame.locator('.model-preview canvas')).toBeVisible()
+  await expect(managerFrame.locator('.model-preview .three-status')).toHaveCount(0)
+  await expect(managerFrame.locator('.model-preview .three-summary')).toContainText('Kind: mesh_scene')
+  await expect(managerFrame.locator('.model-preview .three-summary')).toContainText('Vertices: 2,426')
+  await expect(managerFrame.locator('.model-preview .three-summary')).toContainText('Triangles: 398')
   await expect(managerFrame.locator('.explorer-node-label__text').filter({ hasText: outputName })).toBeVisible()
 
   const managerFrameURL = new URL(page.frames().find(frame => frame.url().includes('/module-ui/manager/'))?.url() || '')
