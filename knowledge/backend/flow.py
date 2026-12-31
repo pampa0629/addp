@@ -49,6 +49,13 @@ class Hit:
     location: dict
 
 
+@dataclass(frozen=True)
+class SearchScopePage:
+    hits: list[Hit]
+    next_offset: int
+    exhausted: bool
+
+
 class Active(NamedTuple):
     generation: UUID
     digest: str
@@ -474,7 +481,8 @@ class Knowledge:
         source_format: str | None = None,
         directory: int | None = None,
         status: str | None = None,
-    ) -> list[Hit]:
+        return_state: bool = False,
+    ) -> list[Hit] | SearchScopePage:
         """Search active generations and recheck each source grant."""
         if type(limit) is not int or not 1 <= limit <= 20:
             raise ValueError("search limit exceeded")
@@ -512,6 +520,7 @@ class Knowledge:
         source_denied = False
         seen: set[str] = set()
         page_size = limit
+        exhausted = False
         while len(hits) < page_size:
             ids = await (
                 self.index.search_tenant(tenant, query, page_size, offset)
@@ -519,6 +528,7 @@ class Knowledge:
                 else self.index.search_library(tenant, library, query, page_size, offset)
             )
             if not ids:
+                exhausted = True
                 break
             offset += len(ids)
             candidate_generations: list[UUID] = []
@@ -665,6 +675,7 @@ class Knowledge:
                 if len(hits) >= page_size:
                     break
             if len(ids) < page_size:
+                exhausted = True
                 break
 
         # Recheck every generation immediately before delivery. Meta remains the
@@ -711,6 +722,8 @@ class Knowledge:
             from source import SourceAuthorizationRequired
 
             raise SourceAuthorizationRequired
+        if return_state:
+            return SearchScopePage(result, offset, exhausted)
         return result
 
     async def search_revision(
@@ -757,6 +770,42 @@ class Knowledge:
             ((str(generation), digest, source_format) for generation, digest, source_format in rows),
             sort="relevance,id",
         )
+
+    async def search_library_page(
+        self,
+        access: Access,
+        tenant: int,
+        library: int,
+        query: str,
+        limit: int = 20,
+        offset: int = 0,
+        source_format: str | None = None,
+        directory: int | None = None,
+        status: str | None = None,
+    ) -> SearchScopePage:
+        result = await self._search_scope(
+            access, tenant, library, query, limit, offset, source_format, directory, status,
+            return_state=True,
+        )
+        assert isinstance(result, SearchScopePage)
+        return result
+
+    async def search_tenant_page(
+        self,
+        access: Access,
+        tenant: int,
+        query: str,
+        limit: int = 20,
+        offset: int = 0,
+        source_format: str | None = None,
+        status: str | None = None,
+    ) -> SearchScopePage:
+        result = await self._search_scope(
+            access, tenant, None, query, limit, offset, source_format, None, status,
+            return_state=True,
+        )
+        assert isinstance(result, SearchScopePage)
+        return result
 
     async def search_library(
         self,
