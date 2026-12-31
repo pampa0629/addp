@@ -664,7 +664,14 @@ func (h *ExplorerHandler) streamStorageTarget(c *gin.Context, target *service.St
 		commonAPI.NoStore(c)
 		credential = nativeResourceCredential(c)
 	}
-	if tenantID == nil || managerprotection.RequireUnmanagedDataItem(c.Request.Context(), h.protectionStore, *tenantID, target.ItemFingerprint, time.Now().UTC()) != nil {
+	if tenantID == nil {
+		protectionRequired(c)
+		return
+	}
+	now := time.Now().UTC()
+	protectionErr := managerprotection.RequireUnmanagedDataItemDetailed(c.Request.Context(), h.protectionStore, *tenantID, target.ItemFingerprint, now)
+	if protectionErr != nil && (!managerprotection.IsManagedReadUnsupported(protectionErr) ||
+		!managerprotection.AllowOfflineModel3DPreview(h.protectionStore, *tenantID, target.ItemFingerprint, target.HasOfflineModel3DPreviewPolicy(), now)) {
 		protectionRequired(c)
 		return
 	}

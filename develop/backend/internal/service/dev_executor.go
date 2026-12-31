@@ -684,6 +684,9 @@ func workflowExecutionOutputs(targets []WorkflowProducedTarget) commonModels.JSO
 		if target.WriteMode != "" {
 			resource["write_mode"] = target.WriteMode
 		}
+		if target.PreviewPolicy != "" {
+			resource["preview_policy"] = target.PreviewPolicy
+		}
 		if target.TileKey != "" {
 			node, ok := outputs[target.TaskID].(map[string]interface{})
 			if !ok {

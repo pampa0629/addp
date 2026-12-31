@@ -74,6 +74,8 @@ DTM 须为北向上、PixelIsArea、与底图同一 WGS84 UTM 投影的单波段
 
 在 Develop 的 Model3D 画布选择「三维建模 → 场景 → 导出离线三维网页」（`glb_to_html`），选择单个 GLB、挂载目录和新的 `.html` 文件名。可用 `viewer_title` 设置网页标题，最多 120 个字符。算子只在工作流中运行，沿用源文件读取、目标目录写入授权与 Meta 补扫，同名时保留已有文件并报错。
 
+该算子生成的 HTML 会内嵌受控的 `offline_model3d/v1` 预览策略事实，Meta 深度扫描后写入 `format_info.html.preview_policy`。这只是工作流产物类型标记，不是读取授权。Manager 仍逐次核验当前用户来源读取权和 Security 投影，存在预览保护规则时继续拒绝。其他 HTML 不会因扩展名、路径或相似文本获得该策略。
+
 在 Orchestrator 中把网页导出任务放到场景合成任务之后。例如合成步骤 ID 为 `build`，其 Develop 节点 ID 为 `compose`，导出节点 ID 为 `viewer`，将上游契约声明的 `{{build.outputs.compose.resource.locator}}` 绑定到 `viewer.source_resource.locator`。运行时按实际来源重新授权，不绑定时使用保存的 GLB。后续步骤可通过导出任务的 `outputs.viewer.resource.locator` 引用 HTML。重跑要指定新的目标名。GLB 和 HTML 分别保留。
 
 - 输入限 64 MiB，采用引擎的静态 GLB 校验，允许内嵌 PNG、JPEG 基础色贴图和清漆、无光照、纹理变换扩展。外链、动画、蒙皮、变形目标及需要额外解码器的模型不支持。

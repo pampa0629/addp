@@ -16,6 +16,7 @@ import (
 	"github.com/addp/common/engine/plugin"
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/format"
+	commonJSON "github.com/addp/common/jsonmap"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/common/resourcetree"
 	"github.com/addp/manager/internal/engineaccess"
@@ -52,6 +53,16 @@ type StorageDataItem struct {
 	item             *commonModels.MetaItem
 	locator          string
 	tiffRangePreview bool
+}
+
+// HasOfflineModel3DPreviewPolicy reports the controlled Meta fact emitted for
+// Model3D workflow HTML. It does not grant access and is only a hint for the
+// Manager protection gate.
+func (t *StorageDataItem) HasOfflineModel3DPreviewPolicy() bool {
+	if t == nil || string(t.Descriptor.Format) != "html" || t.item == nil {
+		return false
+	}
+	return commonJSON.String(t.item.Attributes, "format_info.html", "preview_policy") == format.OfflineModel3DPreviewPolicy
 }
 
 func (t *StorageDataItem) RequiresParquetContentRead() bool {

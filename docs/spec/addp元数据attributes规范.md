@@ -45,6 +45,8 @@ UDB/UDBD、SMWU 和其他复合格式沿同一原则记录完整组件版本、�
 
 类型字段、行数、主键、容器结构和通用空间列写入 `type_info`。CSV/TSV 编码、Shapefile 组成、TIFF 定位、GeoJSON 原声明、数据库 Mapping 等格式事实写入对应 `format_info`。私有 format 信息默认只供展示、诊断或插件使用，消费者不得按任意私有键选择执行路由。
 
+Model3D 工作流的 `glb_to_html` 生成物可以在 `format_info.html.preview_policy` 写入固定值 `offline_model3d/v1`。该值只证明 HTML 由受控离线三维导出算子生成，不能授予内容读取权、跳过来源授权或覆盖 Security 保护。Manager 只有在当前来源读取授权有效且现行保护投影没有 `preview` 规则时，才可采用内嵌 GLB 的轻量预览路径。普通 HTML 不得通过文件名、路径或页面内容自行获得该事实。
+
 Redis keyspace 只保存数据集身份、`layout=single` 和 `data_type=key_value`，数据库编号属于实时 KeyspaceFacts；动态 key、样本、TTL、计数不持久化为表字段。Elasticsearch Mapping 的 object/nested、子字段和 multi-field 保留在 `type_info.table.native.mapping`，精确文档数只在显式统计时读取。
 
 ## 冲突、空间与消费

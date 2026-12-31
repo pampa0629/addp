@@ -11,6 +11,7 @@ import (
 )
 
 const defaultTextReadLimit int64 = 16 * 1024
+const offlinePreviewMarker = `<meta name="addp-preview-policy" content="` + string(format.OfflineModel3DPreviewPolicy) + `">`
 
 type Plugin struct {
 	formatType format.FormatType
@@ -83,6 +84,27 @@ func (p Plugin) ReadDocumentText(ctx context.Context, input io.Reader, limit int
 		data = []byte(string(data))
 	}
 	return strings.TrimPrefix(string(data), "\ufeff"), truncated, nil
+}
+
+// DescribeFormat records the only controlled HTML extension understood by
+// platform consumers. The marker is emitted by Model3D's glb_to_html operator
+// and is deliberately limited to a bounded prefix. It is a format fact, never
+// an authorization grant.
+func (p Plugin) DescribeFormat(ctx context.Context, input io.Reader, _ *format.ParseOptions) (map[string]interface{}, error) {
+	if p.formatType != format.FormatHTML {
+		return map[string]interface{}{}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(io.LimitReader(input, 64*1024))
+	if err != nil {
+		return nil, err
+	}
+	if strings.Contains(string(data), offlinePreviewMarker) {
+		return map[string]interface{}{"preview_policy": format.OfflineModel3DPreviewPolicy}, nil
+	}
+	return map[string]interface{}{}, nil
 }
 
 func init() {
