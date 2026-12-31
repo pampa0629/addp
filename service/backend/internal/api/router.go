@@ -201,6 +201,7 @@ func SetupRouter(
 			queryAPI.POST("/:id/draft/discard", permission(serviceauthorization.PermissionServiceDefinitionUpdate), queryManagement(db, false), queryServiceHandler.DiscardDraft)
 			queryAPI.POST("/:id/draft/review", permission(serviceauthorization.PermissionServiceDefinitionUpdate), permission(serviceauthorization.PermissionServiceDefinitionPublish), queryManagement(db, false), queryServiceHandler.ReviewDraft)
 			queryAPI.POST("/:id/draft/publish", permission(serviceauthorization.PermissionServiceDefinitionUpdate), permission(serviceauthorization.PermissionServiceDefinitionPublish), queryManagement(db, false), queryServiceHandler.PublishDraft)
+			queryAPI.POST("/:id/source-grant/reissue", permission(serviceauthorization.PermissionServiceDefinitionUpdate), queryManagement(db, false), queryServiceHandler.ReissueSource)
 			queryAPI.PUT("/:id/metric-source", permission(serviceauthorization.PermissionServiceDefinitionUpdate), queryManagement(db, false), queryServiceHandler.RebindMetricSource)
 			queryAPI.DELETE("/:id", permission(serviceauthorization.PermissionServiceDefinitionDelete), queryManagement(db, false), queryServiceHandler.DeleteService)
 			queryAPI.GET("/:id/source-snapshot-diff", permission(serviceauthorization.PermissionServiceDefinitionRead), queryManagement(db, false), queryServiceHandler.CheckSourceSnapshot)

@@ -78,7 +78,7 @@
       </el-card>
     </template>
     <template #configuration>
-      <ServiceSourceGrant v-if="service.config_type === 'table'" kind="query" :service="service" :engine-id="service.engine_id" :item-id="sourceSnapshot?.source?.item_id" />
+      <ServiceSourceGrant v-if="service.config_type === 'table'" kind="query" :service="service" :engine-id="service.engine_id" :item-id="sourceSnapshot?.source?.item_id" @reissued="applyLiveChange" />
       <el-button v-if="service.config_type === 'table'" style="justify-self: start" :loading="snapshotChecking" @click="checkSourceSnapshot">
         {{ t('service.query.snapshotCheck') }}
       </el-button>

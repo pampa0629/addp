@@ -14,6 +14,9 @@
       "unknown": "Could not verify the grant record",
       "loading": "Checking",
       "untilRevoked": "Until revoked",
+      "reissue": "Reissue source grant",
+      "reissueSuccess": "Source grant reissued",
+      "reissueFailed": "Failed to reissue source grant",
       "hint": "Look up item {id} under Data authorization → Service source grants on the data engine. Revocation blocks reads and reactivation for this version. Source and protection checks still apply on each read."
     },
     "consumerImpact": {
