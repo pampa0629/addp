@@ -11,6 +11,7 @@ from addp_common.client.inference import EmbeddingInput, InferenceClient
 from document_ingest import parse_document_text
 from format_facts import FormatFacts
 from psycopg.types.json import Jsonb
+from search_revision import search_revision as build_search_revision
 
 PARSER_VERSION = "knowledge-pdf-reader/v1"
 TEXT_PARSER_VERSION = "knowledge-text-parser/v1"
@@ -46,6 +47,13 @@ class Hit:
     # instead of fabricating a full-page rectangle.
     bbox: tuple[float, ...] | None
     location: dict
+
+
+@dataclass(frozen=True)
+class SearchScopePage:
+    hits: list[Hit]
+    next_offset: int
+    exhausted: bool
 
 
 class Active(NamedTuple):
@@ -473,7 +481,8 @@ class Knowledge:
         source_format: str | None = None,
         directory: int | None = None,
         status: str | None = None,
-    ) -> list[Hit]:
+        return_state: bool = False,
+    ) -> list[Hit] | SearchScopePage:
         """Search active generations and recheck each source grant."""
         if type(limit) is not int or not 1 <= limit <= 20:
             raise ValueError("search limit exceeded")
@@ -511,6 +520,7 @@ class Knowledge:
         source_denied = False
         seen: set[str] = set()
         page_size = limit
+        exhausted = False
         while len(hits) < page_size:
             ids = await (
                 self.index.search_tenant(tenant, query, page_size, offset)
@@ -518,6 +528,7 @@ class Knowledge:
                 else self.index.search_library(tenant, library, query, page_size, offset)
             )
             if not ids:
+                exhausted = True
                 break
             offset += len(ids)
             candidate_generations: list[UUID] = []
@@ -664,6 +675,7 @@ class Knowledge:
                 if len(hits) >= page_size:
                     break
             if len(ids) < page_size:
+                exhausted = True
                 break
 
         # Recheck every generation immediately before delivery. Meta remains the
@@ -710,6 +722,89 @@ class Knowledge:
             from source import SourceAuthorizationRequired
 
             raise SourceAuthorizationRequired
+        if return_state:
+            return SearchScopePage(result, offset, exhausted)
+        return result
+
+    async def search_revision(
+        self,
+        tenant: int,
+        library: int | None,
+        source_format: str | None = None,
+        directory: int | None = None,
+    ) -> str:
+        """Return the active generation revision used to bind a search cursor."""
+
+        if type(tenant) is not int or tenant <= 0:
+            raise ValueError("invalid search tenant")
+        if library is not None and (type(library) is not int or library <= 0):
+            raise ValueError("invalid search library")
+        if source_format is not None and source_format not in ("pdf", "text", "markdown"):
+            raise ValueError("unsupported search format")
+        if directory is not None and (library is None or type(directory) is not int or directory <= 0):
+            raise ValueError("invalid search directory")
+        statement = (
+            "SELECT generation,digest,source_format FROM pdf_generation "
+            "WHERE tenant=%s AND state='active'"
+        )
+        params: tuple = (tenant,)
+        if library is not None:
+            statement += " AND library=%s"
+            params += (library,)
+        if source_format is not None:
+            statement += " AND source_format=%s"
+            params += (source_format,)
+        if directory is not None:
+            statement += (
+                " AND EXISTS (SELECT 1 FROM library_document_directory b "
+                "WHERE b.tenant=pdf_generation.tenant "
+                "AND b.library=pdf_generation.library "
+                "AND b.engine=pdf_generation.engine "
+                "AND b.item=pdf_generation.item "
+                "AND b.directory=%s)"
+            )
+            params += (directory,)
+        statement += " ORDER BY generation"
+        rows = await (await self.db.execute(statement, params)).fetchall()
+        return build_search_revision(
+            ((str(generation), digest, source_format) for generation, digest, source_format in rows),
+            sort="relevance,id",
+        )
+
+    async def search_library_page(
+        self,
+        access: Access,
+        tenant: int,
+        library: int,
+        query: str,
+        limit: int = 20,
+        offset: int = 0,
+        source_format: str | None = None,
+        directory: int | None = None,
+        status: str | None = None,
+    ) -> SearchScopePage:
+        result = await self._search_scope(
+            access, tenant, library, query, limit, offset, source_format, directory, status,
+            return_state=True,
+        )
+        assert isinstance(result, SearchScopePage)
+        return result
+
+    async def search_tenant_page(
+        self,
+        access: Access,
+        tenant: int,
+        query: str,
+        limit: int = 20,
+        offset: int = 0,
+        source_format: str | None = None,
+        status: str | None = None,
+    ) -> SearchScopePage:
+        result = await self._search_scope(
+            access, tenant, None, query, limit, offset, source_format, None, status,
+            return_state=True,
+        )
+        assert isinstance(result, SearchScopePage)
         return result
 
     async def search_library(

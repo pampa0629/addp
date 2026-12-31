@@ -38,7 +38,7 @@ DTM 须为北向上、PixelIsArea、与底图同一 WGS84 UTM 投影的单波段
 
 ## 树木实例建模
 
-`tree_model` 仅用于 workflow。输入为 GeoJSON 树冠候选面，或带 `radius_m` 属性的树木点，输出带程序化树干和树冠的定位 GLB。点输入按半径缓冲为树冠面，并保留每株高度和置信度元数据。`height_strategy` 可选 `fixed`、`attribute` 和 `crown_heuristic`。`attribute` 配合 `height_field` 读取上游高度估计结果，指定后每个要素须有有效树高。`fixed` 使用 `height_m`（默认 6 米），`crown_heuristic` 根据树冠面积和检测分数逐株生成有界的低置信度示意高度，并在节点中记录 `height_source`。缺少置信度时写入 `height_confidence=low`。树干半径 `trunk_radius_m` 默认为 0.12 米，分段数 `segments` 为 6 至 16，默认 8。树冠按输入面面积计算等效半径，沿最小外接矩形的长轴定向，长短轴比例上限为 2.25。树干、分枝和叶色用于示意，单幅正射影像无法确定树种和真实枝叶分布。
+`tree_model` 仅用于 workflow。输入为 GeoJSON 树冠候选面，或带 `radius_m` 属性的树木点，输出带程序化树干和树冠的定位 GLB。点输入按半径缓冲为树冠面，并保留每株高度和置信度元数据。默认 `max_area_m2=120`，面积超过该值或面积超过 36 平方米且面紧致度低于 0.42 的宽面会计入 `ground_cover_filtered_count` 并跳过，避免未经过树冠复核的草坪生成树木。传入 `max_area_m2=0` 可关闭面积保护，但正式任务应优先使用 `tree_crown_fusion` 的 `result`。点输入还会按树冠融合的弱候选规则处理，默认 `weak_score_threshold=0.4`，当点属性同时提供 `green` 且不低于 0.55、`score` 又低于阈值时计入 `weak_candidate_filtered_count` 并跳过。传入 `weak_score_threshold=0` 可关闭该规则。`height_strategy` 可选 `fixed`、`attribute` 和 `crown_heuristic`。`attribute` 配合 `height_field` 读取上游高度估计结果，指定后每个要素须有有效树高。`fixed` 使用 `height_m`（默认 6 米），`crown_heuristic` 根据树冠面积和检测分数逐株生成有界的低置信度示意高度，并在节点中记录 `height_source`。缺少置信度时写入 `height_confidence=low`。树干半径 `trunk_radius_m` 默认为 0.12 米，分段数 `segments` 为 6 至 16，默认 8。树冠按输入面面积计算等效半径，沿最小外接矩形的长轴定向，长短轴比例上限为 2.25。树干、分枝和叶色用于示意，单幅正射影像无法确定树种和真实枝叶分布。
 
 树冠由闭合内层和三层错开的枝叶面片组成。每棵树的树干底环用于贴地，五条分枝和枝叶均位于地面以上。树木共享三角形索引、纹理坐标和一张[原创枝叶贴图](assets/foliage.png)。贴图由参数化叶簇生成，随引擎私有部署，导出时内嵌一次。模型包属于 Infra 私有运行时资产，任务不接受外部贴图路径或 URL。
 

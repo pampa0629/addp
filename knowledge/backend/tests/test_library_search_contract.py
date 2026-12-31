@@ -341,6 +341,38 @@ class TestLibrarySearchContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hits, [])
         self.assertEqual(sum(statement.startswith("SELECT parts FROM") for statement in db.statements), 1)
 
+    async def test_library_search_page_reports_cursor_position_until_index_is_exhausted(self):
+        generation = uuid4()
+        db = _Database(generation, _parts())
+        index = _Index([], pages={0: [f"{generation.hex}_0"], 1: []})
+        access = _Access("a" * 64)
+        service = Knowledge(db, None, None, "", index)
+
+        first = await service.search_library_page(access, 1, 9, "query", limit=1)
+        self.assertEqual(len(first.hits), 1)
+        self.assertEqual(first.next_offset, 1)
+        self.assertFalse(first.exhausted)
+
+        second = await service.search_library_page(access, 1, 9, "query", limit=1, offset=first.next_offset)
+        self.assertEqual(second.hits, [])
+        self.assertEqual(second.next_offset, 1)
+        self.assertTrue(second.exhausted)
+        self.assertEqual([call[-1] for call in index.calls], [0, 1])
+
+    async def test_library_search_page_empty_index_is_exhausted(self):
+        generation = uuid4()
+        db = _Database(generation, _parts())
+        index = _Index([], pages={0: []})
+        access = _Access("a" * 64)
+
+        page = await Knowledge(db, None, None, "", index).search_library_page(
+            access, 1, 9, "missing", limit=5
+        )
+
+        self.assertEqual(page.hits, [])
+        self.assertEqual(page.next_offset, 0)
+        self.assertTrue(page.exhausted)
+
     async def test_library_membership_revocation_filters_loaded_candidate_before_delivery(self):
         generation = uuid4()
         db = _Database(generation, _parts())

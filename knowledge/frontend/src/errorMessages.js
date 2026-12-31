@@ -5,5 +5,6 @@ export function knowledgeActionMessage(error) {
   const status = error?.response?.status
   if (status === 403) return 'denied'
   if (status === 409) return 'conflict'
+  if (status === 410) return 'searchExpired'
   return 'error'
 }

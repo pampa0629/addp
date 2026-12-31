@@ -102,6 +102,23 @@ System 的「格式插件」页面按当前授权上下文显示管理能力。�
 
 `GEOPYTHON_FORMAT_PLUGINS_FILE` 只配置第二种宿主转发方式。它不是所有格式插件的统一安装入口，也不限制第一种工作流算子方式。对于复用现有 GeoPython 的格式，格式提供者应优先使用 Common Format 的 `RuntimeTableProviderFactory`、`RuntimeFormatDetectorFactory` 或其他相应 Runtime provider，并通过已有 Engine Runtime Provider 调用算子。
 
+对于已经存在 GeoPython 表格算子的 Runtime-bound 单文件格式，宿主配置可以使用同一文件中的 `runtime_table_format` 声明复用受控解码器，而不配置独立 HTTP `endpoint`。当前支持 `feather` 和 `orc`。该声明仍须提供平台核准所需的 `plugin_id`、`version`、`manifest_digest`、`protocol` 和格式 ID，宿主会把收到的授权字节交给现有 Feather / ORC 受控读取逻辑，再以 `addp.format.table/v1` 返回。示例：
+
+```json
+[
+  {
+    "plugin_id": "addp.geopython-feather",
+    "version": "1.0.0",
+    "manifest_digest": "sha256:<approved-manifest-digest>",
+    "protocol": "addp.format.table/v1",
+    "format": "feather",
+    "runtime_table_format": "feather"
+  }
+]
+```
+
+这条路径复用 GeoPython 既有的 PyArrow / PyORC 版本、格式预算、字段校验和标量转换。它不创建专门的格式镜像，也不把工作流算子的 source-plan 访问权限扩展到宿主请求之外。未声明 `runtime_table_format` 的格式继续按 `endpoint` 转发路径处理。
+
 Runtime 宿主负责 Engine 侧协议、发现、身份和健康检查，交付格式实现者只需实现上述格式协议。宿主通过现有 Engine 登记的 `capabilities.extensions.format_plugins` 数组报告实际加载的发布，每项提供 `plugin_id`、`version`、`manifest_digest` 和 `protocol`。同一宿主的插件 ID 唯一。平台核准时核对部署端取得的实际 OCI manifest 摘要与此声明，记录该宿主的已认证登记者。调用时选中唯一发布。直接读取能力和 Develop 工作流算子的发布分别沿各自契约登记。
 
 ## 数据访问与传输

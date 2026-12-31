@@ -50,7 +50,7 @@ func projectGitFileAuthorizationFacts(lookup metadataNodeLookup, item models.Met
 	if commonjson.String(item.Attributes, "item", "layout") != "single" {
 		return finish(authorizationfacts.AuthorizationBasisUnsupported)
 	}
-	if commonjson.String(item.Attributes, "storage", "physical_path") != item.FullName {
+	if !gitPhysicalPathMatchesTarget(commonjson.String(item.Attributes, "storage", "physical_path"), *catalogPath) {
 		return finish(authorizationfacts.AuthorizationBasisNeedsRefresh)
 	}
 	target, err := metadataItemTarget(lookup, item)
@@ -75,6 +75,39 @@ func projectGitFileAuthorizationFacts(lookup metadataNodeLookup, item models.Met
 	facts.BoundaryHash = &hash
 	facts.BasisState = authorizationfacts.AuthorizationBasisComplete
 	return true, facts.Validate()
+}
+
+// gitPhysicalPathMatchesTarget compares the provider-relative path recorded by
+// the Git contents API with the file suffix of the structured catalog target.
+// Meta.FullName intentionally includes service, namespace, repository and ref
+// identity, while storage.physical_path remains the repository-relative path.
+func gitPhysicalPathMatchesTarget(physicalPath string, target plugin.EngineCatalogPath) bool {
+	physicalPath = strings.Trim(physicalPath, "/")
+	if physicalPath == "" {
+		return false
+	}
+	refIndex := -1
+	for index, segment := range target.Segments {
+		if segment.Term == "ref" {
+			refIndex = index
+			break
+		}
+	}
+	if refIndex < 0 || refIndex+1 >= len(target.Segments) {
+		return false
+	}
+	parts := target.Segments[refIndex+1:]
+	if parts[len(parts)-1].Term != plugin.EngineCatalogTermFile {
+		return false
+	}
+	names := make([]string, 0, len(parts))
+	for _, segment := range parts {
+		if segment.Name == "" || strings.ContainsAny(segment.Name, "/\\") {
+			return false
+		}
+		names = append(names, segment.Name)
+	}
+	return physicalPath == strings.Join(names, "/")
 }
 
 // This projection consumes committed facts only. Source reads and current

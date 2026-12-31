@@ -149,6 +149,7 @@
       </div>
       <p>{{ hit.text }}</p>
     </article>
+    <el-button v-if="searchCursor" class="more" :loading="busy" @click="loadMoreSearch">{{ t('knowledge.loadMoreSearch') }}</el-button>
     <el-dialog v-if="pending && canEdit" :model-value="true" :title="t('knowledge.' + pending)"
                width="min(460px, 94vw)" @close="pending = ''">
       {{ t('knowledge.' + pending + 'Warning', { name: selection.display.label }) }}
@@ -194,6 +195,7 @@ const hits = ref([]), pdfUrl = ref(''), textCitation = ref(''), generation = ref
 const documents = ref([]), documentCursor = ref(null), documentsLoading = ref(false), documentsFailed = ref(false)
 const directoryDialogVisible = ref(false), directoryTarget = ref(null), directoryDraft = ref('')
 const searchFormat = ref(''), searchStatus = ref(''), searchDirectory = ref('')
+const searchCursor = ref('')
 const documentStatus = ref(''), documentFormat = ref('')
 const directoryOptions = ref([]), directoryLoading = ref(false), directorySaving = ref(false), directoryBindingFailed = ref(false)
 const previewVisible = ref(false), previewLoading = ref(false), previewError = ref(false), previewData = ref(null), previewTitle = ref('')
@@ -341,6 +343,7 @@ function select() {
   resetSourceReadRequest()
   selection.value = draft.value
   query.value = message.value = generation.value = ''
+  searchCursor.value = ''
   hits.value = []
   picking.value = false
 }
@@ -363,6 +366,7 @@ function selectListed(document) {
     resource: { format: document.format || 'pdf' }
   }
   query.value = message.value = ''
+  searchCursor.value = ''
   generation.value = document.generation || ''
   hits.value = []
 }
@@ -470,14 +474,14 @@ async function run(action, work) {
     if (action === 'unlink') selection.value = null
   })
 }
-async function execute(action, path, work, onSuccess) {
+async function execute(action, path, work, onSuccess, append = false) {
   if (busy.value) return
   const ticket = scope.invalidate()
   busy.value = true
   message.value = ''
   failed.value = false
   closeCitation()
-  if (action !== 'citation') hits.value = []
+  if (action !== 'citation' && !append) hits.value = []
   try {
     const result = await scope.request(options => work(path, options))
     if (!scope.current(ticket)) return
@@ -487,16 +491,19 @@ async function execute(action, path, work, onSuccess) {
       if (result.blob.type !== 'application/pdf') throw new Error('invalid_pdf')
       pdfUrl.value = URL.createObjectURL(result.blob) + '#page=' + result.page
     } else if (action === 'search') {
-      hits.value = result
-      if (result.length) generation.value = result[0].generation
-      else message.value = 'noHits'
+      const page = Array.isArray(result) ? { data: result, page: {} } : result
+      const pageHits = Array.isArray(page?.data) ? page.data : []
+      hits.value = append ? hits.value.concat(pageHits) : pageHits
+      searchCursor.value = page?.page?.next_cursor || ''
+      if (pageHits.length && !append) generation.value = pageHits[0].generation
+      else if (!hits.value.length) message.value = 'noHits'
     }
     if (onSuccess) await onSuccess(result)
   } catch (error) {
     if (!scope.current(ticket)) return
-    hits.value = []
+    if (!append) hits.value = []
     failed.value = true
-    message.value = knowledgeActionMessage(error)
+    message.value = error?.response?.status === 410 ? 'searchExpired' : knowledgeActionMessage(error)
     if (sourceReadAuthorizationRequired(error)) {
       setSourceReadRequestContext(selection.value?.identity?.locator, selection.value?.display?.label)
     }
@@ -520,13 +527,27 @@ async function confirm() {
 }
 function search() {
   if (!query.value.trim()) return
+  searchCursor.value = ''
   const payload = buildSearchPayload(query.value, {
     format: searchFormat.value,
     status: searchStatus.value,
     directory: searchDirectory.value,
   })
-  return execute('search', `/${props.library}`, (path, options) => libraries.post(path + '/search', payload, options))
+  payload.limit = 20
+  return execute('search', `/${props.library}`, (path, options) => libraries.post(path + '/search/page', payload, options))
 }
+function loadMoreSearch() {
+  if (!query.value.trim() || busy.value || !searchCursor.value) return
+  const payload = buildSearchPayload(query.value, {
+    format: searchFormat.value,
+    status: searchStatus.value,
+    directory: searchDirectory.value,
+  })
+  payload.limit = 20
+  payload.cursor = searchCursor.value
+  return execute('search', `/${props.library}`, (path, options) => libraries.post(path + '/search/page', payload, options), null, true)
+}
+
 function open(hit) {
   const path = documentPathFromIds(props.library, hit.engine_id, hit.item_id)
   if (['text', 'markdown'].includes(hit.format)) {
@@ -554,6 +575,7 @@ watch(() => props.library, () => {
   generation.value = ''
   hits.value = []
   searchFormat.value = searchStatus.value = searchDirectory.value = ''
+  searchCursor.value = ''
   resetSourceReadRequest()
   loadDocuments(true)
 })
