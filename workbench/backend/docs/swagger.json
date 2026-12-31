@@ -8,6 +8,297 @@
     "host": "localhost:8193",
     "basePath": "/api/v1/workbench",
     "paths": {
+        "/application_workspaces": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "创建不含可运行组件的空工作区，外部工具完成声明式工件后再回流 Workbench | Create an empty workspace without runnable components; external tools submit a declarative artifact back to Workbench",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Workbench Application Authoring"
+                ],
+                "summary": "创建外部 AI 应用工作区 | Create an external AI application workspace",
+                "parameters": [
+                    {
+                        "description": "工作区名称和说明 | Workspace name and description",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_workbench_internal_models.ApplicationAuthoringWorkspaceCreateRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_workbench_internal_models.ApplicationAuthoringWorkspaceResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "workbench.data_application.create"
+                ]
+            }
+        },
+        "/application_workspaces/{id}": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Workbench Application Authoring"
+                ],
+                "summary": "获取外部 AI 应用工作区 | Get an external AI application workspace",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace UUID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_workbench_internal_models.ApplicationAuthoringWorkspaceResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "workbench.data_application.update"
+                ]
+            }
+        },
+        "/application_workspaces/{id}/artifacts/import": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "校验通过后创建或更新 Data Application 草稿，不自动发布 | Create or update a Data Application draft after validation, without publishing",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Workbench Application Authoring"
+                ],
+                "summary": "导入外部 AI 应用工件 | Import an external AI application artifact",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace UUID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Declarative application artifact",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_workbench_internal_models.ApplicationArtifact"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_workbench_internal_models.ApplicationArtifactImportResponse"
+                        }
+                    },
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_workbench_internal_models.ApplicationArtifactImportResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "workbench.data_application.update"
+                ]
+            }
+        },
+        "/application_workspaces/{id}/artifacts/validate": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "只校验和归一化工件，不写入 Data Application 草稿 | Validate and normalize the artifact without writing the Data Application draft",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Workbench Application Authoring"
+                ],
+                "summary": "校验外部 AI 应用工件 | Validate an external AI application artifact",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace UUID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Declarative application artifact",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_workbench_internal_models.ApplicationArtifact"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_workbench_internal_models.ApplicationArtifactValidationResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "workbench.data_application.update"
+                ]
+            }
+        },
         "/catalog-resources/changes": {
             "get": {
                 "security": [
@@ -943,6 +1234,195 @@
                 },
                 "total_pages": {
                     "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_workbench_internal_models.ApplicationArtifact": {
+            "type": "object",
+            "required": [
+                "artifact_schema_version",
+                "content_hash",
+                "name",
+                "snapshot",
+                "source_revision",
+                "workspace_id"
+            ],
+            "properties": {
+                "application_id": {
+                    "type": "string"
+                },
+                "artifact_schema_version": {
+                    "type": "string"
+                },
+                "content_hash": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "snapshot": {
+                    "$ref": "#/definitions/github_com_addp_workbench_internal_models.DataApplicationSnapshot"
+                },
+                "source_revision": {
+                    "type": "string"
+                },
+                "workspace_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_addp_workbench_internal_models.ApplicationArtifactDiagnostic": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "path": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_addp_workbench_internal_models.ApplicationArtifactImportResponse": {
+            "type": "object",
+            "properties": {
+                "application": {
+                    "$ref": "#/definitions/github_com_addp_workbench_internal_models.DataApplicationResponse"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "workspace": {
+                    "$ref": "#/definitions/github_com_addp_workbench_internal_models.ApplicationAuthoringWorkspace"
+                }
+            }
+        },
+        "github_com_addp_workbench_internal_models.ApplicationArtifactValidationResponse": {
+            "type": "object",
+            "properties": {
+                "diagnostics": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_workbench_internal_models.ApplicationArtifactDiagnostic"
+                    }
+                },
+                "normalized_artifact": {
+                    "$ref": "#/definitions/github_com_addp_workbench_internal_models.ApplicationArtifact"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "workspace": {
+                    "$ref": "#/definitions/github_com_addp_workbench_internal_models.ApplicationAuthoringWorkspace"
+                }
+            }
+        },
+        "github_com_addp_workbench_internal_models.ApplicationAuthoringWorkspace": {
+            "type": "object",
+            "properties": {
+                "application_id": {
+                    "type": "string"
+                },
+                "application_version": {
+                    "type": "integer"
+                },
+                "artifact_schema_version": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "current_artifact_hash": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "integer"
+                },
+                "workspace_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_addp_workbench_internal_models.ApplicationAuthoringWorkspaceCreateRequest": {
+            "type": "object",
+            "required": [
+                "name"
+            ],
+            "properties": {
+                "description": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_addp_workbench_internal_models.ApplicationAuthoringWorkspaceResponse": {
+            "type": "object",
+            "properties": {
+                "application": {
+                    "$ref": "#/definitions/github_com_addp_workbench_internal_models.DataApplicationResponse"
+                },
+                "capability_manifest": {
+                    "$ref": "#/definitions/github_com_addp_workbench_internal_models.ApplicationCapabilityManifest"
+                },
+                "workspace": {
+                    "$ref": "#/definitions/github_com_addp_workbench_internal_models.ApplicationAuthoringWorkspace"
+                }
+            }
+        },
+        "github_com_addp_workbench_internal_models.ApplicationCapabilityManifest": {
+            "type": "object",
+            "properties": {
+                "artifact_schema_version": {
+                    "type": "string"
+                },
+                "data_application_schema_version": {
+                    "type": "string"
+                },
+                "disallowed_artifact_contents": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "renderer_types": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "service_types": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "supported_operations": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },

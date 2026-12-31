@@ -26,7 +26,9 @@ func NewApplicationAuthoringHandler(authoring *service.ApplicationAuthoringServi
 // @Summary 创建外部 AI 应用工作区 | Create an external AI application workspace
 // @Description 创建不含可运行组件的空工作区，外部工具完成声明式工件后再回流 Workbench | Create an empty workspace without runnable components; external tools submit a declarative artifact back to Workbench
 // @Tags Workbench Application Authoring
+// @Accept json
 // @Produce json
+// @Param request body models.ApplicationAuthoringWorkspaceCreateRequest true "工作区名称和说明 | Workspace name and description"
 // @Success 201 {object} models.ApplicationAuthoringWorkspaceResponse
 // @Failure 401 {object} map[string]interface{}
 // @Failure 403 {object} map[string]interface{}
@@ -39,7 +41,12 @@ func (h *ApplicationAuthoringHandler) CreateWorkspace(c *gin.Context) {
 	if !ok {
 		return
 	}
-	response, err := h.authoring.CreateWorkspace(tenantID, userID)
+	var input models.ApplicationAuthoringWorkspaceCreateRequest
+	if err := commonapi.BindOptionalJSONStrict(c, &input); err != nil {
+		respondError(c, service.ErrInvalidDataApplication)
+		return
+	}
+	response, err := h.authoring.CreateWorkspace(tenantID, userID, input)
 	if err != nil {
 		respondApplicationAuthoringError(c, err)
 		return
@@ -97,7 +104,7 @@ func (h *ApplicationAuthoringHandler) ValidateArtifact(c *gin.Context) {
 	}
 	var artifact models.ApplicationArtifact
 	if err := commonapi.BindOptionalJSONStrict(c, &artifact); err != nil {
-		respondError(c, service.ErrInvalidApplicationArtifact)
+		respondApplicationAuthoringError(c, service.ErrInvalidApplicationArtifact)
 		return
 	}
 	response := h.authoring.Validate(c.Request.Context(), tenantID, userID, workspaceID, authoringDescriptorRequest(c), artifact)
@@ -131,7 +138,7 @@ func (h *ApplicationAuthoringHandler) ImportArtifact(c *gin.Context) {
 	}
 	var artifact models.ApplicationArtifact
 	if err := commonapi.BindOptionalJSONStrict(c, &artifact); err != nil {
-		respondError(c, service.ErrInvalidApplicationArtifact)
+		respondApplicationAuthoringError(c, service.ErrInvalidApplicationArtifact)
 		return
 	}
 	response, err := h.authoring.Import(c.Request.Context(), tenantID, userID, workspaceID, authoringDescriptorRequest(c), artifact)

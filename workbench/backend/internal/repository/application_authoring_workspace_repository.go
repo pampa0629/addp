@@ -64,11 +64,13 @@ func (r *ApplicationAuthoringWorkspaceRepository) MarkImported(tenantID, ownerUs
 	return r.Get(tenantID, ownerUserID, id)
 }
 
-func NewApplicationAuthoringWorkspace(tenantID, ownerUserID int64, expiresAt time.Time) *models.ApplicationAuthoringWorkspace {
+func NewApplicationAuthoringWorkspace(tenantID, ownerUserID int64, name, description string, expiresAt time.Time) *models.ApplicationAuthoringWorkspace {
 	return &models.ApplicationAuthoringWorkspace{
 		ID:                    uuid.NewString(),
 		TenantID:              tenantID,
 		OwnerUserID:           ownerUserID,
+		Name:                  name,
+		Description:           description,
 		ArtifactSchemaVersion: models.ApplicationArtifactSchemaVersion,
 		Status:                models.ApplicationAuthoringWorkspaceStatusActive,
 		ApplicationVersion:    1,

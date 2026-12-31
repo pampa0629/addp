@@ -16,6 +16,8 @@ type ApplicationAuthoringWorkspace struct {
 	ID                    string    `gorm:"type:uuid;primaryKey" json:"workspace_id"`
 	TenantID              int64     `gorm:"not null;index:idx_workbench_authoring_workspace_owner,priority:1" json:"-"`
 	OwnerUserID           int64     `gorm:"not null;index:idx_workbench_authoring_workspace_owner,priority:2" json:"-"`
+	Name                  string    `gorm:"type:varchar(200);not null" json:"name"`
+	Description           string    `gorm:"type:text;not null" json:"description"`
 	ApplicationID         *string   `gorm:"type:uuid;index" json:"application_id,omitempty"`
 	ArtifactSchemaVersion string    `gorm:"type:varchar(96);not null" json:"artifact_schema_version"`
 	Status                string    `gorm:"type:varchar(32);not null" json:"status"`
@@ -29,6 +31,11 @@ type ApplicationAuthoringWorkspace struct {
 
 func (ApplicationAuthoringWorkspace) TableName() string {
 	return "workbench.application_authoring_workspaces"
+}
+
+type ApplicationAuthoringWorkspaceCreateRequest struct {
+	Name        string `json:"name" binding:"required"`
+	Description string `json:"description"`
 }
 
 type ApplicationCapabilityManifest struct {

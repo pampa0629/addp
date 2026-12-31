@@ -10,7 +10,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const SchemaVersion int64 = 3
+const SchemaVersion int64 = 4
 
 //go:embed tables.mysql.sql
 var mysqlTables string
@@ -27,6 +27,9 @@ func Migrate(db *gorm.DB) error {
 				if err := conn.Exec(ddl).Error; err != nil {
 					return err
 				}
+			}
+			if err := ensureMySQLAuthoringWorkspaceColumns(conn); err != nil {
+				return err
 			}
 			if err := schema.PrepareMySQLCatalogFeed(conn, "workbench"); err != nil {
 				return err
@@ -164,4 +167,30 @@ func Migrate(db *gorm.DB) error {
 		}
 		return nil
 	})
+}
+
+// ensureMySQLAuthoringWorkspaceColumns upgrades workspaces created by schema v3.
+// The table DDL is intentionally kept idempotent for fresh installations, while
+// this check also makes a retry safe after a committed ALTER TABLE statement.
+func ensureMySQLAuthoringWorkspaceColumns(db *gorm.DB) error {
+	var nameColumns, descriptionColumns int
+	if err := db.Raw(`SELECT
+ (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'application_authoring_workspaces' AND column_name = 'name'),
+ (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'application_authoring_workspaces' AND column_name = 'description')`).Row().Scan(&nameColumns, &descriptionColumns); err != nil {
+		return err
+	}
+	if nameColumns == 0 {
+		if err := db.Exec(`ALTER TABLE application_authoring_workspaces ADD COLUMN name VARCHAR(200) NOT NULL DEFAULT '' AFTER owner_user_id`).Error; err != nil {
+			return err
+		}
+	}
+	if descriptionColumns == 0 {
+		if err := db.Exec(`ALTER TABLE application_authoring_workspaces ADD COLUMN description TEXT NULL AFTER name`).Error; err != nil {
+			return err
+		}
+	}
+	if err := db.Exec(`UPDATE application_authoring_workspaces SET description = '' WHERE description IS NULL`).Error; err != nil {
+		return err
+	}
+	return db.Exec(`ALTER TABLE application_authoring_workspaces MODIFY COLUMN description TEXT NOT NULL`).Error
 }

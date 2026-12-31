@@ -53,12 +53,15 @@ func TestApplicationAuthoringCreateWorkspaceIsEmptyAndHasNoApplication(t *testin
 	service := NewApplicationAuthoringService(repository, applications)
 	service.now = func() time.Time { return time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC) }
 
-	response, err := service.CreateWorkspace(7, 11)
+	response, err := service.CreateWorkspace(7, 11, models.ApplicationAuthoringWorkspaceCreateRequest{Name: "External workspace", Description: "AI authoring"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if repository.createCalls != 1 || response.Workspace.ApplicationID != nil || response.Application != nil {
 		t.Fatalf("workspace unexpectedly created application: %#v", response)
+	}
+	if response.Workspace.Name != "External workspace" || response.Workspace.Description != "AI authoring" {
+		t.Fatalf("workspace identity = %#v", response.Workspace)
 	}
 	if response.Workspace.Status != models.ApplicationAuthoringWorkspaceStatusActive || response.Workspace.ExpiresAt.IsZero() {
 		t.Fatalf("workspace lifecycle = %#v", response.Workspace)
@@ -72,7 +75,7 @@ func TestApplicationAuthoringValidateDoesNotWrite(t *testing.T) {
 	repository := &memoryApplicationAuthoringWorkspaceRepository{}
 	applications := NewDataApplicationService(newMemoryDataApplicationRepository(), &fakeDescriptorReader{descriptor: testDescriptor(false)}, nil)
 	service := NewApplicationAuthoringService(repository, applications)
-	created, err := service.CreateWorkspace(7, 11)
+	created, err := service.CreateWorkspace(7, 11, models.ApplicationAuthoringWorkspaceCreateRequest{Name: "External workspace", Description: "AI authoring"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +91,7 @@ func TestApplicationAuthoringImportCreatesDraftAndRejectsStaleRevision(t *testin
 	applications := NewDataApplicationService(applicationsRepository, &fakeDescriptorReader{descriptor: testDescriptor(false)}, nil)
 	workspaceRepository := &memoryApplicationAuthoringWorkspaceRepository{}
 	service := NewApplicationAuthoringService(workspaceRepository, applications)
-	created, err := service.CreateWorkspace(7, 11)
+	created, err := service.CreateWorkspace(7, 11, models.ApplicationAuthoringWorkspaceCreateRequest{Name: "External workspace", Description: "AI authoring"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +121,7 @@ func TestApplicationAuthoringRejectsInvalidHash(t *testing.T) {
 	applications := NewDataApplicationService(newMemoryDataApplicationRepository(), &fakeDescriptorReader{descriptor: testDescriptor(false)}, nil)
 	workspaceRepository := &memoryApplicationAuthoringWorkspaceRepository{}
 	service := NewApplicationAuthoringService(workspaceRepository, applications)
-	created, err := service.CreateWorkspace(7, 11)
+	created, err := service.CreateWorkspace(7, 11, models.ApplicationAuthoringWorkspaceCreateRequest{Name: "External workspace", Description: "AI authoring"})
 	if err != nil {
 		t.Fatal(err)
 	}

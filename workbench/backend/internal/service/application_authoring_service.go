@@ -31,11 +31,15 @@ func NewApplicationAuthoringService(workspaces applicationAuthoringWorkspaceRepo
 	return &ApplicationAuthoringService{workspaces: workspaces, applications: applications, now: time.Now}
 }
 
-func (s *ApplicationAuthoringService) CreateWorkspace(tenantID, ownerUserID int64) (*models.ApplicationAuthoringWorkspaceResponse, error) {
+func (s *ApplicationAuthoringService) CreateWorkspace(tenantID, ownerUserID int64, input models.ApplicationAuthoringWorkspaceCreateRequest) (*models.ApplicationAuthoringWorkspaceResponse, error) {
 	if tenantID <= 0 || ownerUserID <= 0 {
 		return nil, ErrInvalidDataApplication
 	}
-	workspace := repository.NewApplicationAuthoringWorkspace(tenantID, ownerUserID, s.now().UTC().Add(applicationAuthoringWorkspaceTTL))
+	name, description, err := validateDataApplicationIdentity(input.Name, input.Description)
+	if err != nil {
+		return nil, ErrInvalidDataApplication
+	}
+	workspace := repository.NewApplicationAuthoringWorkspace(tenantID, ownerUserID, name, description, s.now().UTC().Add(applicationAuthoringWorkspaceTTL))
 	if err := s.workspaces.Create(workspace); err != nil {
 		return nil, err
 	}

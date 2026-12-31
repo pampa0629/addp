@@ -105,7 +105,7 @@ function scaffoldArtifact(data) {
     artifact_schema_version: data.artifact_schema_version || 'addp.workbench_application_artifact/v1',
     workspace_id: data.workspace_id,
     ...(data.application_id ? { application_id: data.application_id } : {}),
-    source_revision: data.current_version || 0,
+    source_revision: data.application_id ? String(data.application_version || 1) : '0',
     content_hash: '',
     name: form.value.name.trim(),
     description: form.value.description.trim(),
@@ -129,8 +129,9 @@ async function createWorkspace() {
   loading.value = true
   try {
     const { data } = await createApplicationWorkspace({ name: form.value.name.trim(), description: form.value.description.trim() })
-    workspace.value = data
-    artifact.value = scaffoldArtifact(data)
+    const workspaceData = data?.workspace || data
+    workspace.value = { ...workspaceData, capability_manifest: data?.manifest || data?.capability_manifest || workspaceData?.capability_manifest }
+    artifact.value = scaffoldArtifact(workspace.value)
     artifactText.value = JSON.stringify(artifact.value, null, 2)
     ElMessage.success(t('workbench.externalAI.created'))
   } catch (error) {

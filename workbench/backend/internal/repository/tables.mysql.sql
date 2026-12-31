@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS application_authoring_workspaces (
     id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
     tenant_id BIGINT NOT NULL,
     owner_user_id BIGINT NOT NULL,
+    name VARCHAR(200) NOT NULL,
+    description TEXT NOT NULL,
     application_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin,
     artifact_schema_version VARCHAR(96) NOT NULL,
     status VARCHAR(32) NOT NULL,
