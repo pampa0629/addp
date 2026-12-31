@@ -41,7 +41,7 @@ type TenantFormatChoicePage struct {
 // @Failure 500 {object} models.ErrorResponse
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["system.format_release.update"]
-// @Router /platform/format-capabilities [get]
+// @Router /platform/format-releases/capabilities [get]
 func (h *FormatPluginHandler) ListRuntimeFormatCapabilities(c *gin.Context) {
 	if _, err := iamPlatformUserActor(c); err != nil {
 		formatManagementError(c, err)

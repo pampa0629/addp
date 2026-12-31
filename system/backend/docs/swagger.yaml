@@ -15726,41 +15726,6 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - platform.engine_deployment.read
-  /platform/format-capabilities:
-    get:
-      description: 返回需要受控 Workflow Runtime 的内置格式及当前 GeoPython 宿主可用性。该清单不代表外部发布或租户启用。
-        | Returns built-in formats that require a controlled Workflow Runtime and
-        current GeoPython host availability. This inventory is not an external release
-        or tenant activation.
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            items:
-              $ref: '#/definitions/github_com_addp_system_internal_repository.RuntimeFormatCapability'
-            type: array
-        "401":
-          description: Unauthorized
-          schema:
-            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
-        "403":
-          description: Forbidden
-          schema:
-            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
-      security:
-      - BearerAuth: []
-      summary: 查询 Runtime-bound 内置格式能力 | List built-in Runtime-bound format capabilities
-      tags:
-      - 格式插件 | Format plugins
-      x-addp-auth-mode: permission
-      x-addp-required-permissions:
-      - system.format_release.update
   /platform/format-releases:
     get:
       description: 返回平台核准或撤回的格式发布 | Returns approved or withdrawn platform format
@@ -15905,6 +15870,41 @@ paths:
       security:
       - BearerAuth: []
       summary: 撤回格式发布 | Withdraw a format release
+      tags:
+      - 格式插件 | Format plugins
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.format_release.update
+  /platform/format-releases/capabilities:
+    get:
+      description: 返回需要受控 Workflow Runtime 的内置格式及当前 GeoPython 宿主可用性。该清单不代表外部发布或租户启用。
+        | Returns built-in formats that require a controlled Workflow Runtime and
+        current GeoPython host availability. This inventory is not an external release
+        or tenant activation.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/github_com_addp_system_internal_repository.RuntimeFormatCapability'
+            type: array
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询 Runtime-bound 内置格式能力 | List built-in Runtime-bound format capabilities
       tags:
       - 格式插件 | Format plugins
       x-addp-auth-mode: permission
