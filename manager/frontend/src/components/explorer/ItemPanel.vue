@@ -127,6 +127,7 @@
           :preview-data="previewData"
           :item-meta="itemMeta"
           :metadata-revision="metadataRevision"
+          :auto-preview-embedded="autoPreviewEmbedded"
           :loading="loading"
           @page-change="$emit('page-change', $event)"
           @navigate="$emit('navigate', $event)"
@@ -413,6 +414,10 @@ const props = defineProps({
     default: ''
   },
   loading: {
+    type: Boolean,
+    default: false
+  },
+  autoPreviewEmbedded: {
     type: Boolean,
     default: false
   }
