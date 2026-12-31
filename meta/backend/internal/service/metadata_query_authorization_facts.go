@@ -26,7 +26,7 @@ func (s *MetadataQueryService) GetDataItemAuthorizationFacts(ctx context.Context
 	return batch.Data[0].Facts, nil
 }
 
-func projectDataItemAuthorizationFacts(item models.MetaItem, observedAt time.Time, lookup metadataNodeLookup) (*authorizationfacts.AuthorizationFacts, error) {
+func projectDataItemAuthorizationFacts(item models.MetaItem, observedAt time.Time, lookup metadataNodeLookup, resolvedEngineType ...string) (*authorizationfacts.AuthorizationFacts, error) {
 	facts := &authorizationfacts.AuthorizationFacts{SchemaVersion: authorizationfacts.AuthorizationFactsSchemaV1,
 		ItemFingerprint: item.Fingerprint, EngineID: item.EngineID, ItemType: item.ItemType, FullName: item.FullName,
 		AfterDeleteOperationID: item.IndexDeleteOperationID,
@@ -47,6 +47,9 @@ func projectDataItemAuthorizationFacts(item models.MetaItem, observedAt time.Tim
 				return nil
 			}
 			engineType := commonjson.String(item.Attributes, "storage", "engine_type")
+			if engineType == "" && len(resolvedEngineType) > 0 {
+				engineType = resolvedEngineType[0]
+			}
 			identity := authorizationfacts.FileCompositionBoundary{Format: commonjson.String(item.Attributes, "item", "format")}
 			if externalTable {
 				identity.ExternalPlugin = &authorizationfacts.ExternalTablePlugin{
@@ -63,7 +66,7 @@ func projectDataItemAuthorizationFacts(item models.MetaItem, observedAt time.Tim
 				if !tableFile {
 					return nil
 				}
-				if err := projectFileAuthorizationFacts(lookup, item, &content); err != nil {
+				if err := projectFileAuthorizationFacts(lookup, item, &content, engineType); err != nil {
 					return err
 				}
 				if content.BasisState == authorizationfacts.AuthorizationBasisComplete {
@@ -75,7 +78,7 @@ func projectDataItemAuthorizationFacts(item models.MetaItem, observedAt time.Tim
 				}
 				return facts.Validate()
 			}
-			if err := projectFileAuthorizationFacts(lookup, item, facts); err != nil {
+			if err := projectFileAuthorizationFacts(lookup, item, facts, engineType); err != nil {
 				return err
 			}
 			if facts.BasisState != authorizationfacts.AuthorizationBasisComplete {

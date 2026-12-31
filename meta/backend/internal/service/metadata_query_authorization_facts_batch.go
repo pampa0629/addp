@@ -29,6 +29,10 @@ func (s *MetadataQueryService) QueryDataItemAuthorizationFacts(ctx context.Conte
 		if err != nil {
 			return err
 		}
+		engineTypes, err := loadMissingExternalTableEngineTypes(tx, tenant, items)
+		if err != nil {
+			return err
+		}
 		byFingerprint := map[string]models.MetaItem{}
 		for _, item := range items {
 			byFingerprint[item.Fingerprint] = item
@@ -40,7 +44,7 @@ func (s *MetadataQueryService) QueryDataItemAuthorizationFacts(ctx context.Conte
 			}
 			entry := authorizationfacts.AuthorizationFactsResult{ItemFingerprint: fp}
 			if item, ok := byFingerprint[fp]; ok {
-				entry.Facts, err = projectDataItemAuthorizationFacts(item, observedAt, lookup)
+				entry.Facts, err = projectDataItemAuthorizationFacts(item, observedAt, lookup, engineTypes[item.EngineID])
 				if err != nil {
 					return err
 				}
