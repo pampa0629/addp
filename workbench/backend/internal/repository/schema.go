@@ -10,7 +10,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const SchemaVersion int64 = 2
+const SchemaVersion int64 = 3
 
 //go:embed tables.mysql.sql
 var mysqlTables string
@@ -40,13 +40,18 @@ func Migrate(db *gorm.DB) error {
 		return schema.CheckMySQLTriggers(db, triggers)
 	}
 	return schema.Migrate(db, "workbench", SchemaVersion, func(tx *gorm.DB) error {
-		if err := tx.AutoMigrate(&models.DataApplication{}, &models.DataApplicationRevision{}, &models.CatalogResourceChangeRow{}, &models.ResourceAccessRule{}); err != nil {
+		if err := tx.AutoMigrate(&models.DataApplication{}, &models.DataApplicationRevision{}, &models.ApplicationAuthoringWorkspace{}, &models.CatalogResourceChangeRow{}, &models.ResourceAccessRule{}); err != nil {
 			return fmt.Errorf("auto migrate workbench schema: %w", err)
 		}
 		if err := schema.PreparePostgresCatalogFeed(tx, "workbench"); err != nil {
 			return err
 		}
 		statements := []string{
+			`ALTER TABLE workbench.application_authoring_workspaces DROP CONSTRAINT IF EXISTS ck_workbench_authoring_workspace_status`,
+			`ALTER TABLE workbench.application_authoring_workspaces ADD CONSTRAINT ck_workbench_authoring_workspace_status CHECK (status IN ('active', 'imported', 'expired', 'revoked'))`,
+			`ALTER TABLE workbench.application_authoring_workspaces DROP CONSTRAINT IF EXISTS ck_workbench_authoring_workspace_version`,
+			`ALTER TABLE workbench.application_authoring_workspaces ADD CONSTRAINT ck_workbench_authoring_workspace_version CHECK (version > 0 AND application_version > 0)`,
+			`CREATE INDEX IF NOT EXISTS idx_workbench_authoring_workspace_expiry ON workbench.application_authoring_workspaces (tenant_id, owner_user_id, expires_at)`,
 			`ALTER TABLE workbench.data_applications DROP CONSTRAINT IF EXISTS ck_workbench_data_applications_status`,
 			`ALTER TABLE workbench.data_applications ADD CONSTRAINT ck_workbench_data_applications_status CHECK (publication_status IN ('unpublished', 'published', 'offline'))`,
 			`ALTER TABLE workbench.data_applications DROP CONSTRAINT IF EXISTS ck_workbench_data_applications_version`,

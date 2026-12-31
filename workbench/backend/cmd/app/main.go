@@ -40,6 +40,7 @@ func Run(parent context.Context) error {
 	}
 	resourceAccessRepository := repository.NewResourceAccessRuleRepository(db)
 	dataApplicationService := service.NewDataApplicationService(repository.NewDataApplicationRepository(db), descriptorReader, resourceAccessRepository)
+	authoringService := service.NewApplicationAuthoringService(repository.NewApplicationAuthoringWorkspaceRepository(db), dataApplicationService)
 	catalogResourceService := service.NewCatalogResourceService(repository.NewCatalogResourceRepository(db))
 	resourceGrantService := service.NewResourceGrantService(resourceAccessRepository)
 
@@ -49,7 +50,7 @@ func Run(parent context.Context) error {
 	}
 	systemClient := commonClient.NewSystemServiceClient(cfg.SystemURL, tokenSource, nil)
 	lifecycle := modulelifecycle.NewBusiness("workbench", commonClient.ModuleRuntimeRoleBackend, databaseReadyCheck(db))
-	router := api.SetupRouter(cfg.SystemURL, lifecycle, dataApplicationService, catalogResourceService, resourceGrantService)
+	router := api.SetupRouter(cfg.SystemURL, lifecycle, dataApplicationService, authoringService, catalogResourceService, resourceGrantService)
 	listener, err := net.Listen("tcp", ":"+cfg.Port)
 	if err != nil {
 		return fmt.Errorf("Failed to bind Workbench listener: %w", err)

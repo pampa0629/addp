@@ -13,7 +13,7 @@ import (
 	ginSwagger "github.com/swaggo/gin-swagger"
 )
 
-func SetupRouter(systemURL string, lifecycle *modulelifecycle.Controller, applications *service.DataApplicationService, catalogResources *service.CatalogResourceService, resourceGrants *service.ResourceGrantService) *gin.Engine {
+func SetupRouter(systemURL string, lifecycle *modulelifecycle.Controller, applications *service.DataApplicationService, authoring *service.ApplicationAuthoringService, catalogResources *service.CatalogResourceService, resourceGrants *service.ResourceGrantService) *gin.Engine {
 	router := modulelifecycle.NewRouter()
 	router.Use(commoni18n.I18nMiddleware())
 	swaggerHandler := *swaggerFiles.Handler
@@ -22,6 +22,7 @@ func SetupRouter(systemURL string, lifecycle *modulelifecycle.Controller, applic
 	router.Use(lifecycle.RequireReady())
 
 	handler := NewHandler(applications)
+	authoringHandler := NewApplicationAuthoringHandler(authoring)
 	catalogResourceHandler := NewCatalogResourceHandler(catalogResources)
 	resourceGrantHandler := NewResourceGrantHandler(resourceGrants)
 	api := router.Group("/api/v1/workbench")
@@ -42,5 +43,10 @@ func SetupRouter(systemURL string, lifecycle *modulelifecycle.Controller, applic
 	api.POST("/data_applications/:id/publish", commonAuth.MustNewPermissionGuard(workbenchauthorization.PermissionWorkbenchDataApplicationPublish), handler.PublishDataApplication)
 	api.POST("/data_applications/:id/offline", commonAuth.MustNewPermissionGuard(workbenchauthorization.PermissionWorkbenchDataApplicationPublish), handler.OfflineDataApplication)
 	api.GET("/data_applications/:id/runtime", commonAuth.MustNewPermissionGuard(workbenchauthorization.PermissionWorkbenchDataApplicationExecute), handler.GetDataApplicationRuntime)
+	authoringAPI := api.Group("/application_workspaces")
+	authoringAPI.POST("", commonAuth.MustNewPermissionGuard(workbenchauthorization.PermissionWorkbenchDataApplicationCreate), authoringHandler.CreateWorkspace)
+	authoringAPI.GET("/:id", commonAuth.MustNewPermissionGuard(workbenchauthorization.PermissionWorkbenchDataApplicationUpdate), authoringHandler.GetWorkspace)
+	authoringAPI.POST("/:id/artifacts/validate", commonAuth.MustNewPermissionGuard(workbenchauthorization.PermissionWorkbenchDataApplicationUpdate), authoringHandler.ValidateArtifact)
+	authoringAPI.POST("/:id/artifacts/import", commonAuth.MustNewPermissionGuard(workbenchauthorization.PermissionWorkbenchDataApplicationUpdate), authoringHandler.ImportArtifact)
 	return router
 }

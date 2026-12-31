@@ -36,6 +36,25 @@ CREATE TABLE IF NOT EXISTS data_application_revisions (
     CHECK (revision_number > 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
+CREATE TABLE IF NOT EXISTS application_authoring_workspaces (
+    id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    owner_user_id BIGINT NOT NULL,
+    application_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin,
+    artifact_schema_version VARCHAR(96) NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    application_version BIGINT NOT NULL,
+    current_artifact_hash VARCHAR(71) NOT NULL,
+    version BIGINT NOT NULL,
+    expires_at DATETIME(6) NOT NULL,
+    created_at DATETIME(6),
+    updated_at DATETIME(6),
+    KEY idx_workbench_authoring_workspace_owner (tenant_id, owner_user_id, updated_at DESC, id),
+    KEY idx_workbench_authoring_workspace_expiry (tenant_id, owner_user_id, expires_at),
+    CHECK (status IN ('active','imported','expired','revoked')),
+    CHECK (version > 0 AND application_version > 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
 CREATE TABLE IF NOT EXISTS catalog_resource_changes (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     tenant_id BIGINT NOT NULL,

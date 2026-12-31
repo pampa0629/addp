@@ -98,6 +98,12 @@ func (s *DataApplicationService) Create(ctx context.Context, tenantID, ownerUser
 	return dataApplicationResponse(*application)
 }
 
+// NormalizeAuthoringSnapshot validates and fills the current Service contract fingerprints
+// without writing a draft. It is shared by the external authoring workspace and normal draft writes.
+func (s *DataApplicationService) NormalizeAuthoringSnapshot(ctx context.Context, descriptorRequest DescriptorRequest, snapshot models.DataApplicationSnapshot) (models.DataApplicationSnapshot, error) {
+	return s.normalizeDraftSnapshot(ctx, descriptorRequest, snapshot)
+}
+
 func (s *DataApplicationService) Update(ctx context.Context, tenantID, ownerUserID int64, id string, descriptorRequest DescriptorRequest, input models.DataApplicationUpdateRequest) (*models.DataApplicationResponse, error) {
 	name, description, err := validateDataApplicationIdentity(input.Name, input.Description)
 	if err != nil || input.Version <= 0 {
