@@ -338,10 +338,12 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 		defer func() { schema["fields"] = saved }()
 		f := datatype.IcebergReadField{TableUUID: tableUUID, FieldID: 1, Name: "amount", Type: datatype.FieldTypeDecimal, Decimal: datatype.IcebergDecimal{Precision: 19}}
 		schema["fields"] = datatype.FieldInfoPayload([]datatype.FieldInfo{f.SourceInfo()})
+		// Global Decimal SUM/AVG is supported through decimal-stats/v1. Decimal GROUP BY remains closed separately.
 		for _, op := range []string{"SUM", "AVG"} {
 			sql := `SELECT ` + op + `("amount") AS "total" FROM "lake"."a.b"."events"`
-			if binding, err := service.FreezeBinding(t.Context(), 7, 9, sql); binding != nil || err == nil {
-				t.Fatal("Decimal aggregation enabled", op)
+			binding, err := service.FreezeBinding(t.Context(), 7, 9, sql)
+			if err != nil || binding == nil || binding.Iceberg == nil || binding.Iceberg.Aggregate == nil || binding.Iceberg.Aggregate.DecimalStats != client.IcebergDecimalStatsV1 || binding.Iceberg.Aggregate.IntegerStats != "" {
+				t.Fatalf("Decimal %s aggregation was not frozen with its dedicated capability: binding=%v err=%v", op, binding, err)
 			}
 		}
 		for _, selectList := range []string{`"amount" AS "value"`, `COUNT(*) AS "n"`, "*"} {
