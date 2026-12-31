@@ -126,3 +126,23 @@ func TestValidateSourceGrantTargetAcceptsGitNativeFile(t *testing.T) {
 		t.Fatalf("unexpected Git item fingerprint %q", grant.ItemFingerprint)
 	}
 }
+
+func TestPrepareIndependentGrantAcceptsGitNativeFile(t *testing.T) {
+	target := gitplugin.FilePath(gitplugin.RefPath(49, []string{"pampa0629"}, "gischain", gitplugin.KindBranch, "main"), "README.md")
+	binding, err := authorizationfacts.NativeCandidateBinding(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := prepareIndependentGrant(CreateIndependentGrantInput{
+		EngineID: 49, RequestID: uuid.New(), CatalogPath: target,
+		ItemFingerprint: binding.ItemFingerprint, ExpectedBoundaryHash: binding.BoundaryHash,
+		RecipientType: "user", RecipientID: 31, Action: shared.SourceAccessRead,
+		ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: "Git native file grant",
+	})
+	if err != nil {
+		t.Fatalf("Git native file grant rejected during preparation: %v", err)
+	}
+	if grant == nil || grant.ItemFingerprint != binding.ItemFingerprint {
+		t.Fatalf("unexpected prepared Git grant: %+v", grant)
+	}
+}
