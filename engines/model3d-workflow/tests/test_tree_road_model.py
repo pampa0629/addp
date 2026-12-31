@@ -50,6 +50,26 @@ def test_tree_model_filters_broad_ground_cover(tmp_path):
     assert facts["conversion"]["ground_cover_max_area_m2"] == 120
 
 
+def test_tree_model_filters_weak_green_point_candidates(tmp_path):
+    source = tmp_path / "trees.geojson"
+    source.write_text(json.dumps({
+        "type": "FeatureCollection",
+        "crs": {"type": "name", "properties": {"name": "EPSG:32650"}},
+        "features": [
+            {"type": "Feature", "properties": {"radius_m": 2.0, "height_m": 7.5, "score": 0.39, "green": 0.9},
+             "geometry": {"type": "Point", "coordinates": [350000, 2770000]}},
+            {"type": "Feature", "properties": {"radius_m": 2.0, "height_m": 7.5, "score": 0.41, "green": 0.9},
+             "geometry": {"type": "Point", "coordinates": [350020, 2770000]}},
+        ],
+    }))
+    target = tmp_path / "trees.glb"
+    facts = invoke_operator("tree_model", {"access_plan": plan(source, target),
+                                            "options": {"height_strategy": "attribute", "height_field": "height_m"}})
+    assert facts["conversion"]["tree_count"] == 1
+    assert facts["conversion"]["weak_candidate_filtered_count"] == 1
+    assert facts["conversion"]["weak_candidate_score_threshold"] == 0.4
+
+
 def test_tree_model_buffers_points_using_radius_and_height_attributes(tmp_path):
     source = tmp_path / "trees.geojson"
     source.write_text(json.dumps({
