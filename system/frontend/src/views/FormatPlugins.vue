@@ -132,17 +132,22 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column :label="t('system.formatPlugins.actions')" width="112">
+        <el-table-column :label="t('system.formatPlugins.actions')" width="176">
           <template #default="{ row }">
-            <el-button
-              v-if="platform ? row.approved : row.selected || row.available"
-              text
-              :type="platform || row.selected ? 'danger' : 'primary'"
-              :disabled="saving || loading"
-              @click="confirmChange(row)"
-            >
-              {{ t(`system.formatPlugins.${rowAction(row)}`) }}
-            </el-button>
+            <div class="format-plugins__row-actions">
+              <el-button text class="format-plugins__details-button" @click="openReleaseDetails(row)">
+                {{ t('system.formatPlugins.details') }}
+              </el-button>
+              <el-button
+                v-if="platform ? row.approved : row.selected || row.available"
+                text
+                :type="platform || row.selected ? 'danger' : 'primary'"
+                :disabled="saving || loading"
+                @click="confirmChange(row)"
+              >
+                {{ t(`system.formatPlugins.${rowAction(row)}`) }}
+              </el-button>
+            </div>
           </template>
         </el-table-column>
         <template #empty><el-empty :description="t('system.formatPlugins.empty')" :image-size="72" /></template>
@@ -205,6 +210,46 @@
             </div>
           </div>
           <el-empty v-else :description="t('system.formatPlugins.noRuntimeHost')" :image-size="52" />
+        </section>
+      </template>
+    </el-drawer>
+
+    <el-drawer v-model="releaseDetailsOpen" :title="releaseDetailsTitle" size="min(520px, calc(100vw - 24px))">
+      <template v-if="selectedRelease">
+        <div class="format-plugins__detail-hero">
+          <div>
+            <code>{{ selectedRelease.format_id }}</code>
+            <p>{{ selectedRelease.plugin_id }} · v{{ selectedRelease.release_version || '—' }}</p>
+          </div>
+          <el-tag :type="selectedRelease.runtime_available ? 'success' : 'warning'">
+            {{ runtimeState(selectedRelease.runtime_status) }}
+          </el-tag>
+        </div>
+        <p class="format-plugins__detail-hint">{{ t('system.formatPlugins.releaseDetailsHint') }}</p>
+        <el-descriptions :column="1" border size="small">
+          <el-descriptions-item :label="t('system.formatPlugins.plugin')">{{ selectedRelease.plugin_id }}</el-descriptions-item>
+          <el-descriptions-item :label="t('system.formatPlugins.version')">{{ selectedRelease.release_version || '—' }}</el-descriptions-item>
+          <el-descriptions-item :label="t('system.formatPlugins.extensions')">
+            {{ Array.isArray(selectedRelease.extensions) && selectedRelease.extensions.length ? selectedRelease.extensions.join(', ') : '—' }}
+          </el-descriptions-item>
+          <el-descriptions-item :label="t('system.formatPlugins.host')">{{ runtimeHostName(selectedRelease) }}</el-descriptions-item>
+          <el-descriptions-item :label="t('system.formatPlugins.state')">{{ t(`system.formatPlugins.states.${rowState(selectedRelease)}`) }}</el-descriptions-item>
+        </el-descriptions>
+        <section class="format-plugins__detail-section">
+          <h4>{{ t('system.formatPlugins.runtimeHosts') }}</h4>
+          <div v-if="selectedRelease.runtime_hosts && selectedRelease.runtime_hosts.length" class="format-plugins__detail-hosts">
+            <div v-for="host in selectedRelease.runtime_hosts" :key="`${selectedRelease.format_id}-${host.engine_id}`" class="format-plugins__detail-host">
+              <div>
+                <strong>{{ host.engine_name }} (#{{ host.engine_id }})</strong>
+                <small>{{ host.lifecycle_state || '—' }} · {{ host.connection_status || '—' }}</small>
+              </div>
+              <el-tag size="small" :type="host.available ? 'success' : 'warning'">{{ runtimeState(host.status) }}</el-tag>
+            </div>
+          </div>
+          <div v-else class="format-plugins__detail-host">
+            <strong>{{ runtimeHostName(selectedRelease) }}</strong>
+            <el-tag size="small" :type="selectedRelease.runtime_available ? 'success' : 'warning'">{{ runtimeLabel(selectedRelease) }}</el-tag>
+          </div>
         </section>
       </template>
     </el-drawer>
@@ -277,6 +322,8 @@ const approvalOpen = ref(false)
 const approvalError = ref('')
 const capabilityDetailsOpen = ref(false)
 const selectedCapability = ref(null)
+const releaseDetailsOpen = ref(false)
+const selectedRelease = ref(null)
 const hosts = ref([])
 const hostsLoading = ref(false)
 const hostsError = ref('')
@@ -302,6 +349,9 @@ const availableFormatCount = computed(() => capabilityRows.value.filter(row => r
 const enabledCount = computed(() => rows.value.filter(row => row.selected && row.available).length)
 const capabilityDetailsTitle = computed(() => selectedCapability.value
   ? t('system.formatPlugins.detailsTitle', { format: selectedCapability.value.format_id })
+  : t('system.formatPlugins.details'))
+const releaseDetailsTitle = computed(() => selectedRelease.value
+  ? t('system.formatPlugins.releaseDetailsTitle', { format: selectedRelease.value.format_id })
   : t('system.formatPlugins.details'))
 
 let read
@@ -403,6 +453,10 @@ function runtimeCapabilityLabel(value) {
 function openCapabilityDetails(row) {
   selectedCapability.value = row
   capabilityDetailsOpen.value = true
+}
+function openReleaseDetails(row) {
+  selectedRelease.value = row
+  releaseDetailsOpen.value = true
 }
 
 async function confirmChange(row) {
@@ -684,6 +738,12 @@ async function submitApproval() {
   padding: 0;
   color: var(--el-color-primary);
   font-size: 12px;
+}
+.format-plugins__row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
 }
 .format-plugins__detail-hero {
   display: flex;

@@ -19,6 +19,8 @@
       "details": "View details",
       "detailsTitle": "Runtime capability · {format}",
       "detailsHint": "Review the Runtime capability declaration, external-table boundary, and current host status for this format.",
+      "releaseDetailsTitle": "Plugin release · {format}",
+      "releaseDetailsHint": "Review the external format plugin version, extensions, Runtime host, and tenant activation state.",
       "runtimeBound": "Runtime-bound",
       "externalTableOverride": "External table override",
       "runtimeHosts": "Runtime hosts",
