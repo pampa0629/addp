@@ -5393,6 +5393,66 @@
                 ]
             }
         },
+        "/query/{id}/source-grant/reissue": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "QueryService"
+                ],
+                "summary": "重新签发查询服务来源授权 | Reissue query service source grant",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "服务ID | Service ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "当前资源版本 | Current resource version",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_service_internal_models.QueryServiceVersionRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_service_internal_models.QueryServiceDTO"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/query/{id}/source-snapshot-diff": {
             "get": {
                 "security": [
@@ -9940,6 +10000,10 @@
                 },
                 "source": {
                     "$ref": "#/definitions/github_com_addp_service_internal_models.QueryServiceSourceRef"
+                },
+                "source_engine_type": {
+                    "description": "SourceEngineType freezes the native source engine used by a table service.\nIt is required to rebuild the exact catalog path for engines whose native\nnamespace is a database rather than a schema, such as ClickHouse.",
+                    "type": "string"
                 },
                 "spatial": {
                     "$ref": "#/definitions/datatype.SpatialInfo"

@@ -255,6 +255,47 @@ func (h *QueryServiceHandler) GetService(c *gin.Context) {
 	c.JSON(http.StatusOK, result)
 }
 
+// ReissueSource 重新签发查询服务的来源读取授权，保留旧修订的撤销记录。
+// @Summary 重新签发查询服务来源授权 | Reissue query service source grant
+// @Tags QueryService
+// @Produce json
+// @Param id path int true "服务ID | Service ID"
+// @Param request body models.QueryServiceVersionRequest true "当前资源版本 | Current resource version"
+// @Success 200 {object} models.QueryServiceDTO
+// @Failure 403 {object} map[string]string
+// @Failure 409 {object} map[string]string
+// @Router /query/{id}/source-grant/reissue [post]
+// @Security BearerAuth
+func (h *QueryServiceHandler) ReissueSource(c *gin.Context) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid service ID"})
+		return
+	}
+	var req models.QueryServiceVersionRequest
+	if err := bindServiceDefinition(c, &req); err != nil || req.Version <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, servicei18n.MsgInvalidQueryRequest), "error_code": "invalid_query_request"})
+		return
+	}
+	result, err := h.svc.ReissueSource(queryProtectionContext(c), uint(id), tenantIDValue(c), req.Version)
+	if err != nil {
+		if writeQueryProtectionError(c, err) {
+			return
+		}
+		if writeServiceVersionConflict(c, err) {
+			return
+		}
+		if errors.Is(err, commonapi.ErrForbidden) || errors.Is(err, svc.ErrSourceDenied) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "source grant reissue denied"})
+			return
+		}
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
+		return
+	}
+	result.ServiceOwner = serviceActor(c).Owns(tenantIDValue(c), result.OwnerMembershipID, result.CreatedBy)
+	c.JSON(http.StatusOK, result)
+}
+
 // UpdateService 更新服务
 // @Summary 更新查询服务 | Update query service
 // @Description 仅更新标题、描述、关键词及启停状态，其他配置须保存草稿。 | Only title, description, keywords and status are accepted. Save other changes as a draft.
