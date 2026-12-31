@@ -6,6 +6,14 @@ set -eu
 : "${POSTGRES_PASSWORD:?PostgreSQL deployment password required}"
 : "${PGDATA:=/var/lib/postgresql/data/pgdata}"
 
+# docker-compose.infra.yml keeps the official image command (`postgres`) while
+# replacing its entrypoint for the non-root bootstrap path.  The official
+# entrypoint normally consumes that command token before invoking postgres.
+# Consume it here as well so the server receives only actual options.
+if [ "${1:-}" = postgres ]; then
+  shift
+fi
+
 mkdir -p "$PGDATA"
 if [ ! -s "$PGDATA/PG_VERSION" ]; then
   password_file=$(mktemp)
