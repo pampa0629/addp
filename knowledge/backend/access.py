@@ -19,7 +19,7 @@ from authorization_permissions_generated import (
 )
 from flow import Document
 from format_facts import FormatFacts
-from source import SourceAuthorizationRequired, SourceReader
+from source import SourceAuthorizationBoundaryChanged, SourceAuthorizationRequired, SourceReader
 from protection import ProjectionStore, apply_projection, snapshot_hash
 
 
@@ -232,6 +232,13 @@ class RequestAccess:
                 raise SourceAuthorizationRequired
             raise PermissionError("source read denied")
         if response.status_code != 204:
+            if response.status_code == 409:
+                try:
+                    payload = response.json()
+                except ValueError:
+                    payload = {}
+                if payload.get("error_code") == SourceAuthorizationBoundaryChanged.error_code:
+                    raise SourceAuthorizationBoundaryChanged
             response.raise_for_status()
             raise PermissionError("source read check unavailable")
         await self.require_library(doc, "read")

@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from addp_common.auth import AuthorizationContext
 from flow import Knowledge
+from source import SourceAuthorizationBoundaryChanged
 
 
 class _Result:
@@ -277,6 +278,24 @@ class TestLibrarySearchContract(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(hits, [])
         self.assertEqual(access.source_checks, 2)
+
+    async def test_stale_source_boundary_skips_one_document_and_keeps_other_hits(self):
+        stale = uuid4()
+        authorized = uuid4()
+        db = _Database(stale, _parts(), ((authorized, _parts()),))
+        index = _Index([f"{stale.hex}_0", f"{authorized.hex}_0"])
+        access = _Access("a" * 64)
+
+        async def check_source_read(doc, source_format):
+            access.source_checks += 1
+            if doc.item == 7:
+                raise SourceAuthorizationBoundaryChanged
+
+        access.check_source_read = check_source_read
+        hits = await Knowledge(db, None, None, "", index).search_library(access, 1, 9, "query")
+
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0].citation.generation, authorized)
 
     async def test_library_search_fetches_only_index_candidates_from_database(self):
         generation = uuid4()
