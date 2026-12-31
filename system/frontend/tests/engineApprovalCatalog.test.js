@@ -144,6 +144,23 @@ describe('persistent PG node candidates', () => {
  })
 })
 
+describe('persistent Git node candidates', () => {
+  it('accepts Git namespace, repository, ref and directory identities while rejecting file leaves', () => {
+    const root = grantRoot('service')
+    const namespace = { ...root, segments: [...root.segments, { term: 'namespace', kind: 'namespace', name: 'pampa0629' }] }
+    const repository = { ...namespace, segments: [...namespace.segments, { term: 'repository', kind: 'repository', name: 'gischain' }] }
+    const ref = { ...repository, segments: [...repository.segments, { term: 'ref', kind: 'branch', name: 'feature/api' }] }
+    const directory = { ...ref, segments: [...ref.segments, { term: 'directory', kind: 'directory', name: 'docs' }] }
+    const file = { ...directory, segments: [...directory.segments, { term: 'file', kind: 'file', name: 'README.md' }] }
+    expect(isGrantNodePath(root, '2')).toBe(true)
+    expect(isGrantNodePath(namespace, '2')).toBe(true)
+    expect(isGrantNodePath(repository, '2')).toBe(true)
+    expect(isGrantNodePath(ref, '2')).toBe(true)
+    expect(isGrantNodePath(directory, '2')).toBe(true)
+    expect(isGrantNodePath(file, '2')).toBe(false)
+  })
+})
+
 // The combined picker retains typed identity owners and never enumerates items
 // just to select a scope. Pagination/capacity remain the existing item contract.
 describe('mixed PG authorization tree', () => {

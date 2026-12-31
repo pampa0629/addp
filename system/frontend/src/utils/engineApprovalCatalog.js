@@ -111,7 +111,31 @@ export function isGrantNodePath(path, engineID) {
     return parts.length <= 62 && parts.every(part => part.term === 'namespace' && part.kind === 'namespace' && validName(part.name, 4096))
   }
   if (root.term === 'server') return parts.length <= 1 && parts.every(part => ['schema', 'database'].includes(part.term) && part.kind === 'namespace' && validName(part.name, 512))
-  if (root.term === 'service') return parts.length <= 63 && parts.every((part, index) => part.term === (index === 0 ? 'bucket' : 'prefix') && part.kind === part.term && validName(part.name, 4096) && !['.', '..'].includes(part.name) && !/[\\/]/.test(part.name))
+  if (root.term === 'service') {
+    // Object storage uses service -> bucket -> prefix. Git uses the same
+    // structural root with namespace -> repository -> ref -> directory.
+    // Keep both shapes explicit so a Git node is not rejected as an invalid
+    // object-storage target before it reaches the System node-identity API.
+    if (parts.length === 0) return true
+    if (parts[0]?.term === 'namespace') {
+      let index = 0
+      while (index < parts.length && parts[index].term === 'namespace') {
+        const part = parts[index]
+        if (part.kind !== 'namespace' || !validName(part.name, 4096) || ['.', '..'].includes(part.name) || /[\\/]/.test(part.name)) return false
+        index++
+      }
+      if (index === parts.length) return true
+      const repository = parts[index]
+      if (repository.term !== 'repository' || repository.kind !== 'repository' || !validName(repository.name, 4096) || ['.', '..'].includes(repository.name) || /[\\/]/.test(repository.name)) return false
+      index++
+      if (index === parts.length) return true
+      const ref = parts[index]
+      if (ref.term !== 'ref' || !['branch', 'tag', 'commit'].includes(ref.kind) || !validName(ref.name, 4096) || ['.', '..'].includes(ref.name) || ref.name.includes('\\')) return false
+      index++
+      return index === parts.length || parts.slice(index).every(part => part.term === 'directory' && part.kind === 'directory' && validName(part.name, 4096) && !['.', '..'].includes(part.name) && !/[\\/]/.test(part.name))
+    }
+    return parts.length <= 63 && parts.every((part, index) => part.term === (index === 0 ? 'bucket' : 'prefix') && part.kind === part.term && validName(part.name, 4096) && !['.', '..'].includes(part.name) && !/[\\/]/.test(part.name))
+  }
   return root.term === 'root' && parts.length <= 63 && parts.every(part => part.term === 'directory' && part.kind === 'directory' && validName(part.name, 4096) && !['.', '..'].includes(part.name) && !/[\\/]/.test(part.name))
 }
 export const isApprovalNode = node => !!node?.metadata?.node_identity && isGrantNodePath(node.metadata.node_identity.target, node.metadata.engine_id)
