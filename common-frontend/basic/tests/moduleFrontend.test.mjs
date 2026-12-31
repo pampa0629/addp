@@ -24,6 +24,13 @@ test('direct module documents redirect before initialization and preserve the re
     'http://example.test:6170/module-ui/security/?tab=details')
   assert.equal(redirect(config, '/module-ui/security/login?redirect=%2F', '[::1]:6191').headers.Location,
     'http://[::1]:6170/module-ui/security/login?redirect=%2F')
+
+  const canonical = withModuleFrontend('security', {}, {
+    VITE_ADDP_CONSOLE_PORT: '6170',
+    VITE_ADDP_CONSOLE_ORIGIN: 'http://localhost:6170'
+  })
+  assert.equal(redirect(canonical, '/protection-enrollments?locator=a%2Fb', '127.0.0.1:6191').headers.Location,
+    'http://localhost:6170/module-ui/security/protection-enrollments?locator=a%2Fb')
 })
 
 test('proxy documents, iframe requests, assets and fixture base overrides do not redirect', () => {
