@@ -102,9 +102,19 @@ func exerciseFileAuthorizationFacts(t *testing.T, db *gorm.DB) {
 		if err := db.Save(&item).Error; err != nil {
 			t.Fatal(err)
 		}
-		facts, err := NewMetadataQueryService(db).GetDataItemAuthorizationFacts(t.Context(), item.TenantID, item.Fingerprint)
+		resolverCalled := false
+		facts, err := NewMetadataQueryService(db).WithEngineTypeResolver(func(_ context.Context, tenantID, engineID uint) (string, error) {
+			resolverCalled = true
+			if tenantID != item.TenantID || engineID != item.EngineID {
+				t.Fatalf("resolver scope = tenant %d engine %d", tenantID, engineID)
+			}
+			return "nfs", nil
+		}).GetDataItemAuthorizationFacts(t.Context(), item.TenantID, item.Fingerprint)
 		if err != nil || facts.BasisState != authorizationfacts.AuthorizationBasisComplete || facts.SingleFileRead == nil {
 			t.Fatalf("legacy external table facts = %+v, err=%v", facts, err)
+		}
+		if !resolverCalled {
+			t.Fatal("legacy external table did not resolve its engine type")
 		}
 		if facts.SingleFileRead.FileComposition == nil || !facts.SingleFileRead.FileComposition.ExternalTableFile() {
 			t.Fatalf("legacy external table binding = %+v", facts.SingleFileRead)
