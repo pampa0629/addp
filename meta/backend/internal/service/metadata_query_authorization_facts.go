@@ -32,6 +32,9 @@ func projectDataItemAuthorizationFacts(item models.MetaItem, observedAt time.Tim
 		AfterDeleteOperationID: item.IndexDeleteOperationID,
 		ObservedAt:             observedAt, BasisState: authorizationfacts.AuthorizationBasisIncomplete}
 	err := func() error {
+		if handled, err := projectGitFileAuthorizationFacts(lookup, item, facts); handled || err != nil {
+			return err
+		}
 		layout := commonjson.String(item.Attributes, "item", "layout")
 		if item.ItemType == plugin.EngineCatalogTermFile || item.ItemType == plugin.EngineCatalogTermObject {
 			externalTable := layout == "single" && commonjson.String(item.Attributes, "item", "data_type") == string(datatype.Table) &&
