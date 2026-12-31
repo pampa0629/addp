@@ -155,7 +155,7 @@ bash scripts/dev/keepalive.sh start -system
 bash scripts/dev/keepalive.sh restart -all
 ```
 
-**退出行为**: `Ctrl+C` 属于显式中断，会按本次命令的模块范围调用 `scripts/dev/stop.sh`。宿主回收、TERM 或脚本异常退出时只释放生命周期锁并保留已托管服务，避免 Codex 会话结束造成页面全部离线。需要停止时显式执行 `scripts/dev/stop.sh`，该请求会排入当前 keepalive 并由持有者安全执行。无参数启动的显式中断范围为 `-all`。
+**退出行为**: `Ctrl+C`、宿主回收、TERM 或脚本异常退出时只释放生命周期锁并保留已托管服务，避免命令会话结束造成页面全部离线。需要停止时显式执行 `scripts/dev/stop.sh`，该请求会排入当前 keepalive 并由持有者安全执行。keepalive 会把退出原因、退出码、PID 和托管范围追加记录到 `.dev-state/keepalive-exit.log`。
 
 **生命周期锁**: 整个托管周期持有 `.dev-state/lifecycle.lock`。宿主回收时释放锁但不停止服务。已有 keepalive 持锁时，外部 `start.sh`、`restart.sh` 或 `stop.sh` 会进入 `.dev-state/lifecycle-requests` 请求队列，由 keepalive 所有者串行执行并同步返回结果。失效锁会先原子隔离到 `.dev-state/lifecycle-stale/`，再允许新的持有者接管，不会因为残留目录长期阻塞，也不会自动停止现有进程。锁的所有权与继承规则见[生命周期规范](../../docs/spec/addp开发服务生命周期与构建身份规范.md#一生命周期互斥)。
 
