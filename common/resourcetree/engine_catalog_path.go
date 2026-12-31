@@ -32,6 +32,14 @@ func EngineCatalogPathFromLocator(model plugin.EngineCatalogModelSpec, loc *Reso
 		if len(model.Levels) == 1 {
 			return singleLevelServiceCatalogPathFromLocator(model, loc)
 		}
+		// Object storage has special path semantics because one bucket can
+		// contain an arbitrary number of prefix segments. Other multi-level
+		// service catalogs, such as Git (service -> namespace -> repository ->
+		// ref -> directory -> file), map locator segments to their declared
+		// levels and must use the model-aware resolver below.
+		if len(model.Levels) > 0 && model.Levels[0].Term != plugin.EngineCatalogTermBucket {
+			return serverCatalogPathFromLocator(model, loc)
+		}
 		return objectCatalogPathFromLocator(loc)
 	case plugin.EngineCatalogTermRoot:
 		return fileCatalogPathFromLocator(loc)
@@ -66,7 +74,7 @@ func singleLevelServiceCatalogPathFromLocator(model plugin.EngineCatalogModelSpe
 
 func serverCatalogPathFromLocator(model plugin.EngineCatalogModelSpec, loc *ResourceLocator) (plugin.EngineCatalogPath, error) {
 	const maxLevels = 128
-	if model.PathVersion != plugin.EngineCatalogPathVersion || model.RootTerm != plugin.EngineCatalogTermServer || len(model.Levels) == 0 || len(model.Levels) > maxLevels || len(loc.Path) > maxLevels {
+	if model.PathVersion != plugin.EngineCatalogPathVersion || (model.RootTerm != plugin.EngineCatalogTermServer && model.RootTerm != plugin.EngineCatalogTermService) || len(model.Levels) == 0 || len(model.Levels) > maxLevels || len(loc.Path) > maxLevels {
 		return plugin.EngineCatalogPath{}, fmt.Errorf("invalid or oversized server catalog model/path")
 	}
 	for i, level := range model.Levels {

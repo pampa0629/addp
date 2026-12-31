@@ -165,6 +165,9 @@ export function createApprovalNodeCatalogAdapter(engine, readPage) {
     return childrenPromises.get(key)
   }
   return {
+    // Children are paged and fully materialized before they are returned.
+    // This is the branch-selection contract used by ResourceTreePicker.
+    completeTree: true,
     listEngines: async () => [{ ...engine, id }], getTreeRoot: root,
     invalidate() { epoch++; rootPromise = undefined; childrenPromises = new Map(); nodes = new Map() },
     async getNodeChildren(node) { const owned = nodes.get(node?.id); if (!owned || owned.locator !== node.locator) throw new Error('invalidCatalogTarget'); return children(owned) },
@@ -211,6 +214,10 @@ export function createMixedApprovalCatalogAdapter(engine, listItems, readFacts, 
       ancestry.at(-1) === row.name && ancestry.join('/') === row.full_name)
   }
   return {
+    // The mixed adapter fully materializes every node page before returning
+    // children. ResourceTreePicker uses this contract to allow branch
+    // selection without treating a valid node tree as incomplete.
+    completeTree: true,
     listEngines: async () => [{ ...engine, id }],
     async getTreeRoot() { const epoch = generation; return current(epoch, display(await scopes.getTreeRoot())) },
     invalidate() { generation++; leaves = new Map(); children = new Map(); scopes.invalidate() },

@@ -110,6 +110,18 @@ func (d *EngineCatalogScanDispatcher) dispatchTargets(p plugin.EnginePlugin, pla
 			sub := req
 			sub.Targets = nil
 			if t.entry != nil {
+				if plan.Strategy == scanflow.EngineCatalogScanFile {
+					part, err = d.contentScanner.ScanFileCatalogPaths(req, []plugin.EngineCatalogPath{t.path})
+					result.CatalogNodes += part.CatalogNodes
+					result.Items += part.Items
+					result.Fields += part.Fields
+					result.Extraction = scanflow.MergeExtractionCounts(result.Extraction, part.Extraction)
+					failures.Add(t.path.StringPath(), err)
+					if req.Reporter != nil {
+						req.Reporter.Advance(t.path.StringPath(), i+1, len(targets), map[string]interface{}{"items": part.Items, "fields": part.Fields})
+					}
+					continue
+				}
 				sub.CatalogPaths = []string{t.path.StringPath()}
 				if t.entry.Kind == plugin.EngineCatalogKindPrefix {
 					// Preserve the prefix selection when a same-name object exists.

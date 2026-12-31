@@ -41,6 +41,10 @@ func (a fileCatalogAdapter) ScanPaths(ctx context.Context, resource *commonModel
 	return a.runtime.ScanPaths(ctx, resource, tenantID, paths, scanDepth, force, reporter)
 }
 
+func (a fileCatalogAdapter) ScanCatalogPaths(ctx context.Context, resource *commonModels.Engine, tenantID uint, paths []plugin.EngineCatalogPath, scanDepth string, force bool, reporter scanflow.ProgressReporter) (scanflow.DispatchResult, error) {
+	return a.runtime.ScanCatalogPaths(ctx, resource, tenantID, paths, scanDepth, force, reporter)
+}
+
 func (a fileCatalogAdapter) ScanRefGroups(ctx context.Context, resource *commonModels.Engine, tenantID uint, groups []models.ScanRefGroup, scanDepth string, force bool, reporter scanflow.ProgressReporter) (scanflow.DispatchResult, error) {
 	return a.runtime.ScanRefGroups(ctx, resource, tenantID, groups, scanDepth, force, reporter)
 }
