@@ -17,9 +17,9 @@ test('tenant-wide search returns hits from readable libraries and opens a citati
     if (req.headers().authorization !== 'Bearer isolated-knowledge') return reply({}, 401)
     calls.push(method + ' ' + path)
     if (path === root && method === 'GET') return reply({ data: rows, page: 1, page_size: 10, total: rows.length, total_pages: 1 })
-    if (path === root + '/search' && method === 'POST') return reply([
+    if (path === root + '/search/page' && method === 'POST') return reply({ data: [
       { library_id: 2, engine_id: 39, item_id: 49869, generation: 'generation-1', part: 0, page: 2, text: '跨库检索命中的巡检片段。', format: 'pdf' }
-    ])
+    ], page: { limit: 20, has_more: false, next_cursor: null } })
     if (path === root + '/2/engines/39/items/49869/generations/generation-1/citations/0' && method === 'GET') {
       return route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4\n%%EOF' })
     }
@@ -34,6 +34,6 @@ test('tenant-wide search returns hits from readable libraries and opens a citati
   await expect(page.locator('.tenant-search .hit-source')).toContainText('水利工程档案')
   await button(page, '回看原文').click()
   await expect(page.locator('.tenant-search iframe')).toHaveAttribute('src', /#page=2$/)
-  expect(calls).toContain('POST ' + root + '/search')
+  expect(calls).toContain('POST ' + root + '/search/page')
   expect(calls).toContain('GET ' + root + '/2/engines/39/items/49869/generations/generation-1/citations/0')
 })

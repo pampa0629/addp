@@ -55,7 +55,7 @@ test('owner can change and revoke a member role', async ({ page }) => {
   const { calls, members } = await visitOwner(page)
   await button(page, '成员与角色').click()
   await expect(page.getByRole('dialog').first()).toContainText('24')
-  await page.locator('.el-select').first().click()
+  await page.getByRole('dialog').first().locator('.el-select').first().click()
   await page.getByRole('option', { name: '编辑者' }).click()
   await expect(page.getByRole('dialog').first()).toContainText('编辑者')
   expect(members.find(row => row.membership === '24').role).toBe('editor')
