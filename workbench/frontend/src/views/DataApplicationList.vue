@@ -2,7 +2,10 @@
   <div class="page" data-testid="data-application-list">
     <div class="page-header">
       <div><h2>{{ t('workbench.dataApplications') }}</h2><p>{{ t('workbench.dataApplicationsSubtitle') }}</p></div>
-      <el-button v-if="authStore.hasPermission('workbench.data_application.create')" type="primary" @click="router.push('/applications/new')"><el-icon><Plus /></el-icon>{{ t('workbench.createDataApplication') }}</el-button>
+      <div class="header-actions">
+        <el-button v-if="authStore.hasPermission('workbench.data_application.create')" plain @click="externalAIWorkspaceDialog?.open()">{{ t('workbench.externalAI.createWorkspace') }}</el-button>
+        <el-button v-if="authStore.hasPermission('workbench.data_application.create')" type="primary" @click="router.push('/applications/new')"><el-icon><Plus /></el-icon>{{ t('workbench.createDataApplication') }}</el-button>
+      </div>
     </div>
     <el-card v-loading="loading || Boolean(deletingID)">
       <el-table :data="items">
@@ -24,6 +27,7 @@
     </el-card>
 
     <DataApplicationDeliveryDialog ref="deliveryDialog" />
+    <ExternalAIWorkspaceDialog ref="externalAIWorkspaceDialog" @imported="openImportedApplication" />
   </div>
 </template>
 
@@ -38,6 +42,7 @@ import { deleteDataApplication, listDataApplications } from '../api/dataApplicat
 import { commitLatestDataApplicationRequest, confirmDataApplicationAction, dataApplicationDeletionContext, dataApplicationListPageContext } from '../utils/dataApplicationDraft.mjs'
 import { navigateWorkbenchRoute } from '../utils/moduleNavigation'
 import DataApplicationDeliveryDialog from '../components/DataApplicationDeliveryDialog.vue'
+import ExternalAIWorkspaceDialog from '../components/ExternalAIWorkspaceDialog.vue'
 import { useAuthStore } from '../store/auth'
 
 const { t } = useI18n()
@@ -50,6 +55,7 @@ const page = ref(1)
 const loading = ref(false)
 const deletingID = ref('')
 const deliveryDialog = ref(null)
+const externalAIWorkspaceDialog = ref(null)
 const listLoadRequests = createLatestRequestCoordinator()
 const listDeletionRequests = createLatestRequestCoordinator()
 
@@ -133,10 +139,15 @@ function openDelivery(row) {
   return deliveryDialog.value?.open(row.id, row.current_revision_number)
 }
 
+function openImportedApplication(application) {
+  if (!application?.id) return
+  router.push(`/applications/${application.id}`)
+}
+
 onMounted(load)
 onBeforeUnmount(invalidateListRequests)
 </script>
 
 <style scoped>
-.page{display:flex;flex-direction:column;gap:16px}.page-header{display:flex;justify-content:space-between;align-items:center}.page-header h2{margin:0;color:var(--addp-text-primary)}.page-header p{margin:6px 0 0;color:var(--addp-text-secondary)}.el-pagination{margin-top:16px;justify-content:flex-end}@media (max-width:768px){.page-header{align-items:stretch;flex-direction:column}}
+.page{display:flex;flex-direction:column;gap:16px}.page-header{display:flex;justify-content:space-between;align-items:center}.header-actions{display:flex;gap:8px;flex-wrap:wrap}.page-header h2{margin:0;color:var(--addp-text-primary)}.page-header p{margin:6px 0 0;color:var(--addp-text-secondary)}.el-pagination{margin-top:16px;justify-content:flex-end}@media (max-width:768px){.page-header{align-items:stretch;flex-direction:column}.header-actions{margin-top:12px}}
 </style>
