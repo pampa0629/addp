@@ -26281,6 +26281,18 @@ def test_tree_crown_fusion_preserves_review_and_uses_named_ports(tmp_path):
         assert frame.geometry.name == 'outline' and 'height_m' not in frame
 
 
+def test_tree_crown_fusion_keeps_broad_green_surfaces_for_review(tmp_path):
+    from operators.tree_crowns import tree_crown_fusion
+
+    with raster_workspace():
+        args = _crown_inputs(tmp_path)
+        frame = args['input_gdf'].copy()
+        frame.geometry = [shapely.box(500008, 2500008, 500020, 2500016)]
+        result = tree_crown_fusion(**dict(args, input_gdf=frame))
+        assert result['result'].empty
+        assert result['review'].review_reason.tolist() == ['grassland']
+
+
 @pytest.mark.parametrize('case', ['road', 'building', 'vegetation', 'weak', 'rgb_coverage', 'elevation'])
 def test_tree_crown_fusion_exclusion_or_missing_support(tmp_path, case):
     from operators.tree_crowns import tree_crown_fusion
