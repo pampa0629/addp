@@ -152,6 +152,16 @@ class IcebergDriverTest(unittest.TestCase):
             _filtered_frame(frame, self.metadata, bad, column)
         frame.filter.assert_not_called()
 
+    def test_date_null_filter_is_safe_and_uses_frozen_identity(self):
+        frame, column = Mock(), Mock()
+        date = dict(self.station, field_id=4, name='day', type='date')
+        self.columns.return_value = [native(1, 'old.site'), native(2, 'quality'), native(3, 'private'), native(4, 'day', 'DATE')]
+        null_filter = dict(self.lease, filter={'groups': [dict(field=date, terms=[dict(op='is_null')])]})
+        _filtered_frame(frame, self.metadata, null_filter, column)
+        column.assert_called_once_with('day')
+        column.return_value.isNull.assert_called_once_with()
+        frame.filter.assert_called_once()
+
     def test_decimal_null_filter_is_safe_but_value_comparison_is_not(self):
         frame, column = Mock(), Mock()
         decimal = dict(self.station, type='decimal', decimal={'precision': 19, 'scale': 2})

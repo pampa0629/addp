@@ -129,6 +129,7 @@ func TestIcebergFilterTypedLiterals(t *testing.T) {
 		{`"station" = ''`, "eq", ""},
 		{`"reading" is null`, "is_null", ""},
 		{`"active" IS NOT NULL`, "not_null", ""},
+		{`"day" IS NULL`, "is_null", ""},
 	} {
 		stmt, err := parseIcebergStatement(filterSQL+tc.sql, "duckdb")
 		if err != nil || stmt.limit != -1 {
@@ -141,7 +142,7 @@ func TestIcebergFilterTypedLiterals(t *testing.T) {
 	}
 	for _, cond := range []string{
 		`"site"='x'`, `"reading"=NULL`, `"reading" > '1'`, `"reading" = "a.b"`, `"reading" != 2`, `"reading" = 2.0`,
-		`"a.b"=2147483648`, `"reading"=9223372036854775808`, `"reading" < 2e1`, `"active"=1`, `"day" IS NULL`,
+		`"a.b"=2147483648`, `"reading"=9223372036854775808`, `"reading" < 2e1`, `"active"=1`,
 		`"reading" > 0 AND "a.b" < 9 AND "reading" = 2`, `"reading">0 AND "reading">2`, `"reading">0 AND "reading"<2 AND "reading"<1`,
 		`"active" IS NULL OR TRUE`, `"active" > false`, `"station" = true`, `"station" < 'x'`, `"station" = 'a\b'`,
 		`"station" LIKE '%'`, `"station" IN ('x')`, `"reading" = ?`, `lower("station")='a'`, `"reading" = (SELECT 1)`,
@@ -238,7 +239,7 @@ func TestIcebergAggregateManagedTableDeniedEvenWithPersonalException(t *testing.
 // Exercise the real projection gate independently of SQL admission. Only
 // reading is protected, and it is not an output column.
 func TestIcebergFilterProtectedSourceDeniedBeforeRead(t *testing.T) {
-	for _, where := range []string{`"reading" >= 1`, `"active" = false AND "reading" >= 1`} {
+	for _, where := range []string{`"reading" >= 1`, `"active" = false AND "reading" >= 1`, `"active" = false AND "day" IS NULL`} {
 		t.Run(where, func(t *testing.T) { testProtectedIcebergRead(t, filterSQL+where+" LIMIT 0", false) })
 	}
 }
@@ -286,8 +287,12 @@ func testProtectedIcebergRead(t *testing.T, query string, aggregate bool) {
 	if frozen.Filter != nil {
 		field = frozen.Filter.Groups[len(frozen.Filter.Groups)-1].Field
 	}
-	if field.Name != "reading" || field.FieldID != 12 || !aggregate && frozen.Fields[0].FieldID != 11 {
-		t.Fatal("expected only the last hidden field to be protected")
+	wantName, wantID := "reading", 12
+	if strings.Contains(query, `"day"`) {
+		wantName, wantID = "day", 15
+	}
+	if field.Name != wantName || field.FieldID != wantID || !aggregate && frozen.Fields[0].FieldID == field.FieldID {
+		t.Fatal("expected the last hidden field to be protected")
 	}
 	component := dataprotection.Component{Key: field.Name, Path: []dataprotection.PathSegment{{Name: field.Name, Container: "scalar"}}, ValueType: string(field.Type)}
 	component.SchemaFingerprint, err = dataprotection.ComponentSchemaFingerprint(source.IcebergFields, component)
