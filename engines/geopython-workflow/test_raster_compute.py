@@ -26293,6 +26293,21 @@ def test_tree_crown_fusion_keeps_broad_green_surfaces_for_review(tmp_path):
         assert result['review'].review_reason.tolist() == ['grassland']
 
 
+def test_tree_crown_fusion_uses_elevation_to_keep_a_broad_canopy(tmp_path):
+    from operators.tree_crowns import tree_crown_fusion
+
+    with raster_workspace():
+        args = _crown_inputs(tmp_path)
+        frame = args['input_gdf'].copy()
+        frame.geometry = [shapely.box(500008, 2500008, 500020, 2500016)]
+        ground = np.full((96, 96), 7.)
+        args.update(_elevation_grid_pair(tmp_path, ground + 8, ground, .5))
+        result = tree_crown_fusion(**dict(args, input_gdf=frame))
+        assert len(result['result']) == 1
+        assert result['review'].empty
+        assert result['result'].height_m.tolist() == [8.]
+
+
 @pytest.mark.parametrize('case', ['road', 'building', 'vegetation', 'weak', 'rgb_coverage', 'elevation'])
 def test_tree_crown_fusion_exclusion_or_missing_support(tmp_path, case):
     from operators.tree_crowns import tree_crown_fusion
