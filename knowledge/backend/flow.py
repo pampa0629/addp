@@ -11,6 +11,7 @@ from addp_common.client.inference import EmbeddingInput, InferenceClient
 from document_ingest import parse_document_text
 from format_facts import FormatFacts
 from psycopg.types.json import Jsonb
+from search_revision import search_revision as build_search_revision
 
 PARSER_VERSION = "knowledge-pdf-reader/v1"
 TEXT_PARSER_VERSION = "knowledge-text-parser/v1"
@@ -711,6 +712,51 @@ class Knowledge:
 
             raise SourceAuthorizationRequired
         return result
+
+    async def search_revision(
+        self,
+        tenant: int,
+        library: int | None,
+        source_format: str | None = None,
+        directory: int | None = None,
+    ) -> str:
+        """Return the active generation revision used to bind a search cursor."""
+
+        if type(tenant) is not int or tenant <= 0:
+            raise ValueError("invalid search tenant")
+        if library is not None and (type(library) is not int or library <= 0):
+            raise ValueError("invalid search library")
+        if source_format is not None and source_format not in ("pdf", "text", "markdown"):
+            raise ValueError("unsupported search format")
+        if directory is not None and (library is None or type(directory) is not int or directory <= 0):
+            raise ValueError("invalid search directory")
+        statement = (
+            "SELECT generation,digest,source_format FROM pdf_generation "
+            "WHERE tenant=%s AND state='active'"
+        )
+        params: tuple = (tenant,)
+        if library is not None:
+            statement += " AND library=%s"
+            params += (library,)
+        if source_format is not None:
+            statement += " AND source_format=%s"
+            params += (source_format,)
+        if directory is not None:
+            statement += (
+                " AND EXISTS (SELECT 1 FROM library_document_directory b "
+                "WHERE b.tenant=pdf_generation.tenant "
+                "AND b.library=pdf_generation.library "
+                "AND b.engine=pdf_generation.engine "
+                "AND b.item=pdf_generation.item "
+                "AND b.directory=%s)"
+            )
+            params += (directory,)
+        statement += " ORDER BY generation"
+        rows = await (await self.db.execute(statement, params)).fetchall()
+        return build_search_revision(
+            ((str(generation), digest, source_format) for generation, digest, source_format in rows),
+            sort="relevance,id",
+        )
 
     async def search_library(
         self,
