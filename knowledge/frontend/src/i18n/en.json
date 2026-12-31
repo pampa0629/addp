@@ -78,6 +78,8 @@
     "indexedDocuments": "Library documents",
     "reloadDocuments": "Reload documents",
     "loadMoreDocuments": "Load more",
+    "loadMoreSearch": "Load more search results",
+    "searchExpired": "Search expired. Please search again",
     "documentsFailed": "Could not load library documents. Refresh to retry.",
     "documentsEmpty": "This library has no linked documents yet.",
     "engineNumber": "Engine {id}",

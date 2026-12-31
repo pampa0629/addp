@@ -78,6 +78,8 @@
     "indexedDocuments": "库内文档",
     "reloadDocuments": "刷新文档",
     "loadMoreDocuments": "加载更多",
+    "loadMoreSearch": "加载更多检索结果",
+    "searchExpired": "检索已过期，请重新检索",
     "documentsFailed": "库内文档加载失败，请刷新重试。",
     "documentsEmpty": "当前知识库还没有已关联的文档。",
     "engineNumber": "引擎 {id}",
