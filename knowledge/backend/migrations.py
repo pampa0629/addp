@@ -89,4 +89,5 @@ def grant_runtime_privileges(db, role: str = "addp_knowledge") -> None:
     db.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON knowledge_protection_checkpoint TO {} ").format(identifier))
     db.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON knowledge_protection_projection TO {} ").format(identifier))
     db.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON knowledge_generation_protection TO {} ").format(identifier))
+    db.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON knowledge_search_cursor TO {} ").format(identifier))
     db.execute(sql.SQL("GRANT USAGE ON SEQUENCE library_id_seq TO {} ").format(identifier))
