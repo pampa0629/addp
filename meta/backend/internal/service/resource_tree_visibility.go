@@ -84,16 +84,28 @@ func filterMetadataResourceTree(ctx context.Context, root *resourcetree.TreeNode
 			if node == root {
 				path = rootPath
 			} else if parent.EngineID != 0 {
-				part := plugin.EngineCatalogSegment{Term: node.Type, Kind: node.Type, Name: node.Label}
-				switch node.Type {
-				case "schema", "database":
-					part.Kind = "namespace"
-				case "dir":
-					part.Term = "directory"
-					part.Kind = "directory"
+				// Provider-owned catalog attributes preserve kinds that a ResourceType
+				// cannot carry. Git refs are the important case because `ref` is the
+				// locator type while the authorization segment must be branch, tag or
+				// commit. Use the structured path when it is a direct child of the
+				// trusted parent, then retain the generic mapping for legacy engines.
+				if catalogPath, ok := resourcetree.CatalogPathFromAttributes(node.Metadata); ok &&
+					catalogPath.EngineID == engineID && len(catalogPath.Segments) == len(parent.Segments)+1 &&
+					len(parent.Segments) <= len(catalogPath.Segments) && slices.Equal(catalogPath.Segments[:len(parent.Segments)], parent.Segments) &&
+					authorizationfacts.ValidNodeIdentityTarget(*catalogPath) {
+					path = *catalogPath
+				} else {
+					part := plugin.EngineCatalogSegment{Term: node.Type, Kind: node.Type, Name: node.Label}
+					switch node.Type {
+					case "schema", "database":
+						part.Kind = "namespace"
+					case "dir":
+						part.Term = "directory"
+						part.Kind = "directory"
+					}
+					path = parent
+					path.Segments = append(slices.Clone(parent.Segments), part)
 				}
-				path = parent
-				path.Segments = append(slices.Clone(parent.Segments), part)
 			}
 			fullName, _ := node.Metadata["full_name"].(string)
 			expected, nameErr := nodeIdentityFullName(path)
