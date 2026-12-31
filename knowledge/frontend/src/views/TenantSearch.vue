@@ -36,6 +36,7 @@
       </div>
       <p>{{ hit.text }}</p>
     </div>
+    <el-button v-if="searchCursor" class="more" :loading="busy" @click="loadMore">{{ t('knowledge.loadMoreSearch') }}</el-button>
     <el-dialog :model-value="Boolean(pdfUrl)" :title="t('knowledge.citation')" width="min(960px, 96vw)"
       destroy-on-close @close="closePdf">
       <iframe v-if="pdfUrl" :src="pdfUrl" :title="t('knowledge.citation')" />
@@ -61,6 +62,7 @@ const { t } = useI18n()
 const scope = createLatestRequestScope()
 const query = ref(''), hits = ref([]), busy = ref(false), message = ref(''), failed = ref(false)
 const searchFormat = ref(''), searchStatus = ref('')
+const searchCursor = ref('')
 const pdfUrl = ref(''), textCitation = ref('')
 
 function closePdf() {
@@ -86,21 +88,48 @@ async function search() {
   busy.value = true
   failed.value = false
   message.value = ''
+  searchCursor.value = ''
   closeCitation()
   hits.value = []
   try {
-    const result = await scope.request(options => libraries.post('/search', buildSearchPayload(value, {
-      format: searchFormat.value,
-      status: searchStatus.value,
-    }), options))
+    const result = await scope.request(options => libraries.post('/search/page', {
+      ...buildSearchPayload(value, { format: searchFormat.value, status: searchStatus.value }),
+      limit: 20
+    }, options))
     if (!scope.current(ticket)) return
-    hits.value = Array.isArray(result) ? result : []
+    hits.value = Array.isArray(result?.data) ? result.data : []
+    searchCursor.value = result?.page?.next_cursor || ''
     if (!hits.value.length) message.value = 'tenantSearchNoHits'
   } catch (error) {
     if (!scope.current(ticket)) return
     failed.value = true
     const status = error.response?.status
-    message.value = status === 403 ? 'denied' : status === 409 ? 'conflict' : 'error'
+    message.value = status === 403 ? 'denied' : status === 409 ? 'conflict' : status === 410 ? 'searchExpired' : 'error'
+  } finally {
+    if (scope.current(ticket)) busy.value = false
+  }
+}
+
+async function loadMore() {
+  const value = query.value.trim()
+  if (!value || busy.value || !searchCursor.value) return
+  const ticket = scope.invalidate()
+  busy.value = true
+  failed.value = false
+  message.value = ''
+  try {
+    const result = await scope.request(options => libraries.post('/search/page', {
+      ...buildSearchPayload(value, { format: searchFormat.value, status: searchStatus.value }),
+      limit: 20, cursor: searchCursor.value
+    }, options))
+    if (!scope.current(ticket)) return
+    hits.value = hits.value.concat(Array.isArray(result?.data) ? result.data : [])
+    searchCursor.value = result?.page?.next_cursor || ''
+  } catch (error) {
+    if (!scope.current(ticket)) return
+    failed.value = true
+    const status = error.response?.status
+    message.value = status === 403 ? 'denied' : status === 409 ? 'conflict' : status === 410 ? 'searchExpired' : 'error'
   } finally {
     if (scope.current(ticket)) busy.value = false
   }
@@ -153,6 +182,7 @@ onBeforeUnmount(() => { scope.dispose(); closeCitation() })
 .search .el-select { width: 150px; }
 .hit { margin-top: 12px; padding: 14px; border: 1px solid var(--addp-border-color); border-radius: 8px; }
 .hit p { margin: 10px 0 0; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--addp-text-primary); }
+.more { width: 100%; margin-top: 12px; }
 .hit-source { margin-left: 10px; color: var(--addp-text-secondary); }
 .citation-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
 iframe { width: 100%; height: 68vh; border: 0; }
