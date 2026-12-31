@@ -42,7 +42,13 @@ function errorCodeFromPayload(payload) {
 }
 
 export function sourceReadAuthorizationRequired(error) {
-  return errorCodeFromPayload(error?.response?.data) === SOURCE_READ_AUTHORIZATION_ERROR
+  if (errorCodeFromPayload(error?.response?.data) === SOURCE_READ_AUTHORIZATION_ERROR) return true
+  // System's source-stream endpoint is the narrow origin for this classifier.
+  // Some gateways preserve the status but omit the structured error body. A
+  // bare 403 there still means the current principal lacks source-read access,
+  // so keep the permission-request path available instead of showing a generic
+  // preview failure.
+  return error?.response?.status === 403
 }
 
 export function sourceUnavailable(error) {
