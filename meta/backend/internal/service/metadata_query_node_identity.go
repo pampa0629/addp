@@ -56,11 +56,17 @@ func resolveNodeIdentitySnapshot(tx *gorm.DB, tenantID uint, input authorization
 		return nil, 0, errors.New("ambiguous node root identity")
 	}
 	parent := roots[0].ID
+	gitPath := authorizationfacts.IsGitNodeIdentityTarget(target)
 	for i, segment := range target.Segments[1:] {
 		if rootType == "server" {
 			childType = segment.Term
 		}
-		if rootType == "service" && i > 0 {
+		if gitPath {
+			childType = segment.Term
+			if childType == "directory" {
+				childType = "dir"
+			}
+		} else if rootType == "service" && i > 0 {
 			childType = "prefix"
 		}
 		var nodes []models.MetaNode
@@ -98,6 +104,9 @@ func nodeIdentityFullName(path plugin.EngineCatalogPath) (string, error) {
 	if len(path.Segments) == 0 {
 		return "", errors.New("missing node identity")
 	}
+	if authorizationfacts.IsGitNodeIdentityTarget(path) {
+		return path.StringPath(), nil
+	}
 	last := path.Segments[len(path.Segments)-1]
 	switch last.Term {
 	case "namespace":
@@ -128,15 +137,38 @@ func (s *MetadataQueryService) QueryNodeIdentities(ctx context.Context, tenantID
 		}
 		childType := input.NamespaceTerm
 		if input.Target.Segments[0].Term == "service" {
-			childType = "bucket"
-			if len(input.Target.Segments) > 1 {
-				childType = "prefix"
+			if len(input.Target.Segments) == 1 {
+				// Object and Git engines share the service root shape. Inspect both
+				// root child kinds and map each row to its canonical target below.
+				childType = "service-root"
+			} else if authorizationfacts.IsGitNodeIdentityTarget(input.Target) {
+				childType = "namespace"
+				if len(input.Target.Segments) > 1 {
+					switch input.Target.Segments[len(input.Target.Segments)-1].Term {
+					case "namespace":
+						childType = "repository"
+					case "repository":
+						childType = "ref"
+					case "ref", "directory":
+						childType = "dir"
+					}
+				}
+			} else {
+				childType = "bucket"
+				if len(input.Target.Segments) > 1 {
+					childType = "prefix"
+				}
 			}
 		}
 		if input.Target.Segments[0].Term == "root" {
 			childType = "dir"
 		}
-		query := tx.Model(&models.MetaNode{}).Where("tenant_id=? AND engine_id=? AND parent_node_id=? AND node_type=? AND deleted_at IS NULL", tenantID, input.Target.EngineID, id, childType)
+		query := tx.Model(&models.MetaNode{}).Where("tenant_id=? AND engine_id=? AND parent_node_id=? AND deleted_at IS NULL", tenantID, input.Target.EngineID, id)
+		if childType == "service-root" {
+			query = query.Where("node_type IN ?", []string{"bucket", "namespace"})
+		} else {
+			query = query.Where("node_type=?", childType)
+		}
 		if childType == "dir" || childType == "prefix" || childType == "bucket" {
 			query = query.Where("NOT EXISTS (SELECT 1 FROM meta.meta_item i WHERE i.tenant_id=meta.meta_node.tenant_id AND i.engine_id=meta.meta_node.engine_id AND i.node_id=meta.meta_node.id AND i.attributes -> 'item' ->> 'layout'='whole' AND i.deleted_at IS NULL)")
 		}
@@ -146,17 +178,32 @@ func (s *MetadataQueryService) QueryNodeIdentities(ctx context.Context, tenantID
 		}
 		result.Total = int(total)
 		var nodes []models.MetaNode
-		if err := query.Select("id,name,full_name").Order("name ASC,id ASC").Limit(input.PageSize).Offset((input.Page - 1) * input.PageSize).Find(&nodes).Error; err != nil {
+		if err := query.Select("id,name,full_name,node_type,attributes").Order("name ASC,id ASC").Limit(input.PageSize).Offset((input.Page - 1) * input.PageSize).Find(&nodes).Error; err != nil {
 			return err
 		}
 		for _, node := range nodes {
 			target := input.Target
 			term, kind := childType, childType
 			switch childType {
+			case "service-root":
+				term, kind = node.NodeType, node.NodeType
+				if node.NodeType == "bucket" {
+					term, kind = "bucket", "bucket"
+				}
 			case "dir":
 				term, kind = "directory", "directory"
 			case "database", "schema":
 				kind = "namespace"
+			case "namespace", "repository", "ref":
+				kind = childType
+				term = childType
+				if childType == "ref" {
+					catalogPath, ok := resourcetree.CatalogPathFromAttributes(node.Attributes)
+					if !ok || len(catalogPath.Segments) == 0 || catalogPath.Segments[len(catalogPath.Segments)-1].Term != "ref" {
+						return errors.New("inconsistent Git ref node identity")
+					}
+					kind = catalogPath.Segments[len(catalogPath.Segments)-1].Kind
+				}
 			}
 			target.Segments = append(slices.Clone(input.Target.Segments), plugin.EngineCatalogSegment{Term: term, Kind: kind, Name: node.Name})
 			expected, err := nodeIdentityFullName(target)

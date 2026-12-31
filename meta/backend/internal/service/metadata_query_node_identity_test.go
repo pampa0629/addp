@@ -8,13 +8,49 @@ import (
 
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
+	gitplugin "github.com/addp/common/engine/plugins/git"
 	"github.com/addp/meta/internal/metatest"
 	"github.com/addp/meta/internal/models"
+	"github.com/addp/meta/internal/scanresource"
 	"gorm.io/gorm"
 )
 
 func TestResolveNodeIdentity(t *testing.T) {
 	exerciseNodeIdentity(t, metatest.OpenMetadataDB(t))
+}
+
+func TestResolveGitNodeIdentity(t *testing.T) {
+	db := metatest.OpenMetadataDB(t)
+	const tenant, engine = 7, 249
+	rootPath := gitplugin.RootPath(engine)
+	namespacePath := gitplugin.NamespacePath(engine, []string{"pampa0629"})
+	repositoryPath := gitplugin.RepositoryPath(engine, []string{"pampa0629"}, "gischain")
+	refPath := gitplugin.RefPath(engine, []string{"pampa0629"}, "gischain", gitplugin.KindBranch, "main")
+	directoryPath := gitplugin.DirectoryPath(refPath, "docs")
+	create := func(parent *uint, nodeType, name, fullName string, path plugin.EngineCatalogPath) models.MetaNode {
+		node := models.MetaNode{TenantID: tenant, EngineID: engine, ParentNodeID: parent, NodeType: nodeType, Name: name, FullName: fullName,
+			Attributes: scanresource.FileDirectoryNodeAttributesWithCatalogPath(fullName, path)}
+		if err := db.Create(&node).Error; err != nil {
+			t.Fatal(err)
+		}
+		return node
+	}
+	root := create(nil, "service", "GitHub pampa0629 addp", "", rootPath)
+	namespace := create(&root.ID, "namespace", "pampa0629", namespacePath.StringPath(), namespacePath)
+	repository := create(&namespace.ID, "repository", "gischain", repositoryPath.StringPath(), repositoryPath)
+	ref := create(&repository.ID, "ref", "main", refPath.StringPath(), refPath)
+	create(&ref.ID, "dir", "docs", directoryPath.StringPath(), directoryPath)
+	svc := NewMetadataQueryService(db)
+	for _, path := range []plugin.EngineCatalogPath{rootPath, namespacePath, repositoryPath, refPath, directoryPath} {
+		fact, err := svc.ResolveNodeIdentity(t.Context(), tenant, authorizationfacts.NodeIdentityQuery{Target: path})
+		if err != nil || !fact.Exists {
+			t.Fatalf("Git node %s: %+v %v", path.StringPath(), fact, err)
+		}
+	}
+	page, err := svc.QueryNodeIdentities(t.Context(), tenant, authorizationfacts.NodeIdentityOwnerPageQuery{NodeIdentityPageQuery: authorizationfacts.NodeIdentityPageQuery{Target: rootPath, Page: 1, PageSize: 100}})
+	if err != nil || page.Total != 1 || len(page.Nodes) != 1 || page.Nodes[0].Target.StringPath() != namespacePath.StringPath() {
+		t.Fatalf("Git root children: %+v %v", page, err)
+	}
 }
 
 func exerciseNodeIdentity(t *testing.T, db *gorm.DB) {

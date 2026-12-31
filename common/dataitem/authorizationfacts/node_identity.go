@@ -24,6 +24,9 @@ func ValidNodeIdentityTarget(path plugin.EngineCatalogPath) bool {
 	if path.EngineID == 0 || uint64(path.EngineID) > 1<<63-1 || len(path.Segments) < 1 || len(path.Segments) > 64 {
 		return false
 	}
+	if IsGitNodeIdentityTarget(path) {
+		return true
+	}
 	if path.Segments[0].Term == plugin.EngineCatalogTermService {
 		if path.Segments[0] != (plugin.EngineCatalogSegment{Term: "service", Kind: "service", Name: ""}) {
 			return false
@@ -82,6 +85,66 @@ func ValidNodeIdentityTarget(path plugin.EngineCatalogPath) bool {
 			return false
 		}
 		if part.Kind != plugin.EngineCatalogKindNamespace || part.Name == "" || !utf8.ValidString(part.Name) || len(part.Name) > limit || strings.ContainsRune(part.Name, 0) {
+			return false
+		}
+	}
+	return true
+}
+
+// IsGitNodeIdentityTarget recognizes Git service, namespace, repository, ref
+// and directory nodes. File leaves are DataItems and therefore never node
+// identity targets.
+func IsGitNodeIdentityTarget(path plugin.EngineCatalogPath) bool {
+	if path.Version != plugin.EngineCatalogPathVersion || path.EngineID == 0 || len(path.Segments) < 1 || len(path.Segments) > 64 {
+		return false
+	}
+	if path.Segments[0] != (plugin.EngineCatalogSegment{Term: "service", Kind: "service", Name: ""}) {
+		return false
+	}
+	if len(path.Segments) == 1 {
+		return false
+	}
+	validName := func(value string, allowSlash bool) bool {
+		if value == "" || value == "." || value == ".." || !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
+			return false
+		}
+		if allowSlash {
+			return !strings.ContainsRune(value, '\\')
+		}
+		return !strings.ContainsAny(value, "/\\")
+	}
+	index := 1
+	namespaces := 0
+	for index < len(path.Segments) && path.Segments[index].Term == "namespace" {
+		segment := path.Segments[index]
+		if segment.Kind != "namespace" || !validName(segment.Name, false) {
+			return false
+		}
+		namespaces++
+		index++
+	}
+	if namespaces == 0 {
+		return false
+	}
+	if index == len(path.Segments) {
+		return true
+	}
+	repository := path.Segments[index]
+	if repository.Term != "repository" || repository.Kind != "repository" || !validName(repository.Name, false) {
+		return false
+	}
+	index++
+	if index == len(path.Segments) {
+		return true
+	}
+	ref := path.Segments[index]
+	if ref.Term != "ref" || (ref.Kind != "branch" && ref.Kind != "tag" && ref.Kind != "commit") || !validName(ref.Name, true) {
+		return false
+	}
+	index++
+	for ; index < len(path.Segments); index++ {
+		segment := path.Segments[index]
+		if segment.Term != "directory" || segment.Kind != "directory" || !validName(segment.Name, false) {
 			return false
 		}
 	}
@@ -217,7 +280,7 @@ func (p NodeIdentityPage) Validate(tenantID uint, q NodeIdentityPageQuery) error
 // The registered provider owns the path version, root and branch kinds.
 func nodeGrantModel(engineType string) (plugin.EngineCatalogModelSpec, bool) {
 	switch engineType {
-	case "postgresql", "nfs", "minio", "gaussdb", "highgo", "opengauss", "oracle", "dameng", "hdfs", "ftp", "rustfs", "mysql", "tidb", "oceanbase", "starrocks", "doris", "clickhouse", "mongodb", "iceberg_rest", "elasticsearch", "redis", "kafka":
+	case "postgresql", "nfs", "minio", "gaussdb", "git", "highgo", "opengauss", "oracle", "dameng", "hdfs", "ftp", "rustfs", "mysql", "tidb", "oceanbase", "starrocks", "doris", "clickhouse", "mongodb", "iceberg_rest", "elasticsearch", "redis", "kafka":
 	default:
 		return plugin.EngineCatalogModelSpec{}, false
 	}
@@ -247,6 +310,9 @@ func NavigationRoot(engineType string, engineID uint) (plugin.EngineCatalogPath,
 }
 
 func NodeIdentityMatchesEngine(engineType string, path plugin.EngineCatalogPath) bool {
+	if engineType == "git" {
+		return (len(path.Segments) == 1 && path.Segments[0] == (plugin.EngineCatalogSegment{Term: "service", Kind: "service", Name: ""})) || IsGitNodeIdentityTarget(path)
+	}
 	model, ok := nodeGrantModel(engineType)
 	if !ok || !ValidNodeIdentityTarget(path) || model.RootTerm != path.Segments[0].Term {
 		return false
