@@ -511,6 +511,26 @@
         "title": "LibraryPassage",
         "type": "object"
       },
+      "LibrarySearchPage": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/LibraryPassage"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "page": {
+            "$ref": "#/components/schemas/SearchPageInfo"
+          }
+        },
+        "required": [
+          "data",
+          "page"
+        ],
+        "title": "LibrarySearchPage",
+        "type": "object"
+      },
       "Member": {
         "properties": {
           "membership": {
@@ -634,6 +654,106 @@
           "generation"
         ],
         "title": "Revision",
+        "type": "object"
+      },
+      "SearchPageInfo": {
+        "properties": {
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "has_more"
+        ],
+        "title": "SearchPageInfo",
+        "type": "object"
+      },
+      "SearchPageQuery": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor"
+          },
+          "directory": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 9.223372036854776e+18,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Directory"
+          },
+          "format": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pdf",
+                  "text",
+                  "markdown"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Format"
+          },
+          "limit": {
+            "default": 20,
+            "maximum": 20.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "query": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Query",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "const": "active",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "title": "SearchPageQuery",
         "type": "object"
       },
       "SearchQuery": {
@@ -810,6 +930,26 @@
         "title": "TenantPassage",
         "type": "object"
       },
+      "TenantSearchPage": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/TenantPassage"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "page": {
+            "$ref": "#/components/schemas/SearchPageInfo"
+          }
+        },
+        "required": [
+          "data",
+          "page"
+        ],
+        "title": "TenantSearchPage",
+        "type": "object"
+      },
       "TextPassage": {
         "properties": {
           "generation": {
@@ -972,6 +1112,16 @@
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -1070,6 +1220,16 @@
               }
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
           },
           "422": {
             "content": {
@@ -1176,6 +1336,16 @@
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -1203,6 +1373,117 @@
           }
         ],
         "summary": "检索当前租户知识库 | Search tenant libraries",
+        "tags": [
+          "知识库 | Libraries"
+        ],
+        "x-addp-auth-mode": "permission",
+        "x-addp-required-permissions": [
+          "knowledge.library.read"
+        ]
+      }
+    },
+    "/api/v1/knowledge/libraries/search/page": {
+      "post": {
+        "description": "在当前租户可读知识库中分页检索。首次请求不传 cursor，后续请求只携带服务返回的不透明 cursor。游标绑定主体、知识库范围、查询、筛选、索引版本和授权观察版本，变化时必须重新检索。 | Search readable libraries in the current tenant with an opaque continuation cursor.",
+        "operationId": "search_tenant_page_api_v1_knowledge_libraries_search_page_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchPageQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TenantSearchPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "请求参数无效 | Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "请重新登录 | Sign in again"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "无权使用该资源 | Access denied"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "知识服务暂不可用 | Knowledge service unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "分页检索当前租户知识库 | Search tenant libraries with continuation",
         "tags": [
           "知识库 | Libraries"
         ],
@@ -1279,6 +1560,16 @@
               }
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
           },
           "422": {
             "content": {
@@ -1391,6 +1682,16 @@
               }
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
           },
           "422": {
             "content": {
@@ -1510,6 +1811,16 @@
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -1623,6 +1934,16 @@
               }
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
           },
           "422": {
             "content": {
@@ -1741,6 +2062,16 @@
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -1856,6 +2187,16 @@
               }
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
           },
           "422": {
             "content": {
@@ -1982,6 +2323,16 @@
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2094,6 +2445,16 @@
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2201,6 +2562,16 @@
               }
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
           },
           "422": {
             "content": {
@@ -2324,6 +2695,16 @@
               }
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
           },
           "422": {
             "content": {
@@ -2499,6 +2880,16 @@
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2626,6 +3017,16 @@
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2744,6 +3145,16 @@
               }
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
           },
           "422": {
             "content": {
@@ -2879,6 +3290,16 @@
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3007,6 +3428,16 @@
               }
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
           },
           "422": {
             "content": {
@@ -3150,6 +3581,16 @@
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3285,6 +3726,16 @@
               }
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
           },
           "422": {
             "content": {
@@ -3426,6 +3877,16 @@
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3554,6 +4015,16 @@
               }
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
           },
           "422": {
             "content": {
@@ -3701,6 +4172,16 @@
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3837,6 +4318,16 @@
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3962,6 +4453,16 @@
               }
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
           },
           "422": {
             "content": {
@@ -4103,6 +4604,16 @@
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -4211,6 +4722,16 @@
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -4312,6 +4833,16 @@
               }
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
           },
           "422": {
             "content": {
@@ -4438,6 +4969,16 @@
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -4546,6 +5087,16 @@
               }
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
           },
           "422": {
             "content": {
@@ -4665,6 +5216,16 @@
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -4774,6 +5335,16 @@
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -4879,6 +5450,16 @@
               }
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
           },
           "422": {
             "content": {
@@ -4999,6 +5580,16 @@
             },
             "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -5026,6 +5617,130 @@
           }
         ],
         "summary": "检索知识库 | Search a library",
+        "tags": [
+          "知识库 | Libraries"
+        ],
+        "x-addp-auth-mode": "permission",
+        "x-addp-required-permissions": [
+          "knowledge.library.read"
+        ]
+      }
+    },
+    "/api/v1/knowledge/libraries/{library}/search/page": {
+      "post": {
+        "description": "在当前知识库中分页检索所有已关联且当前可读文档。首次请求不传 cursor，后续请求只携带服务返回的不透明 cursor。游标绑定主体、知识库、查询、筛选、索引版本和授权观察版本。 | Search every linked and currently readable document in a library with an opaque continuation cursor.",
+        "operationId": "search_library_page_api_v1_knowledge_libraries__library__search_page_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "library",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Library",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchPageQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibrarySearchPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "请求参数无效 | Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "请重新登录 | Sign in again"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "无权使用该资源 | Access denied"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "知识服务暂不可用 | Knowledge service unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "分页检索知识库 | Search a library with continuation",
         "tags": [
           "知识库 | Libraries"
         ],

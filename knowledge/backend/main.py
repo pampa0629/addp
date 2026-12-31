@@ -31,6 +31,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from flow import Citation, Document, Knowledge
+from search_cursor import (
+    AsyncSearchCursorCodec,
+    SearchCursorChanged,
+    SearchCursorContext,
+    SearchCursorError,
+    SearchCursorExpired,
+)
+from search_cursor_store import PostgresSearchCursorStateStore
 from batch_ingest import BatchSource, aggregate_batch_state, build_batch_plan
 from batch_state import BatchRecord
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -188,6 +196,7 @@ ERRORS = {
     401: ("unauthorized", "请重新登录", "Sign in again"),
     403: ("forbidden", "无权使用该资源", "Access denied"),
     409: ("conflict", "版本冲突，请刷新后重试", "Version conflict. Refresh and retry"),
+    410: ("search_continuation_expired", "检索游标已过期，请重新检索", "Search continuation expired. Start a new search"),
     503: ("unavailable", "知识服务暂不可用", "Knowledge service unavailable"),
 }
 
@@ -205,6 +214,12 @@ async def failure(request: Request, exc):
     elif isinstance(exc, InvalidCursor):
         status = 400
     elif isinstance(exc, InvalidSearchFilter):
+        status = 400
+    elif isinstance(exc, SearchCursorExpired):
+        status = 410
+    elif isinstance(exc, SearchCursorChanged):
+        status = 409
+    elif isinstance(exc, SearchCursorError):
         status = 400
     elif isinstance(exc, Conflict):
         status = 409
@@ -229,6 +244,7 @@ for error in (
     PermissionError,
     RequestValidationError,
     InvalidSearchFilter,
+    SearchCursorError,
     httpx.HTTPError,
     psycopg.Error,
     InferenceError,
@@ -358,6 +374,14 @@ class SearchQuery(Query):
     status: Literal["active"] | None = None
 
 
+class SearchPageQuery(Query):
+    limit: Annotated[int, Field(default=20, ge=1, le=20)]
+    cursor: Annotated[str | None, Field(default=None, max_length=128)] = None
+    format: Literal["pdf", "text", "markdown"] | None = None
+    directory: Annotated[int | None, Field(default=None, gt=0, le=2**63 - 1)] = None
+    status: Literal["active"] | None = None
+
+
 class Revision(BaseModel):
     generation: UUID
 
@@ -388,6 +412,21 @@ class TenantPassage(Passage):
     line_end: int | None = None
 
 
+class SearchPageInfo(BaseModel):
+    has_more: bool
+    next_cursor: str | None = None
+
+
+class LibrarySearchPage(BaseModel):
+    data: list[LibraryPassage]
+    page: SearchPageInfo
+
+
+class TenantSearchPage(BaseModel):
+    data: list[TenantPassage]
+    page: SearchPageInfo
+
+
 class TextPassage(Revision):
     part: int
     text: str
@@ -399,6 +438,7 @@ class TextPassage(Revision):
 class Session:
     access: RequestAccess
     service: Knowledge
+    cursor: AsyncSearchCursorCodec
 
 
 async def session(request: Request, auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
@@ -421,6 +461,10 @@ async def session(request: Request, auth: Annotated[HTTPAuthorizationCredentials
                 ProjectionStore(db, config.security_url, request.app.state.security_tokens, config.security_enabled),
             ),
             Knowledge(db, state.parser, state.inference, config.profile, state.index),
+            AsyncSearchCursorCodec(
+                config.secret or config.search_key,
+                store=PostgresSearchCursorStateStore(db),
+            ),
         )
 
 
@@ -1550,6 +1594,140 @@ async def search_text(library: ID, engine: ID, item: ID, body: Query, ctx: Curre
         )
         for h in hits
     ]
+
+
+def _search_page_context(ctx: Session, *, scope: str, library: int | None, body: SearchPageQuery, revision: str) -> SearchCursorContext:
+    user = ctx.access.user
+    if user.principal_id <= 0 or user.tenant_id is None or user.tenant_membership_id is None:
+        raise PermissionError("unavailable search scope")
+    filters = {"format": body.format, "directory": body.directory, "status": body.status}
+    return SearchCursorContext.from_query(
+        principal=user.principal_id,
+        tenant=user.tenant_id,
+        membership=user.tenant_membership_id,
+        scope=scope,
+        library=library,
+        limit=body.limit,
+        query=body.query,
+        filters=filters,
+        search_revision=revision,
+        sort="relevance,id",
+        observation_tag=f"auth-{user.authorization_version}",
+        model_revision=ctx.service.profile,
+    )
+
+
+def _library_passage(hit) -> LibraryPassage:
+    return LibraryPassage(
+        generation=hit.citation.generation,
+        part=hit.citation.part,
+        text=hit.text,
+        page=hit.page,
+        bbox=hit.bbox,
+        engine_id=hit.citation.document.engine,
+        item_id=hit.citation.document.item,
+        format=hit.location.get("type", "pdf"),
+        line_start=hit.location.get("line_start"),
+        line_end=hit.location.get("line_end"),
+    )
+
+
+def _tenant_passage(hit) -> TenantPassage:
+    return TenantPassage(
+        generation=hit.citation.generation,
+        part=hit.citation.part,
+        text=hit.text,
+        page=hit.page,
+        bbox=hit.bbox,
+        library_id=hit.citation.document.library,
+        engine_id=hit.citation.document.engine,
+        item_id=hit.citation.document.item,
+        format=hit.location.get("type", "pdf"),
+        line_start=hit.location.get("line_start"),
+        line_end=hit.location.get("line_end"),
+    )
+
+
+async def _search_page_cursor(ctx: Session, body: SearchPageQuery, *, scope: str, library: int | None) -> tuple[SearchCursorContext, int]:
+    revision = await ctx.service.search_revision(
+        ctx.access.user.tenant_id,
+        library,
+        body.format,
+        body.directory,
+    )
+    expected = _search_page_context(ctx, scope=scope, library=library, body=body, revision=revision)
+    if body.cursor is None:
+        return expected, 0
+    cursor = await ctx.cursor.decode(body.cursor, expected=expected)
+    return expected, cursor.position
+
+
+@api.post(
+    "/search/page",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
+    response_model=TenantSearchPage,
+    summary="分页检索当前租户知识库 | Search tenant libraries with continuation",
+    description=(
+        "在当前租户可读知识库中分页检索。首次请求不传 cursor，后续请求只携带服务返回的不透明 cursor。"
+        "游标绑定主体、知识库范围、查询、筛选、索引版本和授权观察版本，变化时必须重新检索。 | "
+        "Search readable libraries in the current tenant with an opaque continuation cursor."
+    ),
+)
+async def search_tenant_page(body: SearchPageQuery, ctx: Current) -> TenantSearchPage:
+    await ctx.access.require_permission(KNOWLEDGE_LIBRARY_READ)
+    if body.directory is not None:
+        raise InvalidSearchFilter("directory filter requires a library scope")
+    expected, offset = await _search_page_cursor(ctx, body, scope="tenant", library=None)
+    result = await ctx.service.search_tenant_page(
+        ctx.access,
+        ctx.access.user.tenant_id,
+        body.query,
+        body.limit,
+        offset,
+        body.format,
+        body.status,
+    )
+    next_cursor = None
+    if not result.exhausted:
+        next_cursor = await ctx.cursor.issue(expected, position=result.next_offset)
+    return TenantSearchPage(
+        data=[_tenant_passage(hit) for hit in result.hits],
+        page=SearchPageInfo(has_more=next_cursor is not None, next_cursor=next_cursor),
+    )
+
+
+@api.post(
+    "/{library}/search/page",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
+    response_model=LibrarySearchPage,
+    summary="分页检索知识库 | Search a library with continuation",
+    description=(
+        "在当前知识库中分页检索所有已关联且当前可读文档。首次请求不传 cursor，后续请求只携带服务返回的不透明 cursor。"
+        "游标绑定主体、知识库、查询、筛选、索引版本和授权观察版本。 | "
+        "Search every linked and currently readable document in a library with an opaque continuation cursor."
+    ),
+)
+async def search_library_page(library: ID, body: SearchPageQuery, ctx: Current) -> LibrarySearchPage:
+    await ctx.access.library(library, False)
+    expected, offset = await _search_page_cursor(ctx, body, scope="library", library=library)
+    result = await ctx.service.search_library_page(
+        ctx.access,
+        ctx.access.user.tenant_id,
+        library,
+        body.query,
+        body.limit,
+        offset,
+        body.format,
+        body.directory,
+        body.status,
+    )
+    next_cursor = None
+    if not result.exhausted:
+        next_cursor = await ctx.cursor.issue(expected, position=result.next_offset)
+    return LibrarySearchPage(
+        data=[_library_passage(hit) for hit in result.hits],
+        page=SearchPageInfo(has_more=next_cursor is not None, next_cursor=next_cursor),
+    )
 
 
 @api.post(
