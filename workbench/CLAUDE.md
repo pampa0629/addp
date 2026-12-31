@@ -5,6 +5,7 @@ Workbench 是面向数据消费者、以已发布 Service 为唯一数据入口�
 ## 必读文档
 
 - [数据服务消费与数据应用规范](../docs/spec/addp数据服务消费与数据应用规范.md)
+- [外部 AI 应用工作区与回流协议](../docs/plan/Workbench外部AI应用工作区与回流协议.md)
 - `docs/concepts/addp术语表.md`
 - `docs/spec/addp-API设计规范.md`
 - `docs/spec/addp新模块开发指南.md`
@@ -32,6 +33,7 @@ Workbench 是面向数据消费者、以已发布 Service 为唯一数据入口�
 | Renderer 配置示例 | [Table](../docs/spec/Workbench渲染与交互.md#82-table-renderer-config)、[Chart](../docs/spec/Workbench渲染与交互.md#83-chart-renderer-config)、[Map](../docs/spec/Workbench渲染与交互.md#84-map-renderer-config)、[Value](../docs/spec/Workbench渲染与交互.md#85-value-renderer-config) |
 | 空草稿空间探索向导 | [通用空间组合](../docs/spec/Workbench渲染与交互.md#86-通用空间数据应用组合) |
 | 应用参数、选择联动与预设 | [Selection Binding](../docs/spec/Workbench组件与应用模型.md#54-组件联动与受控下钻设计)、[参数控件与提交](../docs/spec/addp数据服务消费与数据应用规范.md#77-参数控件与查询提交)、[Parameter Preset](../docs/spec/Workbench组件与应用模型.md#510-application-parameter-preset) |
+| 外部 AI 应用工作区与回流 | [应用工作区与回流协议](../docs/plan/Workbench外部AI应用工作区与回流协议.md) |
 | 展示模式、刷新与区块 | [展示模式](../docs/spec/Workbench组件与应用模型.md#55-单页-wallboard-展示模式)、[刷新策略](../docs/spec/Workbench组件与应用模型.md#56-wallboard-应用刷新策略)、[呈现区块](../docs/spec/Workbench组件与应用模型.md#57-wallboard-应用呈现区块) |
 | 预览隔离与显式初始值回写 | [保存前预览](../docs/spec/Workbench渲染与交互.md#89-保存前整页预览)、[创作端的显式回写动作](../docs/spec/addp数据服务消费与数据应用规范.md#212-画布联动与预览回写) |
 | 权限、访问身份与契约变化 | [用户交互](../docs/spec/addp数据服务消费与数据应用规范.md#91-用户交互)、[BFF 与服务身份](../docs/spec/addp数据服务消费与数据应用规范.md#92-bff-和服务身份)、[契约变化](../docs/spec/addp数据服务消费与数据应用规范.md#十契约变化) |
