@@ -14,7 +14,7 @@ func TestGitFileAuthorizationFacts(t *testing.T) {
 	target := gitplugin.FilePath(gitplugin.RefPath(49, []string{"pampa0629"}, "gischain", gitplugin.KindBranch, "main"), "README.md")
 	item := metamodels.MetaItem{ID: 50005, TenantID: 7, EngineID: 49, ItemType: "file", Name: "README.md", FullName: target.StringPath(), Fingerprint: commonmodels.GenerateItemFingerprint(49, target.StringPath()), Attributes: metamodels.JSONMap{
 		"item":    map[string]any{"layout": "single", "data_type": "document", "format": "markdown"},
-		"storage": map[string]any{"physical_path": target.StringPath(), "catalog_path": target},
+		"storage": map[string]any{"physical_path": "README.md", "catalog_path": target},
 	}}
 	lookup := func(uint, uint, uint) (metamodels.MetaNode, error) {
 		return metamodels.MetaNode{}, nil
@@ -28,5 +28,21 @@ func TestGitFileAuthorizationFacts(t *testing.T) {
 	}
 	if _, err := facts.ApprovedBinding(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestGitFileAuthorizationFactsRejectsPhysicalPathOutsideRef(t *testing.T) {
+	target := gitplugin.FilePath(gitplugin.RefPath(49, []string{"pampa0629"}, "gischain", gitplugin.KindBranch, "main"), "README.md")
+	item := metamodels.MetaItem{ID: 50005, TenantID: 7, EngineID: 49, ItemType: "file", Name: "README.md", FullName: target.StringPath(), Fingerprint: commonmodels.GenerateItemFingerprint(49, target.StringPath()), Attributes: metamodels.JSONMap{
+		"item":    map[string]any{"layout": "single", "data_type": "document", "format": "markdown"},
+		"storage": map[string]any{"physical_path": "other/README.md", "catalog_path": target},
+	}}
+	lookup := func(uint, uint, uint) (metamodels.MetaNode, error) { return metamodels.MetaNode{}, nil }
+	facts, err := projectDataItemAuthorizationFacts(item, time.Now(), lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if facts.BasisState != authorizationfacts.AuthorizationBasisNeedsRefresh {
+		t.Fatalf("basis_state=%q, want %q", facts.BasisState, authorizationfacts.AuthorizationBasisNeedsRefresh)
 	}
 }
