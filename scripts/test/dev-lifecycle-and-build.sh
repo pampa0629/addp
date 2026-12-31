@@ -156,23 +156,26 @@ def run_keepalive(signal_number, expected_code, *args):
     return stop_args, stdout, stderr
 
 scope, stdout, stderr = run_keepalive(signal.SIGINT, 130, 'start', '-knowledge')
-assert scope == '-knowledge', (scope, stdout, stderr)
+assert scope == '', (scope, stdout, stderr)
 assert not (root / '.dev-state/lifecycle.lock').exists()
+assert 'SIGINT' in stdout, stdout
+assert 'reason=signal-int' in (root / '.dev-state/keepalive-exit.log').read_text(), stdout
 (root / 'start-args').unlink()
-(root / 'stop-args').unlink()
 scope, stdout, stderr = run_keepalive(signal.SIGINT, 130, 'start')
-assert scope == '-all', (scope, stdout, stderr)
+assert scope == '', (scope, stdout, stderr)
 assert not (root / '.dev-state/lifecycle.lock').exists()
-assert '显式中断' in stdout, stdout
+assert 'SIGINT' in stdout, stdout
 
 # A host TERM is a lease/session event, not an explicit stop request. Services
 # must survive while the lock is released for a later owner to take over.
 (root / 'start-args').unlink()
-(root / 'stop-args').unlink()
+if (root / 'stop-args').exists():
+    (root / 'stop-args').unlink()
 scope, stdout, stderr = run_keepalive(signal.SIGTERM, 143, 'start', '-knowledge')
 assert not (root / 'stop-args').exists(), (scope, stdout, stderr)
 assert not (root / '.dev-state/lifecycle.lock').exists(), (scope, stdout, stderr)
 assert '宿主 TERM' in stdout, stdout
+assert 'reason=signal-term' in (root / '.dev-state/keepalive-exit.log').read_text(), stdout
 
 # An external stop.sh must delegate to the existing keepalive owner instead of
 # racing for the lifecycle lock or executing a second cleanup concurrently.
@@ -199,7 +202,8 @@ stdout, stderr = process.communicate(timeout=5)
 assert process.returncode == 0, (process.returncode, stdout, stderr)
 assert (root / 'stop-args').read_text().strip() == '-knowledge', (stdout, stderr)
 assert not (root / '.dev-state/lifecycle.lock').exists(), (stdout, stderr)
-print('PASS: keepalive cleans only on explicit interrupt, preserves services on host TERM, and releases the lock')
+assert 'reason=explicit-stop-request' in (root / '.dev-state/keepalive-exit.log').read_text(), stdout
+print('PASS: keepalive preserves services on session exit, records reasons, and cleans through explicit stop requests')
 PY
 }
 
