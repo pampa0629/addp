@@ -370,7 +370,7 @@ func nativeSingleIdentity(p plugin.EngineCatalogPath) (string, string, error) {
 // importing the engine plugin. The authorization package only needs the
 // immutable shape and must remain independent from transport code.
 func isGitFileTarget(p plugin.EngineCatalogPath) bool {
-	if p.EngineID == 0 || len(p.Segments) < 5 {
+	if p.Version != plugin.EngineCatalogPathVersion || p.EngineID == 0 || len(p.Segments) < 5 {
 		return false
 	}
 	root := p.Segments[0]
