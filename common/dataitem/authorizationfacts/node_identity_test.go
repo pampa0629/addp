@@ -5,7 +5,33 @@ import (
 	"testing"
 
 	"github.com/addp/common/engine/plugin"
+	gitplugin "github.com/addp/common/engine/plugins/git"
 )
+
+func TestGitNodeIdentityTargets(t *testing.T) {
+	root := gitplugin.RootPath(49)
+	paths := []plugin.EngineCatalogPath{
+		root,
+		gitplugin.NamespacePath(49, []string{"pampa0629"}),
+		gitplugin.RepositoryPath(49, []string{"pampa0629"}, "gischain"),
+		gitplugin.RefPath(49, []string{"pampa0629"}, "gischain", gitplugin.KindBranch, "feature/api"),
+		gitplugin.DirectoryPath(gitplugin.RefPath(49, []string{"pampa0629"}, "gischain", gitplugin.KindBranch, "main"), "docs"),
+	}
+	for index, path := range paths {
+		if !ValidNodeIdentityTarget(path) || (index > 0 && !IsGitNodeIdentityTarget(path)) || !NodeIdentityMatchesEngine("git", path) {
+			t.Fatalf("Git node rejected: %#v", path)
+		}
+	}
+	file := gitplugin.FilePath(gitplugin.RefPath(49, []string{"pampa0629"}, "gischain", gitplugin.KindBranch, "main"), "README.md")
+	if ValidNodeIdentityTarget(file) || IsGitNodeIdentityTarget(file) {
+		t.Fatal("Git file accepted as node identity")
+	}
+	invalid := gitplugin.RepositoryPath(49, []string{"pampa0629"}, "gischain")
+	invalid.Segments[1].Name = "bad/name"
+	if ValidNodeIdentityTarget(invalid) {
+		t.Fatal("Git namespace with a separator accepted")
+	}
+}
 
 func TestNodeIdentityRequiresCanonicalRootOrSchema(t *testing.T) {
 	root := plugin.EngineCatalogRootPath(plugin.TabularCatalogModel("schema"), 9)
