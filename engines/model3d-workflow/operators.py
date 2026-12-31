@@ -547,7 +547,7 @@ def list_operators(language: str = "zh-cn") -> list[dict[str, Any]]:
             {"name": "access_plan", "type": "object", "required": True,
              "description": tr("源 GeoJSON（树冠面或带 radius_m 的树木点）和新建 GLB 的访问计划。", "Source GeoJSON (crown polygons or tree points with radius_m) and new GLB access plan.")},
             {"name": "options", "type": "object", "required": False,
-             "description": tr("可选 height_m、height_field、min_area_m2、trunk_radius_m 和 segments。", "Optional height_m, height_field, min_area_m2, trunk_radius_m and segments.")},
+             "description": tr("可选 height_m、height_field、min_area_m2、max_area_m2、trunk_radius_m 和 segments。", "Optional height_m, height_field, min_area_m2, trunk_radius_m and segments.")},
         ],
         "output_ports": [{"name": "result", "type": "object", "is_default": True,
                           "description": tr("程序化树木 GLB 发布结果、数量和空间参考。", "Procedural tree GLB publication, count and spatial reference.")}],
