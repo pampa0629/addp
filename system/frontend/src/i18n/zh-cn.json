@@ -17,7 +17,7 @@
       "runtimeBoundTitle": "内置 Runtime-bound 格式",
       "runtimeBoundHint": "这些格式仍由 Common Format 提供身份和边界，读取能力依赖受控 Workflow Runtime。",
       "runtimeBoundEmpty": "当前没有 Runtime-bound 内置格式",
-      "runtimeCapabilities": "Runtime 能力",
+      "runtimeCapability": "Runtime 能力",
       "approve": "核准发布",
       "withdraw": "撤回",
       "enable": "启用",

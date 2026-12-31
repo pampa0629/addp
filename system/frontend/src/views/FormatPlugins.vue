@@ -34,7 +34,7 @@
       </div>
       <el-table v-loading="loading" :data="capabilityRows" border stripe row-key="format_id">
         <el-table-column prop="format_id" :label="t('system.formatPlugins.format')" min-width="130" show-overflow-tooltip />
-        <el-table-column :label="t('system.formatPlugins.runtimeCapabilities')" min-width="220" show-overflow-tooltip>
+        <el-table-column :label="t('system.formatPlugins.runtimeCapability')" min-width="220" show-overflow-tooltip>
           <template #default="{ row }">
             {{ Array.isArray(row.runtime_capabilities) && row.runtime_capabilities.length
               ? row.runtime_capabilities.map(runtimeCapabilityLabel).join(', ') : '—' }}

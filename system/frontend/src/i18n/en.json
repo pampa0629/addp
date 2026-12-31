@@ -17,7 +17,7 @@
       "runtimeBoundTitle": "Built-in Runtime-bound formats",
       "runtimeBoundHint": "Common Format keeps the identity and item boundary. Reading still depends on a controlled Workflow Runtime.",
       "runtimeBoundEmpty": "No Runtime-bound built-in formats",
-      "runtimeCapabilities": "Runtime capability",
+      "runtimeCapability": "Runtime capability",
       "approve": "Approve release",
       "withdraw": "Withdraw",
       "enable": "Enable",

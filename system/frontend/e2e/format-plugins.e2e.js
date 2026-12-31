@@ -48,6 +48,7 @@ test('tenant can pause an unavailable saved choice and start a current deploymen
   const requests = await fixture(page, 'tenant', ['system.format_activation.update'], { selected: true, available: false })
   await page.goto(path)
   await expect(page.getByRole('heading', { name: '格式插件' })).toBeVisible()
+  await expect(page.getByRole('columnheader', { name: 'Runtime 能力' })).toBeVisible()
   await expect(page.getByText('已选择，暂不可用')).toBeVisible()
   await expect(page.getByText('GeoPython (#6)')).toBeVisible()
   await expect(page.getByText('.las', { exact: true })).toBeVisible()
