@@ -159,4 +159,9 @@ func TestIcebergFilterUsesPinnedIDAndParameters(t *testing.T) {
 	if _, _, _, err = icebergWhere(lease, pinned); !errors.Is(err, client.ErrIcebergReadChanged) {
 		t.Fatal("unverified field")
 	}
+	dateLease := &client.IcebergRuntimeRead{TableUUID: id, Filter: &client.IcebergFilter{Groups: []client.IcebergFilterGroup{{Field: datatype.IcebergReadField{TableUUID: id, FieldID: 15, Name: "day", Type: datatype.FieldTypeDate}, Terms: []client.IcebergTerm{{Op: "is_null"}}}}}}
+	pinned = append(pinned, datatype.FieldInfo{Name: "day", Type: datatype.FieldTypeDate, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: id, FieldID: 15}})
+	if where, params, _, err := icebergWhere(dateLease, pinned); err != nil || len(params) != 0 || where != ` WHERE src."day" IS NULL` {
+		t.Fatalf("date NULL predicate was not preserved: where=%q params=%v err=%v", where, params, err)
+	}
 }

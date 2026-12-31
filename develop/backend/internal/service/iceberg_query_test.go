@@ -70,7 +70,7 @@ func TestIcebergTableQueryExecutesOnlyItsFrozenReadSet(t *testing.T) {
 }
 
 func TestIcebergANDRequiresEveryGroupOnEveryPage(t *testing.T) {
-	stmt, err := parseIcebergStatement(filterSQL+`"reading">=10 AND "active" IS NOT NULL AND "reading"<20`, "duckdb")
+	stmt, err := parseIcebergStatement(filterSQL+`"reading">=10 AND "active" IS NOT NULL AND "reading"<20 AND "day" IS NULL`, "duckdb")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,12 +80,14 @@ func TestIcebergANDRequiresEveryGroupOnEveryPage(t *testing.T) {
 	}
 	bounds := client.IcebergAppliedGroup{FieldID: 12, Ops: []string{"ge", "lt"}}
 	active := client.IcebergAppliedGroup{FieldID: 14, Ops: []string{"not_null"}}
-	correct := []client.IcebergAppliedGroup{bounds, active}
+	day := client.IcebergAppliedGroup{FieldID: 15, Ops: []string{"is_null"}}
+	correct := []client.IcebergAppliedGroup{bounds, active, day}
 	for name, last := range map[string][]client.IcebergAppliedGroup{
 		"valid": correct, "missing": nil, "first only": {bounds}, "reordered": {active, bounds},
 		"duplicate": {bounds, bounds}, "wrong ID": {bounds, {FieldID: 13, Ops: active.Ops}},
-		"missing upper bound": {{FieldID: 12, Ops: []string{"ge"}}, active},
-		"wrong comparison":    {bounds, {FieldID: 14, Ops: []string{"is_null"}}},
+		"missing upper bound":    {{FieldID: 12, Ops: []string{"ge"}}, active, day},
+		"wrong comparison":       {bounds, {FieldID: 14, Ops: []string{"is_null"}}},
+		"missing null predicate": {bounds, active},
 	} {
 		t.Run(name, func(t *testing.T) {
 			version := plugin.IcebergReadVersion{SnapshotID: 88, MetadataLocation: "s3://fixture/table/metadata/v1"}
