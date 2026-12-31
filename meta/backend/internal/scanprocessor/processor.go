@@ -305,7 +305,10 @@ func prepareAttributes(input *input) models.JSONMap {
 		metaattr.SetStorage(attrs, "catalog_path", catalogPath)
 	}
 	nfsHTML := input.Resource != nil && input.Resource.EngineType == "nfs" && commonJSON.String(attrs, "item", "format") == "html"
-	if input.Resource != nil && (input.ItemType == "object" || input.ItemType == "file" && (input.Resource.EngineType == "hdfs" || input.Resource.EngineType == "ftp" || nfsHTML)) {
+	externalTable := commonJSON.String(attrs, "item", "data_type") == "table" &&
+		commonJSON.String(attrs, "item.format_plugin", "id") != "" &&
+		commonJSON.String(attrs, "item.format_plugin", "version") != ""
+	if input.Resource != nil && (input.ItemType == "object" || input.ItemType == "file" && (input.Resource.EngineType == "hdfs" || input.Resource.EngineType == "ftp" || nfsHTML || input.Resource.EngineType == "nfs" && externalTable)) {
 		metaattr.SetStorage(attrs, "engine_type", input.Resource.EngineType)
 	}
 	if input.IndexRootName != "" {

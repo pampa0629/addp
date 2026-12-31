@@ -176,6 +176,12 @@ func (p Processor) identifyTableCandidate(ctx context.Context, in *input, attrs 
 		return result, nil
 	}
 	metaattr.SetItem(attrs, "format_plugin", map[string]any{"id": owner.ID, "version": owner.Version})
+	// Authorization facts need the physical storage type to admit an exact
+	// Runtime-backed file read. Keep it with newly identified external tables so
+	// later projections do not depend on a fresh System lookup.
+	if in.Resource != nil && in.ItemType == plugin.EngineCatalogTermFile && in.Resource.EngineType == "nfs" {
+		metaattr.SetStorage(attrs, "engine_type", in.Resource.EngineType)
+	}
 	if !deep {
 		return result, nil
 	}

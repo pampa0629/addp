@@ -31,7 +31,7 @@ type fileAuthorizationRef struct {
 
 // This projection consumes committed facts only. Source reads and current
 // permissions belong to the execution owner and System, respectively.
-func projectFileAuthorizationFacts(lookup metadataNodeLookup, item models.MetaItem, facts *authorizationfacts.AuthorizationFacts) error {
+func projectFileAuthorizationFacts(lookup metadataNodeLookup, item models.MetaItem, facts *authorizationfacts.AuthorizationFacts, resolvedEngineType ...string) error {
 	finish := func(state authorizationfacts.AuthorizationBasisState) error {
 		facts.BasisState = state
 		return facts.Validate()
@@ -58,6 +58,9 @@ func projectFileAuthorizationFacts(lookup metadataNodeLookup, item models.MetaIt
 		}
 	}
 	engineType := commonjson.String(item.Attributes, "storage", "engine_type")
+	if engineType == "" && len(resolvedEngineType) > 0 {
+		engineType = resolvedEngineType[0]
+	}
 	if format == "html" && (engineType != "nfs" || commonjson.Section(item.Attributes, "item.format_plugin") != nil) {
 		return finish(authorizationfacts.AuthorizationBasisUnsupported)
 	}

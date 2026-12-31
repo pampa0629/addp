@@ -489,3 +489,22 @@ func TestNFSHTMLBasicScanIdentifiesSingleSource(t *testing.T) {
 		t.Fatalf("missing HTML source facts: %#v", attrs)
 	}
 }
+
+func TestNFSRuntimeTableAttributesRetainEngineType(t *testing.T) {
+	resource := &commonModels.Engine{ID: 10, EngineType: "nfs"}
+	in := input{
+		Resource:     resource,
+		ItemType:     plugin.EngineCatalogTermFile,
+		PhysicalPath: "exports/well.las",
+		Attributes: models.JSONMap{
+			"item": map[string]any{
+				"layout": "single", "data_type": "table", "format": "well_log_las",
+				"format_plugin": map[string]any{"id": "geology.well-log-las", "version": "1.0.0"},
+			},
+		},
+	}
+	attrs := prepareAttributes(&in)
+	if commonJSON.String(attrs, "storage", "engine_type") != "nfs" {
+		t.Fatalf("missing Runtime table engine type: %#v", attrs)
+	}
+}

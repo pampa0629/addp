@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/middleware/audit"
 	auth "github.com/addp/common/middleware/auth"
@@ -33,6 +35,15 @@ func SetupRouter(cfg *config.Config, db *gorm.DB, engineService *service.EngineS
 	}
 
 	metadataQueryService := service.NewMetadataQueryService(db)
+	if systemClient != nil {
+		metadataQueryService.WithEngineTypeResolver(func(ctx context.Context, tenantID, engineID uint) (string, error) {
+			engine, err := systemClient.WithTenantID(tenantID).GetEngine(ctx, engineID)
+			if err != nil {
+				return "", err
+			}
+			return engine.EngineType, nil
+		})
+	}
 	lineageService := service.NewLineageService(db, engineService)
 	if len(lineageServices) > 0 && lineageServices[0] != nil {
 		lineageService = lineageServices[0]

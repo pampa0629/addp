@@ -81,6 +81,45 @@ func seedFileAuthorizationFacts(t *testing.T, db *gorm.DB, engineID uint, format
 
 func exerciseFileAuthorizationFacts(t *testing.T, db *gorm.DB) {
 	t.Helper()
+	t.Run("legacy Runtime table resolves storage type from the same-tenant engine row", func(t *testing.T) {
+		if err := db.Exec("ATTACH DATABASE ':memory:' AS system").Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Exec(`CREATE TABLE system.engines (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, engine_type TEXT NOT NULL)`).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Exec(`INSERT INTO system.engines (id, tenant_id, engine_type) VALUES (8128, 7, 'nfs'), (8127, 8, 'ftp')`).Error; err != nil {
+			t.Fatal(err)
+		}
+		item := seedFileAuthorizationFacts(t, db, 8128, "well_log_las")
+		item.Name, item.FullName = "well-log-legacy.las", "models/well-log-legacy.las"
+		item.Fingerprint = commonModels.GenerateItemFingerprint(item.EngineID, item.FullName)
+		item.Attributes["item"] = map[string]any{
+			"layout": "single", "data_type": "table", "format": "well_log_las",
+			"format_plugin": map[string]any{"id": "geology.well-log-las", "version": "1.0.0"},
+		}
+		item.Attributes["storage"] = map[string]any{"physical_path": item.FullName}
+		if err := db.Save(&item).Error; err != nil {
+			t.Fatal(err)
+		}
+		resolverCalled := false
+		facts, err := NewMetadataQueryService(db).WithEngineTypeResolver(func(_ context.Context, tenantID, engineID uint) (string, error) {
+			resolverCalled = true
+			if tenantID != item.TenantID || engineID != item.EngineID {
+				t.Fatalf("resolver scope = tenant %d engine %d", tenantID, engineID)
+			}
+			return "nfs", nil
+		}).GetDataItemAuthorizationFacts(t.Context(), item.TenantID, item.Fingerprint)
+		if err != nil || facts.BasisState != authorizationfacts.AuthorizationBasisComplete || facts.SingleFileRead == nil {
+			t.Fatalf("legacy external table facts = %+v, err=%v", facts, err)
+		}
+		if !resolverCalled {
+			t.Fatal("legacy external table did not resolve its engine type")
+		}
+		if facts.SingleFileRead.FileComposition == nil || !facts.SingleFileRead.FileComposition.ExternalTableFile() {
+			t.Fatalf("legacy external table binding = %+v", facts.SingleFileRead)
+		}
+	})
 	t.Run("Runtime-backed external table on NFS has a content boundary", func(t *testing.T) {
 		item := seedFileAuthorizationFacts(t, db, 8129, "well_log_las")
 		item.Name, item.FullName = "well-log-validation.las", "models/well-log-validation.las"
