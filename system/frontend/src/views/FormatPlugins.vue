@@ -1,8 +1,12 @@
 <template>
   <section v-if="scope" class="format-plugins">
     <header class="format-plugins__header">
-      <h2>{{ t('system.formatPlugins.title') }}</h2>
-      <div>
+      <div class="format-plugins__heading">
+        <span class="format-plugins__eyebrow">{{ t('system.formatPlugins.eyebrow') }}</span>
+        <h2>{{ t('system.formatPlugins.title') }}</h2>
+        <p>{{ t('system.formatPlugins.subtitle') }}</p>
+      </div>
+      <div class="format-plugins__actions">
         <el-button :loading="loading" :disabled="saving" @click="loadList">
           {{ t('system.module.refresh') }}
         </el-button>
@@ -11,6 +15,7 @@
         </el-button>
       </div>
     </header>
+
     <form class="format-plugins__filters" @submit.prevent="submitSearch">
       <el-input
         v-model="searchDraft"
@@ -22,103 +27,133 @@
       />
       <el-button native-type="submit" type="primary">{{ t('common.search') }}</el-button>
       <el-button :disabled="!search && !searchDraft" @click="resetSearch">{{ t('common.reset') }}</el-button>
+      <span class="format-plugins__result-count" role="status" aria-live="polite">
+        {{ t('system.formatPlugins.summary', { total }) }}
+      </span>
     </form>
-    <div class="format-plugins__summary" role="status" aria-live="polite">
-      {{ t('system.formatPlugins.summary', { total }) }}
-    </div>
+
     <el-alert v-if="listError" :title="listError" type="error" :closable="false" show-icon />
-    <section class="format-plugins__builtin" aria-labelledby="runtime-bound-formats-title">
+
+    <section class="format-plugins__overview" :aria-label="t('system.formatPlugins.overview')">
+      <article class="format-plugins__stat-card format-plugins__stat-card--blue">
+        <span class="format-plugins__stat-label">{{ t('system.formatPlugins.runtimeHealth') }}</span>
+        <strong>{{ runtimeAvailableCount }}/{{ capabilityRows.length || 0 }}</strong>
+        <small>{{ t('system.formatPlugins.runtimeHealthHint') }}</small>
+      </article>
+      <article class="format-plugins__stat-card format-plugins__stat-card--green">
+        <span class="format-plugins__stat-label">{{ t('system.formatPlugins.availableFormats') }}</span>
+        <strong>{{ availableFormatCount }}</strong>
+        <small>{{ t('system.formatPlugins.availableFormatsHint') }}</small>
+      </article>
+      <article class="format-plugins__stat-card format-plugins__stat-card--purple">
+        <span class="format-plugins__stat-label">{{ t('system.formatPlugins.releaseCount') }}</span>
+        <strong>{{ total }}</strong>
+        <small>{{ t('system.formatPlugins.releaseCountHint') }}</small>
+      </article>
+      <article class="format-plugins__stat-card format-plugins__stat-card--orange">
+        <span class="format-plugins__stat-label">{{ t('system.formatPlugins.enabledCount') }}</span>
+        <strong>{{ enabledCount }}</strong>
+        <small>{{ t('system.formatPlugins.enabledCountHint') }}</small>
+      </article>
+    </section>
+
+    <section class="format-plugins__panel" aria-labelledby="runtime-bound-formats-title">
       <div class="format-plugins__section-header">
-        <h3 id="runtime-bound-formats-title">{{ t('system.formatPlugins.runtimeBoundTitle') }}</h3>
-        <span class="format-plugins__runtime-detail">{{ t('system.formatPlugins.runtimeBoundHint') }}</span>
+        <div>
+          <h3 id="runtime-bound-formats-title">{{ t('system.formatPlugins.runtimeBoundTitle') }}</h3>
+          <p>{{ t('system.formatPlugins.runtimeBoundHint') }}</p>
+        </div>
+        <el-tag type="success" effect="plain">{{ t('system.formatPlugins.runtimeOnline') }}</el-tag>
       </div>
-      <el-table v-loading="loading" :data="capabilityRows" border stripe row-key="format_id">
-        <el-table-column prop="format_id" :label="t('system.formatPlugins.format')" min-width="130" show-overflow-tooltip />
-        <el-table-column :label="t('system.formatPlugins.runtimeCapability')" min-width="220" show-overflow-tooltip>
-          <template #default="{ row }">
-            {{ Array.isArray(row.runtime_capabilities) && row.runtime_capabilities.length
-              ? row.runtime_capabilities.map(runtimeCapabilityLabel).join(', ') : '—' }}
-          </template>
-        </el-table-column>
-        <el-table-column :label="t('system.formatPlugins.runtime')" min-width="240" show-overflow-tooltip>
-          <template #default="{ row }">
-            <div v-if="Array.isArray(row.runtime_hosts) && row.runtime_hosts.length">
-              <div v-for="host in row.runtime_hosts" :key="`${row.format_id}-${host.engine_id}`" class="format-plugins__runtime-host">
-                <span>{{ host.engine_name }} (#{{ host.engine_id }})</span>
-                <el-tag size="small" :type="host.available ? 'success' : 'warning'">{{ runtimeState(host.status) }}</el-tag>
-              </div>
+      <div v-loading="loading" class="format-plugins__capability-grid">
+        <article v-for="row in capabilityRows" :key="row.format_id" class="format-plugins__capability-card">
+          <div class="format-plugins__capability-top">
+            <div>
+              <code>{{ row.format_id }}</code>
+              <span>{{ row.descriptor?.i18n_key || t('system.formatPlugins.builtinFormat') }}</span>
             </div>
-            <span v-else class="format-plugins__runtime-detail">{{ runtimeState(row.runtime_status) }}</span>
+            <el-tag :type="row.runtime_available ? 'success' : 'warning'" size="small">
+              {{ runtimeState(row.runtime_status) }}
+            </el-tag>
+          </div>
+          <div class="format-plugins__capability-label">{{ t('system.formatPlugins.capabilityScope') }}</div>
+          <div class="format-plugins__capability-tags">
+            <el-tag
+              v-for="capability in row.runtime_capabilities || []"
+              :key="`${row.format_id}-${capability}`"
+              size="small"
+              effect="plain"
+            >{{ runtimeCapabilityLabel(capability) }}</el-tag>
+            <span v-if="!row.runtime_capabilities || !row.runtime_capabilities.length" class="format-plugins__muted">—</span>
+          </div>
+          <div class="format-plugins__capability-host">
+            <span class="format-plugins__host-dot" :class="{ 'is-offline': !row.runtime_available }" />
+            <span v-if="row.runtime_hosts && row.runtime_hosts.length">{{ row.runtime_hosts[0].engine_name }} (#{{ row.runtime_hosts[0].engine_id }})</span>
+            <span v-else>{{ t('system.formatPlugins.noRuntimeHost') }}</span>
+          </div>
+        </article>
+        <el-empty v-if="!loading && !capabilityRows.length" :description="t('system.formatPlugins.runtimeBoundEmpty')" :image-size="56" />
+      </div>
+    </section>
+
+    <section class="format-plugins__panel format-plugins__releases" aria-labelledby="published-formats-title">
+      <div class="format-plugins__section-header">
+        <div>
+          <h3 id="published-formats-title">{{ t('system.formatPlugins.publishedTitle') }}</h3>
+          <p>{{ t('system.formatPlugins.publishedHint') }}</p>
+        </div>
+      </div>
+      <el-table v-loading="loading" :data="rows" border stripe :row-key="rowKey" class="format-plugins__release-table">
+        <el-table-column prop="format_id" :label="t('system.formatPlugins.format')" min-width="120" show-overflow-tooltip />
+        <el-table-column :label="t('system.formatPlugins.plugin')" min-width="190" show-overflow-tooltip>
+          <template #default="{ row }">
+            <div class="format-plugins__plugin-cell">
+              <strong>{{ row.plugin_id }}</strong>
+              <small>v{{ row.release_version || '—' }}</small>
+            </div>
           </template>
         </el-table-column>
-        <el-table-column :label="t('system.formatPlugins.state')" min-width="150">
+        <el-table-column :label="t('system.formatPlugins.extensions')" min-width="130" show-overflow-tooltip>
+          <template #default="{ row }">{{ Array.isArray(row.extensions) && row.extensions.length ? row.extensions.join(', ') : '—' }}</template>
+        </el-table-column>
+        <el-table-column :label="t('system.formatPlugins.host')" min-width="190" show-overflow-tooltip>
           <template #default="{ row }">
-            <el-tag :type="row.runtime_available ? 'success' : 'warning'">
-              {{ runtimeState(row.runtime_status) }}
+            <div>{{ runtimeHostName(row) }}</div>
+            <small class="format-plugins__muted">{{ runtimeLabel(row) }}</small>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('system.formatPlugins.state')" min-width="130">
+          <template #default="{ row }">
+            <el-tag :type="platform ? (row.approved && row.runtime_available ? 'success' : 'info') : (row.selected && row.available ? 'success' : 'info')">
+              {{ t(`system.formatPlugins.states.${rowState(row)}`) }}
             </el-tag>
           </template>
         </el-table-column>
-        <template #empty><el-empty :description="t('system.formatPlugins.runtimeBoundEmpty')" :image-size="56" /></template>
+        <el-table-column :label="t('system.formatPlugins.actions')" width="112">
+          <template #default="{ row }">
+            <el-button
+              v-if="platform ? row.approved : row.selected || row.available"
+              text
+              :type="platform || row.selected ? 'danger' : 'primary'"
+              :disabled="saving || loading"
+              @click="confirmChange(row)"
+            >
+              {{ t(`system.formatPlugins.${rowAction(row)}`) }}
+            </el-button>
+          </template>
+        </el-table-column>
+        <template #empty><el-empty :description="t('system.formatPlugins.empty')" :image-size="72" /></template>
       </el-table>
+      <el-pagination
+        v-if="total > pageSize"
+        v-model:current-page="page"
+        v-model:page-size="pageSize"
+        :page-sizes="[10, 20, 50, 100]"
+        :total="total"
+        layout="total, sizes, prev, pager, next"
+        class="format-plugins__pagination"
+      />
     </section>
-    <el-table v-loading="loading" :data="rows" border stripe :row-key="rowKey">
-      <el-table-column prop="format_id" :label="t('system.formatPlugins.format')" min-width="130" show-overflow-tooltip />
-      <el-table-column prop="plugin_id" :label="t('system.formatPlugins.plugin')" min-width="190" show-overflow-tooltip />
-      <el-table-column :label="t('system.formatPlugins.version')" min-width="96">
-        <template #default="{ row }">{{ row.release_version || '—' }}</template>
-      </el-table-column>
-      <el-table-column :label="t('system.formatPlugins.extensions')" min-width="150" show-overflow-tooltip>
-        <template #default="{ row }">{{ Array.isArray(row.extensions) && row.extensions.length ? row.extensions.join(', ') : '—' }}</template>
-      </el-table-column>
-      <el-table-column v-if="platform" prop="manifest_digest" :label="t('system.formatPlugins.digest')" min-width="240" show-overflow-tooltip />
-      <el-table-column v-else :label="t('system.formatPlugins.host')" min-width="170" show-overflow-tooltip>
-        <template #default="{ row }">
-          <div>{{ row.engine_name || '—' }}<span v-if="row.engine_id"> (#{{ row.engine_id }})</span></div>
-          <small class="format-plugins__runtime-detail">{{ runtimeLabel(row) }}</small>
-        </template>
-      </el-table-column>
-      <el-table-column v-if="platform" :label="t('system.formatPlugins.runtime')" min-width="220" show-overflow-tooltip>
-        <template #default="{ row }">
-          <div v-if="Array.isArray(row.runtime_hosts) && row.runtime_hosts.length">
-            <div v-for="host in row.runtime_hosts" :key="`${host.engine_id}-${host.engine_name}`" class="format-plugins__runtime-host">
-              <span>{{ host.engine_name }} (#{{ host.engine_id }})</span>
-              <el-tag size="small" :type="host.available ? 'success' : 'warning'">{{ runtimeState(host.status) }}</el-tag>
-            </div>
-          </div>
-          <span v-else class="format-plugins__runtime-detail">{{ runtimeState(row.runtime_status) }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column :label="t('system.formatPlugins.state')" min-width="145">
-        <template #default="{ row }">
-          <el-tag :type="platform ? (row.approved && row.runtime_available ? 'success' : 'info') : (row.selected && row.available ? 'success' : 'info')">
-            {{ t(`system.formatPlugins.states.${rowState(row)}`) }}
-          </el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column :label="t('system.formatPlugins.actions')" width="122">
-        <template #default="{ row }">
-          <el-button
-            v-if="platform ? row.approved : row.selected || row.available"
-            text
-            :type="platform || row.selected ? 'danger' : 'primary'"
-            :disabled="saving || loading"
-            @click="confirmChange(row)"
-          >
-            {{ t(`system.formatPlugins.${rowAction(row)}`) }}
-          </el-button>
-        </template>
-      </el-table-column>
-      <template #empty><el-empty :description="t('system.formatPlugins.empty')" :image-size="72" /></template>
-    </el-table>
-    <el-pagination
-      v-if="total > pageSize"
-      v-model:current-page="page"
-      v-model:page-size="pageSize"
-      :page-sizes="[10, 20, 50, 100]"
-      :total="total"
-      layout="total, sizes, prev, pager, next"
-      class="format-plugins__pagination"
-    />
 
     <el-dialog v-if="platform" v-model="approvalOpen" :title="t('system.formatPlugins.approve')" width="min(640px, calc(100vw - 24px))"
       :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving">
@@ -206,6 +241,9 @@ const manifestExtensions = computed(() => {
 })
 const approvalReady = computed(() => approval.value.verified && Number.isSafeInteger(approval.value.engineID) &&
   approval.value.engineID > 0 && /^sha256:[0-9a-f]{64}$/.test(approval.value.digest) && !!approval.value.manifest.trim())
+const runtimeAvailableCount = computed(() => capabilityRows.value.filter(row => row.runtime_available).length)
+const availableFormatCount = computed(() => capabilityRows.value.filter(row => row.runtime_available).length)
+const enabledCount = computed(() => rows.value.filter(row => row.selected && row.available).length)
 
 let read
 let requestID = 0
@@ -293,6 +331,12 @@ function runtimeState(status) {
 }
 function runtimeLabel(row) {
   return runtimeState(row.runtime_status)
+}
+function runtimeHostName(row) {
+  const host = row.runtime_hosts?.[0]
+  if (host?.engine_name) return `${host.engine_name}${host.engine_id ? ` (#${host.engine_id})` : ''}`
+  if (row.engine_name) return `${row.engine_name}${row.engine_id ? ` (#${row.engine_id})` : ''}`
+  return t('system.formatPlugins.noRuntimeHost')
 }
 function runtimeCapabilityLabel(value) {
   return t(`system.formatPlugins.runtimeCapabilities.${value}`, value)
@@ -384,76 +428,246 @@ async function submitApproval() {
 <style scoped>
 .format-plugins {
   display: grid;
-  gap: 16px;
+  gap: 18px;
   min-width: 0;
+  max-width: 1480px;
+  padding-bottom: 24px;
 }
 .format-plugins__header {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 20px;
+  padding: 4px 0 2px;
+}
+.format-plugins__heading {
+  display: grid;
+  gap: 6px;
+}
+.format-plugins__eyebrow {
+  color: var(--el-color-primary);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  text-transform: uppercase;
 }
 .format-plugins__header h2 {
   margin: 0;
   color: var(--addp-text-primary);
+  font-size: 28px;
+  line-height: 1.2;
+}
+.format-plugins__heading p,
+.format-plugins__section-header p {
+  margin: 0;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.format-plugins__actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 .format-plugins__filters {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 10px;
+  background: var(--el-bg-color-overlay);
 }
 .format-plugins__search {
-  width: min(360px, 100%);
+  width: min(380px, 100%);
+}
+.format-plugins__result-count {
+  margin-left: auto;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+.format-plugins__overview {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.format-plugins__stat-card {
+  position: relative;
+  display: grid;
+  gap: 5px;
+  overflow: hidden;
+  min-height: 106px;
+  padding: 16px 18px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 12px;
+  background: var(--el-bg-color-overlay);
+}
+.format-plugins__stat-card::after {
+  position: absolute;
+  right: -22px;
+  bottom: -28px;
+  width: 92px;
+  height: 92px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: .08;
+  content: '';
+}
+.format-plugins__stat-card--blue { color: var(--el-color-primary); }
+.format-plugins__stat-card--green { color: var(--el-color-success); }
+.format-plugins__stat-card--purple { color: #9b7df6; }
+.format-plugins__stat-card--orange { color: var(--el-color-warning); }
+.format-plugins__stat-label {
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+.format-plugins__stat-card strong {
+  color: var(--addp-text-primary);
+  font-size: 26px;
+  line-height: 1;
+}
+.format-plugins__stat-card small {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+.format-plugins__panel {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  padding: 18px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 12px;
+  background: var(--el-bg-color-overlay);
+}
+.format-plugins__section-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+.format-plugins__section-header h3 {
+  margin: 0 0 4px;
+  color: var(--addp-text-primary);
+  font-size: 17px;
+}
+.format-plugins__capability-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  min-height: 110px;
+}
+.format-plugins__capability-card {
+  display: grid;
+  gap: 11px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 10px;
+  background: var(--el-fill-color-lighter);
+  transition: border-color .18s ease, transform .18s ease;
+}
+.format-plugins__capability-card:hover {
+  border-color: var(--el-color-primary-light-5);
+  transform: translateY(-1px);
+}
+.format-plugins__capability-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.format-plugins__capability-top > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.format-plugins__capability-top code {
+  color: var(--addp-text-primary);
+  font-size: 15px;
+  font-weight: 700;
+}
+.format-plugins__capability-top span {
+  overflow: hidden;
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.format-plugins__capability-label {
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+.format-plugins__capability-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-height: 24px;
+}
+.format-plugins__capability-host {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-top: 8px;
+  border-top: 1px solid var(--el-border-color-lighter);
+  color: var(--el-text-color-regular);
+  font-size: 12px;
+}
+.format-plugins__host-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: 50%;
+  background: var(--el-color-success);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--el-color-success) 16%, transparent);
+}
+.format-plugins__host-dot.is-offline {
+  background: var(--el-color-warning);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--el-color-warning) 16%, transparent);
+}
+.format-plugins__plugin-cell {
+  display: grid;
+  gap: 2px;
+}
+.format-plugins__plugin-cell small,
+.format-plugins__muted {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+.format-plugins__release-table :deep(.el-table__cell) {
+  padding: 11px 0;
+}
+.format-plugins__release-table :deep(.el-table__header-wrapper th) {
+  background: var(--el-fill-color-light);
+}
+.format-plugins__pagination {
+  justify-content: flex-end;
+  margin-top: 2px;
 }
 .format-plugins__engine-select {
   width: min(560px, 100%);
 }
 .format-plugins__hint {
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
   margin-top: 6px;
-}
-.format-plugins__runtime-host {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 2px 0;
-}
-.format-plugins__runtime-detail {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-}
-.format-plugins__summary {
   color: var(--el-text-color-secondary);
   font-size: 13px;
 }
-.format-plugins__builtin {
-  display: grid;
-  gap: 8px;
-}
-.format-plugins__section-header {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-.format-plugins__section-header h3 {
-  margin: 0;
-  color: var(--addp-text-primary);
-  font-size: 16px;
-}
-.format-plugins__pagination {
-  justify-content: flex-end;
-  margin-top: 4px;
+@media (max-width: 1120px) {
+  .format-plugins__overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .format-plugins__capability-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 680px) {
-  .format-plugins__filters {
-    align-items: stretch;
-  }
-  .format-plugins__search {
-    width: 100%;
-  }
+  .format-plugins__header { gap: 12px; }
+  .format-plugins__header h2 { font-size: 24px; }
+  .format-plugins__filters { align-items: stretch; }
+  .format-plugins__search { width: 100%; }
+  .format-plugins__result-count { width: 100%; margin-left: 0; }
+  .format-plugins__overview,
+  .format-plugins__capability-grid { grid-template-columns: 1fr; }
+  .format-plugins__panel { padding: 14px; }
+  .format-plugins__section-header { align-items: flex-start; flex-direction: column; }
 }
 </style>

@@ -8,7 +8,17 @@ const hostsEndpoint = `${platformEndpoint}/hosts`
 const formatID = 'well_log_las'
 const pluginID = 'geology.well-log-las'
 const digest = 'sha256:' + 'a'.repeat(64)
-const release = { plugin_id: pluginID, format_id: formatID, release_version: '1.0.0', manifest_digest: digest, extensions: ['.las'], approved: true }
+const release = {
+  plugin_id: pluginID,
+  format_id: formatID,
+  release_version: '1.0.0',
+  manifest_digest: digest,
+  extensions: ['.las'],
+  approved: true,
+  runtime_status: 'available',
+  runtime_available: true,
+  runtime_hosts: [{ engine_id: 6, engine_name: 'GeoPython', status: 'online', available: true }]
+}
 
 async function fixture(page, scope, permissions, initialChoice) {
   await mockHostNodesAPI(page, { scope, permissions })
@@ -21,6 +31,16 @@ async function fixture(page, scope, permissions, initialChoice) {
   }))
   let choice = { ...release, engine_id: 6, engine_name: 'GeoPython', ...initialChoice }
   let platformRelease = null
+  const capability = {
+    format_id: formatID,
+    descriptor: { i18n_key: 'formats.well_log_las' },
+    runtime_bound: true,
+    runtime_capabilities: ['table'],
+    runtime_status: 'available',
+    runtime_available: true,
+    runtime_hosts: [{ engine_id: 6, engine_name: 'GeoPython', status: 'online', available: true }],
+    external_table_override: false
+  }
   const requests = []
   await page.route('**/api/v1/system/**/format-**', route => {
     const request = route.request()
@@ -29,6 +49,9 @@ async function fixture(page, scope, permissions, initialChoice) {
     requests.push({ method, path: url.pathname, query: Object.fromEntries(url.searchParams), body: request.postDataJSON() })
     if (url.pathname === hostsEndpoint && method === 'GET') {
       return route.fulfill({ json: [{ id: 6, name: 'GeoPython', connection_status: 'online' }] })
+    }
+    if (url.pathname.endsWith('/format-releases/capabilities') || url.pathname.endsWith('/format-activations/capabilities')) {
+      return route.fulfill({ json: [capability] })
     }
     if (url.pathname.startsWith(tenantEndpoint)) {
       if (method === 'PUT') choice = { ...choice, selected: true }
@@ -47,10 +70,10 @@ async function fixture(page, scope, permissions, initialChoice) {
 test('tenant can pause an unavailable saved choice and start a current deployment', async ({ page }) => {
   const requests = await fixture(page, 'tenant', ['system.format_activation.update'], { selected: true, available: false })
   await page.goto(path)
-  await expect(page.getByRole('heading', { name: '格式插件' })).toBeVisible()
-  await expect(page.getByRole('columnheader', { name: 'Runtime 能力' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '格式插件', exact: true })).toBeVisible()
+  await expect(page.getByText('能力范围', { exact: true })).toBeVisible()
   await expect(page.getByText('已选择，暂不可用')).toBeVisible()
-  await expect(page.getByText('GeoPython (#6)')).toBeVisible()
+  await expect(page.locator('section[aria-labelledby="runtime-bound-formats-title"]').getByText('GeoPython (#6)', { exact: true })).toBeVisible()
   await expect(page.getByText('.las', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '核准发布' })).toHaveCount(0)
   await page.getByRole('button', { name: '暂停', exact: true }).click()
@@ -58,7 +81,7 @@ test('tenant can pause an unavailable saved choice and start a current deploymen
   await expect(page.getByText('可启用', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: '启动', exact: true }).click()
   await page.getByRole('dialog').getByRole('button', { name: '启动', exact: true }).click()
-  await expect(page.getByText('已启用', { exact: true })).toBeVisible()
+  await expect(page.locator('section[aria-labelledby="published-formats-title"]').getByText('已启用', { exact: true })).toBeVisible()
   expect(requests.filter(item => item.method !== 'GET')).toEqual([
     { method: 'DELETE', path: `${tenantEndpoint}/${formatID}`, query: {}, body: null },
     { method: 'PUT', path: `${tenantEndpoint}/${formatID}`, query: {}, body: { engine_id: 6, plugin_id: pluginID } }
@@ -108,6 +131,6 @@ test('an ordinary tenant user cannot open the page or read either management lis
   const requests = await fixture(page, 'tenant', ['system.engine.read'])
   await page.goto(path)
   await expect(page).not.toHaveURL(/format-plugins$/)
-  await expect(page.getByRole('heading', { name: '格式插件' })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: '格式插件', exact: true })).toHaveCount(0)
   expect(requests).toEqual([])
 })
