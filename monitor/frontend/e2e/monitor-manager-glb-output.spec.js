@@ -163,7 +163,11 @@ test('Monitor output opens the path locator, resolves Meta item_id, and renders 
   const monitorOrigin = browserTestOrigin('monitor')
   await page.goto(`${monitorOrigin}/executions?execution_id=${executionID}`)
 
-  const outputButton = page.getByRole('button', { name: '在数据探查中查看', exact: true })
+  const outputCard = page.locator('article.execution-lineage__card[data-lineage-direction="output"]')
+    .filter({ hasText: outputName })
+  await expect(outputCard).toHaveCount(1)
+  await expect(outputCard).toHaveAttribute('data-resource-locator', outputLocator)
+  const outputButton = outputCard.getByRole('button', { name: '在数据探查中查看', exact: true })
   await expect(outputButton).toHaveCount(1)
   await outputButton.click()
 
@@ -176,7 +180,13 @@ test('Monitor output opens the path locator, resolves Meta item_id, and renders 
 
   const managerFrameURL = new URL(page.frames().find(frame => frame.url().includes('/module-ui/manager/'))?.url() || '')
   expect(managerFrameURL.searchParams.get('locator')).toBe(resolvedLocator)
-  expect(backend.calls.some(call => call.path === '/api/v1/meta/items/by-catalog-path' && call.query.catalog_path.endsWith(outputName))).toBe(true)
-  expect(backend.calls.some(call => call.path === '/api/v1/manager/preview' && call.query.locator === resolvedLocator)).toBe(true)
-  expect(backend.calls.some(call => call.path === '/api/v1/manager/storage-stream' && call.query.locator === resolvedLocator)).toBe(true)
+  const metaLookup = backend.calls.find(call => call.path === '/api/v1/meta/items/by-catalog-path')
+  expect(metaLookup?.query).toMatchObject({
+    engine_id: '14',
+    catalog_path: 'exports/kowloon-20261217/09-facade-20261229-logcheck-1512.glb'
+  })
+  const previewCall = backend.calls.find(call => call.path === '/api/v1/manager/preview')
+  expect(previewCall?.query.locator).toBe(resolvedLocator)
+  const storageCall = backend.calls.find(call => call.path === '/api/v1/manager/storage-stream')
+  expect(storageCall?.query.locator).toBe(resolvedLocator)
 })
