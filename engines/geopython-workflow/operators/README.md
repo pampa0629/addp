@@ -328,7 +328,7 @@ make test-geopython-workflow
 
 ## 建筑轮廓与屋面
 
-[树冠候选融合](../../../docs/spec/workflow/矢量算子契约.md#树冠候选融合) `tree_crown_fusion` 对照航片、树木检测与单株分割面生成建模树冠，另输出需复核的原面。
+[树冠候选融合](../../../docs/spec/workflow/矢量算子契约.md#树冠候选融合) `tree_crown_fusion` 对照航片、树木检测与单株分割面生成建模树冠，另输出需复核的原面。没有 DSM/DTM 时，面积较大的高绿度面或低紧致度绿面会以 `grassland` 进入 `review`，不直接生成树木；提供同网格 DSM/DTM 后，仍按实测冠高判断。
 
 [建筑候选融合](../../../docs/spec/workflow/矢量算子契约.md#建筑候选融合) `building_fusion` 从两至三组实例面中选两组核对分界。可开启[双尺度覆盖复核](../../../docs/spec/workflow/建筑处理与矢量叠加.md#双尺度覆盖复核)查看各组及共同覆盖比例。[建筑补漏](../../../docs/spec/workflow/建筑处理与矢量叠加.md#建筑补漏) `building_supplement` 保留基准建筑，从已核对分界并完成影像复核的候选中择优补入不重叠的建筑。两步均单独输出待复核面。
 

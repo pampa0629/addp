@@ -175,6 +175,16 @@ def _evaluate(row, image, pair, roofs, roads):
         return 'rgb_coverage'
     if green < 0.33:
         return 'vegetation'
+    # A single RGB orthophoto cannot prove that a large green surface is a
+    # tree crown.  Without an aligned DSM/DTM, keep broad or very irregular
+    # green areas for review instead of turning lawns into procedural trees.
+    # With elevation, `_height` below can provide the missing vertical
+    # evidence and the candidate is evaluated using the measured height.
+    compactness = 4 * math.pi * shape.area / max(shape.length * shape.length, 1e-9)
+    if pair is None and green >= 0.55 and (
+        shape.area > 72 or (shape.area > 36 and compactness < 0.42)
+    ):
+        return 'grassland'
     height = _height(pair, crown) if pair else min(17.0, 2.7 + 1.6 * radius)
     if height is None:
         return 'elevation'
