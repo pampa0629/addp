@@ -241,18 +241,24 @@ class SearchCursor:
     def advance(self, *, position: int, pending_ids: Iterable[str] = (), previous_ids: Iterable[str] = ()) -> "SearchCursor":
         """Advance without changing issuance or expiry.
 
-        A later page must not extend the original five-minute window.  The
-        owner should call this only after the current observation has been
-        checked and before encoding the next cursor.
+        A later page must not extend the original five-minute window, move
+        backwards in the candidate stream, or discard IDs used for cross-page
+        de-duplication.  The owner should call this only after the current
+        observation has been checked and before encoding the next cursor.
         """
 
+        if type(position) is not int or position < self.position:
+            raise SearchCursorError("cursor position cannot move backwards")
+        next_previous = tuple(previous_ids)
+        if not set(self.previous_ids).issubset(next_previous):
+            raise SearchCursorError("cursor de-duplication state cannot move backwards")
         return SearchCursor(
             context=self.context,
             issued_at=self.issued_at,
             expires_at=self.expires_at,
             position=position,
             pending_ids=tuple(pending_ids),
-            previous_ids=tuple(previous_ids),
+            previous_ids=next_previous,
         )
 
 

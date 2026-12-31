@@ -108,6 +108,18 @@ class TestSearchCursor(unittest.TestCase):
             with self.assertRaises(SearchCursorError):
                 codec.decode(bad, expected=context(), now=100)
 
+    def test_advance_preserves_monotonic_position_and_deduplication_state(self):
+        codec = self.codec()
+        token = codec.issue(context(), position=4, previous_ids=["doc-1"], now=100)
+        cursor = codec.decode(token, expected=context(), now=101)
+        with self.assertRaises(SearchCursorError):
+            cursor.advance(position=3, previous_ids=["doc-1"])
+        with self.assertRaises(SearchCursorError):
+            cursor.advance(position=5, previous_ids=[])
+        advanced = cursor.advance(position=5, pending_ids=["doc-2"], previous_ids=["doc-1", "doc-2"])
+        self.assertEqual(advanced.position, 5)
+        self.assertEqual(advanced.previous_ids, ("doc-1", "doc-2"))
+
     def test_state_store_is_explicit_and_bounded(self):
         with self.assertRaises(TypeError):
             SearchCursorCodec("key")
