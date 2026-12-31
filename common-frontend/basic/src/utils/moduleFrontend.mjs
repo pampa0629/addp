@@ -55,10 +55,13 @@ export function withModuleFrontend(moduleName, config, environment = process.env
             : incoming.pathname.startsWith(base) ? incoming.pathname.slice(base.length) : incoming.pathname.replace(/^\//, '')
           path = moduleName === 'workbench' && (path === 'data-apps' || path.startsWith('data-apps/'))
             ? `/${path}` : `${base}${path}`
-          origin.port = String(consolePort)
+          const configuredConsoleOrigin = environment.VITE_ADDP_CONSOLE_ORIGIN
+          const consoleOrigin = configuredConsoleOrigin
+            ? new URL(configuredConsoleOrigin).origin
+            : (origin.port = String(consolePort), origin.origin)
           // A redirect without a fragment preserves the browser's existing fragment.
           response.statusCode = 307
-          response.setHeader('Location', `${origin.origin}${path}${incoming.search}`)
+          response.setHeader('Location', `${consoleOrigin}${path}${incoming.search}`)
           response.setHeader('Cache-Control', 'no-store')
           response.end()
         })

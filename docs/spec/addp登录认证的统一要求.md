@@ -26,6 +26,8 @@ AuthSession 统一负责登录、刷新、选择 Tenant、step-up、退出、CSR
 
 Console 是统一公开入口，模块 iframe 不复制认证。请求通过共享 AuthSession/父级上下文，回跳只传稳定路由和状态。Origin/CORS、Cookie、Refresh、iframe 加载、浏览器重启和公开 HTTPS 分开验收。
 
+浏览器访问必须使用同一个完整 Console origin。开发环境由启动脚本把 `CONSOLE_URL` 注入为 `VITE_ADDP_CONSOLE_ORIGIN`，模块直接从 `127.0.0.1`、`localhost` 或其他别名打开时先回到规范入口，避免不同 origin 各自持有刷新 Cookie 而无法协调轮换。
+
 模块不能读取父窗口 Token、私有 storage、其他 Tenant 数据或服务内部认证 API。未认证 401、无权 403、上下文/版本冲突 409、参数/CSRF 400 使用稳定码。
 
 ## 5. 登录、恢复和退出

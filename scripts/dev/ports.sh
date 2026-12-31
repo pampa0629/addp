@@ -220,6 +220,7 @@ addp_dev_apply_endpoints() {
   export MONITOR_CONSOLE_BASE_URL="$CONSOLE_URL"
   export VITE_ADDP_GATEWAY_PORT="${GATEWAY_PORT:-8000}"
   export VITE_ADDP_CONSOLE_PORT="${CONSOLE_FE_PORT:-5170}"
+  export VITE_ADDP_CONSOLE_ORIGIN="$CONSOLE_URL"
   export VITE_ADDP_SERVICE_BACKEND_PORT="${SERVICE_BACKEND_PORT:-8086}"
   for origin in localhost 127.0.0.1 "$host"; do
     while read -r name variable preferred; do

@@ -65,8 +65,24 @@
         </div>
         <el-tag type="success" effect="plain">{{ t('system.formatPlugins.runtimeOnline') }}</el-tag>
       </div>
+      <div class="format-plugins__capability-toolbar" role="group" :aria-label="t('system.formatPlugins.capabilityFilters')">
+        <el-select v-model="capabilityFilter" size="small" clearable :placeholder="t('system.formatPlugins.capabilityFilter')" class="format-plugins__capability-filter">
+          <el-option v-for="value in capabilityFilterOptions" :key="value" :label="runtimeCapabilityLabel(value)" :value="value" />
+        </el-select>
+        <el-select v-model="runtimeFilter" size="small" :aria-label="t('system.formatPlugins.runtimeFilter')" class="format-plugins__capability-filter">
+          <el-option :label="t('system.formatPlugins.allRuntimeStates')" value="all" />
+          <el-option :label="runtimeState('available')" value="available" />
+          <el-option :label="runtimeState('offline')" value="offline" />
+        </el-select>
+        <el-button v-if="hasCapabilityFilters" text size="small" @click="resetCapabilityFilters">
+          {{ t('common.reset') }}
+        </el-button>
+        <span class="format-plugins__capability-count" role="status" aria-live="polite">
+          {{ t('system.formatPlugins.capabilitySummary', { visible: filteredCapabilityRows.length, total: capabilityRows.length }) }}
+        </span>
+      </div>
       <div v-loading="loading" class="format-plugins__capability-grid">
-        <article v-for="row in capabilityRows" :key="row.format_id" class="format-plugins__capability-card">
+        <article v-for="row in filteredCapabilityRows" :key="row.format_id" class="format-plugins__capability-card">
           <div class="format-plugins__capability-top">
             <div>
               <code>{{ row.format_id }}</code>
@@ -95,7 +111,7 @@
             {{ t('system.formatPlugins.details') }}
           </el-button>
         </article>
-        <el-empty v-if="!loading && !capabilityRows.length" :description="t('system.formatPlugins.runtimeBoundEmpty')" :image-size="56" />
+        <el-empty v-if="!loading && !filteredCapabilityRows.length" :description="capabilityRows.length ? t('system.formatPlugins.runtimeBoundFilteredEmpty') : t('system.formatPlugins.runtimeBoundEmpty')" :image-size="56" />
       </div>
     </section>
 
@@ -324,6 +340,8 @@ const capabilityDetailsOpen = ref(false)
 const selectedCapability = ref(null)
 const releaseDetailsOpen = ref(false)
 const selectedRelease = ref(null)
+const capabilityFilter = ref('')
+const runtimeFilter = ref('all')
 const hosts = ref([])
 const hostsLoading = ref(false)
 const hostsError = ref('')
@@ -347,6 +365,13 @@ const approvalReady = computed(() => approval.value.verified && Number.isSafeInt
 const runtimeAvailableCount = computed(() => capabilityRows.value.filter(row => row.runtime_available).length)
 const availableFormatCount = computed(() => capabilityRows.value.filter(row => row.runtime_available).length)
 const enabledCount = computed(() => rows.value.filter(row => row.selected && row.available).length)
+const capabilityFilterOptions = computed(() => [...new Set(capabilityRows.value.flatMap(row => Array.isArray(row.runtime_capabilities) ? row.runtime_capabilities : []))].sort())
+const filteredCapabilityRows = computed(() => capabilityRows.value.filter(row => {
+  const matchesCapability = !capabilityFilter.value || (Array.isArray(row.runtime_capabilities) && row.runtime_capabilities.includes(capabilityFilter.value))
+  const matchesRuntime = runtimeFilter.value === 'all' || (runtimeFilter.value === 'available' ? row.runtime_available : !row.runtime_available)
+  return matchesCapability && matchesRuntime
+}))
+const hasCapabilityFilters = computed(() => !!capabilityFilter.value || runtimeFilter.value !== 'all')
 const capabilityDetailsTitle = computed(() => selectedCapability.value
   ? t('system.formatPlugins.detailsTitle', { format: selectedCapability.value.format_id })
   : t('system.formatPlugins.details'))
@@ -400,6 +425,8 @@ watch(scope, () => {
   total.value = 0
   searchDraft.value = ''
   search.value = ''
+  capabilityFilter.value = ''
+  runtimeFilter.value = 'all'
   pageSize.value = 20
   if (page.value !== 1) page.value = 1
   else loadList()
@@ -418,6 +445,10 @@ function resetSearch() {
   if (!search.value && page.value === 1) return
   search.value = ''
   page.value = 1
+}
+function resetCapabilityFilters() {
+  capabilityFilter.value = ''
+  runtimeFilter.value = 'all'
 }
 function rowKey(row) {
   return [row.format_id, row.plugin_id, row.release_version, row.engine_id || ''].join('/')
@@ -669,6 +700,24 @@ async function submitApproval() {
   color: var(--addp-text-primary);
   font-size: 17px;
 }
+.format-plugins__capability-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 9px;
+  background: var(--el-fill-color-lighter);
+}
+.format-plugins__capability-filter {
+  width: 180px;
+}
+.format-plugins__capability-count {
+  margin-left: auto;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
 .format-plugins__capability-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -850,6 +899,9 @@ async function submitApproval() {
   .format-plugins__filters { align-items: stretch; }
   .format-plugins__search { width: 100%; }
   .format-plugins__result-count { width: 100%; margin-left: 0; }
+  .format-plugins__capability-toolbar { align-items: stretch; }
+  .format-plugins__capability-filter { width: 100%; }
+  .format-plugins__capability-count { width: 100%; margin-left: 0; }
   .format-plugins__overview,
   .format-plugins__capability-grid { grid-template-columns: 1fr; }
   .format-plugins__panel { padding: 14px; }

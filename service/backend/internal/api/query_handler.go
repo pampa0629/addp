@@ -264,6 +264,8 @@ func (h *QueryServiceHandler) GetService(c *gin.Context) {
 // @Success 200 {object} models.QueryServiceDTO
 // @Failure 403 {object} map[string]string
 // @Failure 409 {object} map[string]string
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["service.definition.update"]
 // @Router /query/{id}/source-grant/reissue [post]
 // @Security BearerAuth
 func (h *QueryServiceHandler) ReissueSource(c *gin.Context) {

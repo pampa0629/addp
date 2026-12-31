@@ -26,7 +26,9 @@ test('builds a source-read request only for an exact file or object item', () =>
 test('recognizes only the stable source authorization error', () => {
   assert.equal(sourceReadAuthorizationRequired({ response: { data: { error_code: 'source_authorization_required' } } }), true)
   assert.equal(sourceReadAuthorizationRequired({ response: { data: new TextEncoder().encode('{\"error_code\":\"source_authorization_required\"}').buffer } }), true)
+  assert.equal(sourceReadAuthorizationRequired({ response: { status: 403, data: {} } }), true)
   assert.equal(sourceReadAuthorizationRequired({ response: { data: { error_code: 'denied' } } }), false)
+  assert.equal(sourceReadAuthorizationRequired({ response: { status: 503, data: {} } }), false)
   assert.equal(sourceReadAuthorizationRequired(new Error('no response')), false)
 })
 

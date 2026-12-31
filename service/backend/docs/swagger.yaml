@@ -6674,6 +6674,9 @@ paths:
       summary: 重新签发查询服务来源授权 | Reissue query service source grant
       tags:
       - QueryService
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - service.definition.update
   /query/{id}/source-snapshot-diff:
     get:
       description: 仅在显式管理动作中读取 Meta 当前事实并与已发布快照比较 | Read current Meta facts only during

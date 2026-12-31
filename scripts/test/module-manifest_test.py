@@ -50,6 +50,8 @@ class FrontendModuleManifestTest(unittest.TestCase):
         self.assertIn("module-ui", readiness)
         repair = (ROOT / "scripts/dev/repair-frontends.sh").read_text(encoding="utf-8")
         self.assertIn("--repair-shell", repair)
+        self.assertIn("--help", repair)
+        self.assertIn("exec nohup npm run dev", repair)
         self.assertNotIn("stop.sh", repair)
 
 

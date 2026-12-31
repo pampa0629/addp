@@ -15,7 +15,7 @@ const button = (page, name) => {
 }
 
 async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membership = '23') {
-  const state = { unexpected: [], calls: [], searchPayloads: [], previewRefs: [], sourceRequests: [], denied: false, previewDenied: false, previewUnavailable: false, searchDenied: false, sourceDenied: false, down: false, engineDown: false }
+  const state = { unexpected: [], calls: [], searchPayloads: [], previewRefs: [], sourceRequests: [], denied: false, previewDenied: false, previewBareDenied: false, previewUnavailable: false, searchDenied: false, sourceDenied: false, down: false, engineDown: false }
   const context = { type: 'tenant', tenant_id: '3', tenant_membership_id: membership }
   const rows = [{ id: '2', name: '水利工程档案' }]
   let linked = false
@@ -95,6 +95,7 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membersh
       return reply([{ id: '5', name: '运行手册', parent: null }])
     }
     if (path === '/api/v1/system/knowledge/source-stream' && method === 'GET') {
+      if (state.previewBareDenied) return reply({}, 403)
       if (state.previewDenied) return reply({ error_code: 'source_authorization_required' }, 403)
       if (state.previewUnavailable) return reply({ error_code: 'source_unavailable' }, 503)
       state.previewRefs.push(url.searchParams.get('storage_ref'))
@@ -159,24 +160,24 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membersh
         generation: ['text', 'markdown'].includes(format) ? textRevision : revision
       })
     }
-    if (method === 'POST' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/search$/.test(path) && req.postDataJSON().query === '巡检') {
+    if (method === 'POST' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/search\/page$/.test(path) && req.postDataJSON().query === '巡检') {
       state.searchPayloads.push({ path, body: req.postDataJSON() })
       if (state.searchDenied || state.sourceDenied) return reply({}, 403)
       if (!linked && path.includes('/9007199254740993/')) return reply([])
-      return reply([
+      return reply({ data: [
         { generation: revision, part: 0, page: 2, text: '汛期应增加巡检频次，发现渗漏及时记录水位并上报。', engine_id: 4, item_id: 7 },
         { generation: secondRevision, part: 0, page: 3, text: '设计阶段应保留巡检记录和风险处置说明。', engine_id: 4, item_id: 8 }
-      ])
+      ], page: { limit: 20, has_more: false, next_cursor: null } })
     }
-    if (method === 'POST' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/search$/.test(path) && req.postDataJSON().query === 'Markdown') {
-      return format === 'markdown' && linked ? reply([
+    if (method === 'POST' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/search\/page$/.test(path) && req.postDataJSON().query === 'Markdown') {
+      return format === 'markdown' && linked ? reply({ data: [
         { generation: textRevision, part: 0, line_start: 1, line_end: 2, text: 'Markdown 文档中的巡检说明。', engine_id: 4, item_id: 9, format: 'markdown' }
-      ]) : reply([])
+      ], page: { limit: 20, has_more: false, next_cursor: null } }) : reply({ data: [], page: { limit: 20, has_more: false, next_cursor: null } })
     }
-    if (method === 'POST' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/search$/.test(path) && req.postDataJSON().query === 'Text') {
-      return format === 'text' && linked ? reply([
+    if (method === 'POST' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/search\/page$/.test(path) && req.postDataJSON().query === 'Text') {
+      return format === 'text' && linked ? reply({ data: [
         { generation: textRevision, part: 0, line_start: 1, line_end: 2, text: 'TXT 文档中的巡检说明。', engine_id: 4, item_id: 9, format: 'text' }
-      ]) : reply([])
+      ], page: { limit: 20, has_more: false, next_cursor: null } }) : reply({ data: [], page: { limit: 20, has_more: false, next_cursor: null } })
     }
     if (method === 'GET' && path.endsWith('/text-generations/' + textRevision + '/citations/0')) {
       if (state.denied) return reply({}, 403)
@@ -248,7 +249,7 @@ test('maintainer creates, selects a Meta item, indexes, searches, opens, refresh
     'POST ' + source, 'GET ' + generation + '/citations/0',
     'POST ' + generation + '/refresh', 'DELETE ' + generation
   ])
-  expect(state.calls).toContain('POST /api/v1/knowledge/libraries/9007199254740993/search')
+  expect(state.calls).toContain('POST /api/v1/knowledge/libraries/9007199254740993/search/page')
   expect(state.unexpected).toEqual([])
 })
 
@@ -310,7 +311,7 @@ test('revoked library membership clears prior search results', async ({ page }) 
   await button(page, '检索').click()
   await expect(page.getByText('操作未获授权或文档版本已变化。')).toBeVisible()
   await expect(page.locator('article')).toHaveCount(0)
-  expect(state.calls.filter(call => call === 'POST /api/v1/knowledge/libraries/2/search')).toHaveLength(2)
+  expect(state.calls.filter(call => call === 'POST /api/v1/knowledge/libraries/2/search/page')).toHaveLength(2)
   expect(state.unexpected).toEqual([])
 })
 
@@ -324,7 +325,7 @@ test('revoked source read clears prior library search results', async ({ page })
   await button(page, '检索').click()
   await expect(page.getByText('操作未获授权或文档版本已变化。')).toBeVisible()
   await expect(page.locator('article')).toHaveCount(0)
-  expect(state.calls.filter(call => call === 'POST /api/v1/knowledge/libraries/2/search')).toHaveLength(2)
+  expect(state.calls.filter(call => call === 'POST /api/v1/knowledge/libraries/2/search/page')).toHaveLength(2)
   expect(state.unexpected).toEqual([])
 })
 
@@ -339,7 +340,7 @@ test('library search covers all active documents without selecting one', async (
   await expect(page.getByText(/设计阶段应保留巡检/)).toBeVisible()
   await expect(page.locator('small.hit-source', { hasText: 'manual.pdf' })).toBeVisible()
   await expect(page.locator('small.hit-source', { hasText: 'design.pdf' })).toBeVisible()
-  expect(state.calls).toContain('POST /api/v1/knowledge/libraries/2/search')
+  expect(state.calls).toContain('POST /api/v1/knowledge/libraries/2/search/page')
   expect(state.calls.some(call => call.includes('/engines/4/items/'))).toBe(false)
   expect(state.unexpected).toEqual([])
 })
@@ -354,7 +355,7 @@ test('library search stays library-scoped after selecting one document', async (
   await button(page, '检索').click()
   await expect(page.getByText(/汛期应增加巡检/)).toBeVisible()
   await expect(page.getByText(/设计阶段应保留巡检/)).toBeVisible()
-  expect(state.calls).toContain('POST /api/v1/knowledge/libraries/2/search')
+  expect(state.calls).toContain('POST /api/v1/knowledge/libraries/2/search/page')
   expect(state.calls.some(call => call.includes('/engines/4/items/'))).toBe(false)
   expect(state.unexpected).toEqual([])
 })
@@ -367,7 +368,7 @@ test('a library member can search every linked document without selecting one', 
   await button(page, '检索').click()
   await expect(page.getByText(/汛期应增加巡检/)).toBeVisible()
   await expect(page.getByText(/设计阶段应保留巡检/)).toBeVisible()
-  expect(state.calls).toContain('POST /api/v1/knowledge/libraries/2/search')
+  expect(state.calls).toContain('POST /api/v1/knowledge/libraries/2/search/page')
   expect(state.calls.some(call => call.includes('/engines/4/items/'))).toBe(false)
   expect(state.unexpected).toEqual([])
 })
@@ -386,8 +387,8 @@ test('library search sends format, status and lazily loaded directory filters', 
   await form.getByRole('button', { name: '检索', exact: true }).click()
   await expect(page.getByText(/汛期应增加巡检/)).toBeVisible()
   expect(state.searchPayloads.at(-1)).toEqual({
-    path: '/api/v1/knowledge/libraries/2/search',
-    body: { query: '巡检', format: 'markdown', status: 'active', directory: 5 }
+    path: '/api/v1/knowledge/libraries/2/search/page',
+    body: { query: '巡检', format: 'markdown', status: 'active', directory: 5, limit: 20 }
   })
   expect(state.calls.filter(call => call === 'GET /api/v1/knowledge/libraries/2/directories')).toHaveLength(1)
   expect(state.unexpected).toEqual([])
@@ -500,6 +501,18 @@ test('source permission revocation fails closed for document preview', async ({ 
   expect(state.unexpected).toEqual([])
 })
 
+test('bare source 403 still offers the source-read request', async ({ page }) => {
+  const state = await visit(page, [read, meta])
+  state.setLinked(true)
+  await expect(page.getByRole('button', { name: 'manual.pdf' })).toBeVisible()
+  state.previewBareDenied = true
+  await page.getByRole('button', { name: 'manual.pdf' }).click()
+  const dialog = page.getByRole('dialog', { name: 'manual.pdf' })
+  await expect(dialog).toContainText('当前账号没有原件读取权限，请向数据授权管理员申请。')
+  await expect(dialog.getByRole('button', { name: '申请原件读取权限' })).toBeVisible()
+  expect(state.unexpected).toEqual([])
+})
+
 test('source provider unavailability does not offer a permission request', async ({ page }) => {
   const state = await visit(page, [read, meta])
   state.setLinked(true)
@@ -507,7 +520,7 @@ test('source provider unavailability does not offer a permission request', async
   state.previewUnavailable = true
   await page.getByRole('button', { name: 'manual.pdf' }).click()
   await expect(page.getByRole('dialog', { name: 'manual.pdf' })).toContainText('文档来源暂不可用，请检查存储引擎连接后重试。')
-  await expect(page.getByRole('dialog', { name: 'manual.pdf' })).getByRole('button', { name: '申请原件读取权限' }).toHaveCount(0)
+  await expect(page.getByRole('dialog', { name: 'manual.pdf' }).getByRole('button', { name: '申请原件读取权限' })).toHaveCount(0)
   await expect(page.locator('iframe, article')).toHaveCount(0)
   expect(state.calls).toContain('GET /api/v1/system/knowledge/source-stream')
   expect(state.unexpected).toEqual([])
