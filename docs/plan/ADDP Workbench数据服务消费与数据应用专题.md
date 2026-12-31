@@ -5,7 +5,7 @@
 ## 一、延期能力
 
 - 服务与数据：Graph、Tile、Registered Service 适配，多服务 JOIN，自由 SQL 和计算字段语言。
-- 应用与后台：多页面、定时刷新、订阅、告警、邮件报表、多页拼接、异步文件生成与无界导出、AI 自动生成分析或图表。缓存、物化和 OLAP 沿现有 Owner 路线。
+- 应用与后台：多页面、定时刷新、订阅、告警、邮件报表、多页拼接、异步文件生成与无界导出。基于 Workbench 原生 Data Application 的 AI 创建和外部 AI 工作区设计见[外部 AI 应用工作区与回流协议](Workbench外部AI应用工作区与回流协议.md)。任意代码运行时、缓存、物化和 OLAP 沿现有 Owner 路线另行设计。
 - Map 按组件选底图仍待实现。计划中省略 `base_map_profile_id` 沿当前平台默认，显式值只能引用已批准 profile，失效显式报错，禁止自动改绑。配置只保存引用，不保存 URL、Key 或颜色。当前严格拒绝该字段。[Map 配置与拒绝边界](../spec/Workbench渲染与交互.md#84-map-renderer-config)
 
 延期项不通过隐藏路由、占位表、禁用字段或前端硬编码预留。

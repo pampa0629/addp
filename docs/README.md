@@ -137,7 +137,7 @@ AI 模型接入、在线厂商账号、内网模型服务、模型档案、场�
 - [数据服务体系图](concepts/addp数据服务体系图.md)
 - [API 设计规范](spec/addp-API设计规范.md)
 - [企业资源目录实现规范](spec/addp企业资源目录实现规范.md)
-- [正式规范](spec/addp数据服务消费与数据应用规范.md) · [后续事项与验收](plan/ADDP%20Workbench数据服务消费与数据应用专题.md)
+- [正式规范](spec/addp数据服务消费与数据应用规范.md) · [后续事项与验收](plan/ADDP%20Workbench数据服务消费与数据应用专题.md) · [外部 AI 应用工作区与回流协议](plan/Workbench外部AI应用工作区与回流协议.md)
 - [Outdoor 数据治理与指标实现规范](spec/Outdoor数据治理与指标实现规范.md)
 
 ## 企业资源目录主题
