@@ -2687,6 +2687,45 @@ class CentralScanControllerTest(unittest.TestCase):
             server.runs[identity]['metadata'][key]=old
         scenario.cleanup()
 
+    def test_inflight_current_source_enumeration_accepts_one_workspace_probe(self):
+        server, scenario = self.scenario()
+        original = scenario.life.operator.request
+
+        def running_request(method, path, expected=(200,), body=None, **kwargs):
+            response = original(method, path, expected, body, **kwargs)
+            if path.endswith('/trigger'):
+                run = server.runs[response.payload['execution_id']]
+                run['status'] = 'running'
+                run.pop('completed_at')
+            elif path.endswith('/cancel'):
+                server.tasks[int(response.payload['source_task_id'])]['last_execution_status'] = 'cancelled'
+                response.payload['status'] = 'running'
+            return response
+
+        scenario.life.operator.request = running_request
+        barrier = Mock()
+        barrier.baseline = {'reset_at': 'same', 'calls': dict.fromkeys(ONLINE.SOURCE_CATEGORIES, 0)}
+        delta = {'namespaces': 1, 'tables': 1, 'workspace_detection': 1, 'other': 0}
+        counts = {'reset_at': 'same', 'calls': delta}
+        barrier.counts.return_value = counts
+        blocked = {'pid': 185}
+        barrier.wait_blocked.return_value = blocked
+        row = PGSourceConnectionEvidenceTest().row
+        events = [row(category='namespaces'), row(category='protocol_empty', kind='empty_query'),
+                  row(category='workspace_detection'), row(category='tables')]
+        observation = ONLINE.source_connection_summary(events, delta, blocked)
+        barrier.connection_observation.return_value = observation
+        report = {'checks': [], 'meta_collection': {'scheduled': {'executions': {'repeat': {'items_scanned': 2}}}}}
+        with patch.object(ONLINE, 'PGCollectionReadBarrier', return_value=barrier):
+            scenario.run_inflight(report)
+        evidence = report['meta_collection']['inflight']
+        self.assertEqual(evidence['source_call_delta'], delta)
+        self.assertTrue(evidence['connection_observation']['verified'])
+        self.assertIn('meta_central_cancel_stops_next_catalog', report['checks'])
+        scenario.cleanup()
+        self.assertFalse(server.tasks)
+        self.assertEqual(barrier.close.call_count, 2)
+
     def test_inflight_extra_source_call_retains_connection_evidence_and_still_fails(self):
         server, scenario = self.scenario()
         original = scenario.life.operator.request
