@@ -29,6 +29,18 @@ class SourceAuthorizationRequired(PermissionError):
     error_code = "source_authorization_required"
 
 
+class SourceAuthorizationBoundaryChanged(PermissionError):
+    """The catalog item's current source authorization boundary is stale.
+
+    This is a per-document condition. A library search must hide that document
+    and continue checking the other indexed documents instead of turning one
+    stale authorization fact into an unavailable response for the whole
+    library.
+    """
+
+    error_code = "authorization_boundary_changed"
+
+
 class SourceReader(Protocol):
     async def read(self, *, token: str, locator: str, storage_ref: str, source_format: str) -> bytes: ...
 
