@@ -36,7 +36,12 @@ def test_packages_model_and_dependencies_without_interpolating_untrusted_data(in
     original = source.read_bytes()
     params["options"] = {"viewer_title": "</title><script>bad()</script>"}
     result = invoke_operator("glb_to_html", params)
-    assert result["conversion"] == {"mesh_count": 1, "image_count": 1, "model_bytes": len(original)}
+    assert result["conversion"] == {
+        "mesh_count": 1,
+        "image_count": 1,
+        "model_bytes": len(original),
+        "preview_policy": glb_viewer.OFFLINE_PREVIEW_POLICY,
+    }
     assert result["size_bytes"] == target.stat().st_size
     assert result["publish"]["content_type"] == "text/html"
     text = target.read_text()
@@ -44,6 +49,7 @@ def test_packages_model_and_dependencies_without_interpolating_untrusted_data(in
     assert "Three.js test license" in text
     assert doc["nodes"][0]["name"] not in text and str(tmp_path) not in text and source.name not in text
     assert "connect-src blob:" in text
+    assert glb_viewer.OFFLINE_PREVIEW_MARKER in text
     imports = json.loads(text.split('<script type="importmap">')[1].split("</script>")[0])["imports"]
     assert set(imports) == {"three", "GLTFLoader", "OrbitControls", "BufferGeometryUtils"}
     assert all(uri.startswith("data:text/javascript;base64,") for uri in imports.values())

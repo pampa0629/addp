@@ -41,14 +41,48 @@ func DataItemTarget(itemFingerprint string) dataprotection.ResourceReference {
 // RequireUnmanagedDataItem is used by raw-content outlets that do not have a
 // component-level protection executor. Any managed state is denied.
 func RequireUnmanagedDataItem(ctx context.Context, gate UnmanagedDataItemGate, tenantID uint, itemFingerprint string, now time.Time) error {
+	if err := RequireUnmanagedDataItemDetailed(ctx, gate, tenantID, itemFingerprint, now); err != nil {
+		return ErrRequired
+	}
+	return nil
+}
+
+// RequireUnmanagedDataItemDetailed preserves the distinction between a
+// managed resource and an unavailable/stale protection index for callers that
+// have a narrowly scoped managed-artifact policy. It is not a public bypass.
+func RequireUnmanagedDataItemDetailed(ctx context.Context, gate UnmanagedDataItemGate, tenantID uint, itemFingerprint string, now time.Time) error {
 	itemFingerprint = strings.TrimSpace(itemFingerprint)
 	if gate == nil || tenantID == 0 || itemFingerprint == "" {
 		return ErrRequired
 	}
-	if err := gate.RequireUnmanaged(ctx, int64(tenantID), []dataprotection.ResourceReference{DataItemTarget(itemFingerprint)}, now); err != nil {
-		return ErrRequired
+	return gate.RequireUnmanaged(ctx, int64(tenantID), []dataprotection.ResourceReference{DataItemTarget(itemFingerprint)}, now)
+}
+
+func IsManagedReadUnsupported(err error) bool {
+	return errors.Is(err, dataprotection.ErrOperationUnsupported)
+}
+
+// AllowOfflineModel3DPreview is the narrow exception for a workflow-generated
+// self-contained HTML scene. It is usable only when Meta has positively
+// identified the artifact and the current Security projection is active but
+// has no preview rule. Source authorization is still checked by the storage
+// service, and adding or revoking a preview rule immediately closes this path.
+func AllowOfflineModel3DPreview(gate LocalProjectionGate, tenantID uint, itemFingerprint string, policy bool, now time.Time) bool {
+	if gate == nil || tenantID == 0 || strings.TrimSpace(itemFingerprint) == "" || !policy {
+		return false
 	}
-	return nil
+	result := DataItemGate(gate, tenantID, itemFingerprint, now)
+	if !result.Managed || result.Err != nil || result.State != dataprotection.ProjectionStateActive || len(result.Projections) == 0 {
+		return false
+	}
+	for _, projection := range result.Projections {
+		for _, rule := range projection.Rules {
+			if strings.TrimSpace(rule.Action) == ActionPreview {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func DataItemGate(

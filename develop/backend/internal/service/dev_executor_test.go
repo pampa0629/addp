@@ -14,6 +14,7 @@ import (
 	"github.com/addp/common/engine/plugin"
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/execution/executiontest"
+	commonformat "github.com/addp/common/format"
 	commoni18n "github.com/addp/common/middleware/i18n"
 	commonModels "github.com/addp/common/models"
 	commonquery "github.com/addp/common/query"
@@ -470,6 +471,17 @@ func TestWorkflowExecutionOutputsAreAddressedByTaskID(t *testing.T) {
 	resource, ok := taskOutput["resource"].(map[string]interface{})
 	if !ok || resource["type"] != "table" || resource["locator"] == "" || resource["write_mode"] != "replace" {
 		t.Fatalf("resource output = %#v", taskOutput["resource"])
+	}
+}
+
+func TestWorkflowExecutionOutputsCarryOfflineModel3DPreviewPolicy(t *testing.T) {
+	outputs := workflowExecutionOutputs([]WorkflowProducedTarget{{
+		TaskID: "viewer", Type: "file", Locator: "addp://engine/7/path/public/scene.html?type=file",
+		PreviewPolicy: commonformat.OfflineModel3DPreviewPolicy,
+	}})
+	resource := outputs["viewer"].(map[string]interface{})["resource"].(map[string]interface{})
+	if resource["preview_policy"] != commonformat.OfflineModel3DPreviewPolicy {
+		t.Fatalf("resource output = %#v", resource)
 	}
 }
 

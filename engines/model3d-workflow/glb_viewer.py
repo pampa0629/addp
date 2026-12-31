@@ -6,6 +6,10 @@ from pathlib import Path
 
 from glb_validation import validate_glb
 
+
+OFFLINE_PREVIEW_POLICY = "offline_model3d/v1"
+OFFLINE_PREVIEW_MARKER = f'<meta name="addp-preview-policy" content="{OFFLINE_PREVIEW_POLICY}">'
+
 ROOT = Path(__file__).resolve().parent
 THREE = ROOT / "node_modules/three"
 TEMPLATE = ROOT / "viewer.html"
@@ -52,6 +56,7 @@ def write_viewer(model: Path, output: Path, options: dict) -> dict:
     html = TEMPLATE.read_text(encoding="utf-8")
     header, footer = html.split("{{MODEL}}")
     header = header.replace("{{IMPORTS}}", import_map()).replace("{{LICENSE}}", (THREE / "LICENSE").read_text(encoding="utf-8"))
+    header = header.replace("{{PREVIEW_POLICY}}", OFFLINE_PREVIEW_MARKER)
     header = header.replace("{{TITLE}}", escape(title.strip() or "ADDP · Model3D"))
     with output.open("xb") as stream, model.open("rb") as source:
         stream.write(header.encode())
@@ -59,4 +64,9 @@ def write_viewer(model: Path, output: Path, options: dict) -> dict:
         while chunk := source.read(3 * 1024 * 1024):
             stream.write(base64.b64encode(chunk))
         stream.write(footer.encode())
-    return {"model_bytes": model.stat().st_size, "mesh_count": len(doc["meshes"]), "image_count": len(doc.get("images", []))}
+    return {
+        "model_bytes": model.stat().st_size,
+        "mesh_count": len(doc["meshes"]),
+        "image_count": len(doc.get("images", [])),
+        "preview_policy": OFFLINE_PREVIEW_POLICY,
+    }

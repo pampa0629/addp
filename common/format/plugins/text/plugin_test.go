@@ -61,3 +61,17 @@ func TestHTMLIsAnInertDocument(t *testing.T) {
 		t.Fatal("preserve untrusted markup only as source text")
 	}
 }
+
+func TestHTMLOfflineModel3DPreviewPolicyIsAControlledFormatFact(t *testing.T) {
+	p := NewPlugin(format.FormatHTML)
+	info, err := p.DescribeFormat(context.Background(), strings.NewReader(
+		`<!doctype html><meta name="addp-preview-policy" content="offline_model3d/v1">`), nil)
+	if err != nil || info["preview_policy"] != format.OfflineModel3DPreviewPolicy {
+		t.Fatalf("policy info = %#v, err = %v", info, err)
+	}
+	info, err = p.DescribeFormat(context.Background(), strings.NewReader(
+		`<!doctype html><meta name="addp-preview-policy" content="other/v1">`), nil)
+	if err != nil || len(info) != 0 {
+		t.Fatalf("unrecognized policy info = %#v, err = %v", info, err)
+	}
+}

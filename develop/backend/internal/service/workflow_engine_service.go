@@ -196,15 +196,16 @@ type WorkflowResponse struct {
 }
 
 type WorkflowProducedTarget struct {
-	TileKey    string   `json:"tile_key,omitempty"`
-	BatchScope bool     `json:"-"`
-	TaskID     string   `json:"task_id"`
-	EngineID   uint     `json:"engine_id"`
-	Type       string   `json:"type"`
-	Path       []string `json:"path"`
-	Locator    string   `json:"locator"`
-	WriteMode  string   `json:"write_mode,omitempty"`
-	Layout     string   `json:"layout,omitempty"`
+	TileKey       string   `json:"tile_key,omitempty"`
+	BatchScope    bool     `json:"-"`
+	TaskID        string   `json:"task_id"`
+	EngineID      uint     `json:"engine_id"`
+	Type          string   `json:"type"`
+	Path          []string `json:"path"`
+	Locator       string   `json:"locator"`
+	WriteMode     string   `json:"write_mode,omitempty"`
+	Layout        string   `json:"layout,omitempty"`
+	PreviewPolicy string   `json:"preview_policy,omitempty"`
 }
 
 // ExecuteWorkflow 执行工作流（支持 JSONB 配置）
@@ -1212,6 +1213,9 @@ func (s *WorkflowEngineService) deriveWorkflowAccessPlan(
 		return nil, nil
 	}
 	produced := workflowProducedTarget(targetLocator.EngineID, targetLocator.Type, targetLocator.Path)
+	if adapter.OperatorID == "glb_to_html" {
+		produced.PreviewPolicy = format.OfflineModel3DPreviewPolicy
+	}
 	produced.WriteMode = target.WriteMode
 	produced.BatchScope = spec.BatchOutput
 	if spec.BatchOutput && target.Access.Method == workflowaccess.MethodObjectStore {
