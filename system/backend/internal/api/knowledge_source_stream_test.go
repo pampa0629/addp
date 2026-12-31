@@ -41,6 +41,23 @@ func TestRespondKnowledgeSourceStreamObservationErrorPreservesRequestCode(t *tes
 	}
 }
 
+func TestRespondKnowledgeSourceStreamObservationErrorPreservesRequestCodeOnHEAD(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.HEAD("/api/v1/system/knowledge/source-stream", func(c *gin.Context) {
+		respondKnowledgeSourceStreamObservationError(c, commonapi.ErrForbidden)
+	})
+	recorder := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodHead, "/api/v1/system/knowledge/source-stream", nil)
+	router.ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusForbidden)
+	}
+	if got := recorder.Header().Get("X-ADDP-Error-Code"); got != knowledgeSourceAuthorizationRequiredCode {
+		t.Fatalf("X-ADDP-Error-Code = %q, want %q", got, knowledgeSourceAuthorizationRequiredCode)
+	}
+}
+
 func TestRespondKnowledgeSourceStreamObservationErrorKeepsUnavailableMapping(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()

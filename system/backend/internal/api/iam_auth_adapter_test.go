@@ -14,10 +14,28 @@ import (
 	commonauth "github.com/addp/common/authorization"
 	i18nmiddleware "github.com/addp/common/middleware/i18n"
 	requestidmiddleware "github.com/addp/common/middleware/requestid"
+	"github.com/addp/system/internal/engineaccess"
 	"github.com/addp/system/internal/iam"
 	"github.com/addp/system/internal/models"
 	"github.com/gin-gonic/gin"
 )
+
+func TestRespondIAMErrorPreservesMachineCodeOnHEAD(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.HEAD("/source", func(c *gin.Context) {
+		respondIAMError(c, engineaccess.ErrAuthorizationBoundaryChanged)
+	})
+	recorder := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodHead, "/source", nil)
+	router.ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusConflict)
+	}
+	if got := recorder.Header().Get("X-ADDP-Error-Code"); got != "authorization_boundary_changed" {
+		t.Fatalf("X-ADDP-Error-Code = %q, want %q", got, "authorization_boundary_changed")
+	}
+}
 
 func TestIAMAuthHandlerContract(t *testing.T) {
 	gin.SetMode(gin.TestMode)

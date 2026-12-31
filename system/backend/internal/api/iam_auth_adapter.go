@@ -653,6 +653,13 @@ func respondIAMError(c *gin.Context, err error) {
 	case errors.Is(err, commonapi.ErrConflict):
 		messageID = sysi18n.MsgSessionConflict
 	}
+	// Preserve the machine-readable error on HEAD responses. HTTP clients do
+	// not receive a response body for HEAD, while Knowledge uses the source
+	// probe to distinguish a stale authorization boundary from an unavailable
+	// control plane.
+	if errorCode != nil {
+		c.Header("X-ADDP-Error-Code", *errorCode)
+	}
 	c.JSON(status, IAMErrorResponse{
 		Error:     commoni18n.T(c, messageID),
 		ErrorCode: errorCode,

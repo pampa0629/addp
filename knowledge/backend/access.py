@@ -233,11 +233,14 @@ class RequestAccess:
             raise PermissionError("source read denied")
         if response.status_code != 204:
             if response.status_code == 409:
-                try:
-                    payload = response.json()
-                except ValueError:
-                    payload = {}
-                if payload.get("error_code") == SourceAuthorizationBoundaryChanged.error_code:
+                error_code = response.headers.get("x-addp-error-code")
+                if not error_code:
+                    try:
+                        payload = response.json()
+                    except ValueError:
+                        payload = {}
+                    error_code = payload.get("error_code")
+                if error_code == SourceAuthorizationBoundaryChanged.error_code:
                     raise SourceAuthorizationBoundaryChanged
             response.raise_for_status()
             raise PermissionError("source read check unavailable")
