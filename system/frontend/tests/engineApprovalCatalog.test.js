@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
-import { approvalTargetFromSelection, approvalTargetsEqual, createApprovalCatalogAdapter, isApprovalSelection, createApprovalNodeCatalogAdapter, isApprovalNode, createMixedApprovalCatalogAdapter, approvalScopeContains } from '../src/utils/engineApprovalCatalog'
+import { approvalTargetFromSelection, approvalTargetsEqual, createApprovalCatalogAdapter, isApprovalSelection, createApprovalNodeCatalogAdapter, isApprovalNode, createMixedApprovalCatalogAdapter, approvalScopeContains, isGrantNodePath } from '../src/utils/engineApprovalCatalog'
 const grantRoot = term => ({ version: 'catalog.path/v1', engine_id: 2, segments: [{ term, kind: term, name: '' }] })
 const engine = { id: '2', name: 'NFS', engine_type: 'nfs', node_grant_root: grantRoot('root') }
 const fingerprint = name => createHash('sha256').update(`2:${name}`).digest('hex')
