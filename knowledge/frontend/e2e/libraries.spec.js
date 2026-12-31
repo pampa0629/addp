@@ -15,7 +15,7 @@ const button = (page, name) => {
 }
 
 async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membership = '23') {
-  const state = { unexpected: [], calls: [], searchPayloads: [], previewRefs: [], sourceRequests: [], denied: false, previewDenied: false, previewUnavailable: false, searchDenied: false, sourceDenied: false, down: false, engineDown: false }
+  const state = { unexpected: [], calls: [], searchPayloads: [], previewRefs: [], sourceRequests: [], denied: false, previewDenied: false, previewBareDenied: false, previewUnavailable: false, searchDenied: false, sourceDenied: false, down: false, engineDown: false }
   const context = { type: 'tenant', tenant_id: '3', tenant_membership_id: membership }
   const rows = [{ id: '2', name: '水利工程档案' }]
   let linked = false
@@ -95,6 +95,7 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membersh
       return reply([{ id: '5', name: '运行手册', parent: null }])
     }
     if (path === '/api/v1/system/knowledge/source-stream' && method === 'GET') {
+      if (state.previewBareDenied) return reply({}, 403)
       if (state.previewDenied) return reply({ error_code: 'source_authorization_required' }, 403)
       if (state.previewUnavailable) return reply({ error_code: 'source_unavailable' }, 503)
       state.previewRefs.push(url.searchParams.get('storage_ref'))
@@ -497,6 +498,18 @@ test('source permission revocation fails closed for document preview', async ({ 
   await expect(page.getByRole('dialog', { name: 'manual.pdf' })).toContainText('当前账号没有原件读取权限，请向数据授权管理员申请。')
   await expect(page.locator('iframe, article')).toHaveCount(0)
   expect(state.calls).toContain('GET /api/v1/system/knowledge/source-stream')
+  expect(state.unexpected).toEqual([])
+})
+
+test('bare source 403 still offers the source-read request', async ({ page }) => {
+  const state = await visit(page, [read, meta])
+  state.setLinked(true)
+  await expect(page.getByRole('button', { name: 'manual.pdf' })).toBeVisible()
+  state.previewBareDenied = true
+  await page.getByRole('button', { name: 'manual.pdf' }).click()
+  const dialog = page.getByRole('dialog', { name: 'manual.pdf' })
+  await expect(dialog).toContainText('当前账号没有原件读取权限，请向数据授权管理员申请。')
+  await expect(dialog.getByRole('button', { name: '申请原件读取权限' })).toBeVisible()
   expect(state.unexpected).toEqual([])
 })
 
