@@ -79,7 +79,7 @@ function translatedValue(group, value, fallback) {
 async function openResource(resource) {
   if (!resource?.explorable) return
   try {
-    await openConsoleRoute(buildManagerDataExplorerRoute(resource.locator))
+    await openConsoleRoute(buildManagerDataExplorerRoute(resource.locator, { preview: 'embedded' }))
   } catch {
     ElMessage.error(t('monitor.execution.detail.lineage.open_failed'))
   }

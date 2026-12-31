@@ -8,7 +8,23 @@ import (
 	"testing"
 
 	"github.com/addp/common/engine/plugin"
+	gitplugin "github.com/addp/common/engine/plugins/git"
 )
+
+func TestPrimaryCandidateFingerprintAcceptsGitNativeFile(t *testing.T) {
+	target := gitplugin.FilePath(gitplugin.RefPath(49, []string{"pampa0629"}, "gischain", gitplugin.KindBranch, "main"), "README.md")
+	binding, err := NativeCandidateBinding(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fingerprint, err := PrimaryCandidateFingerprint(target)
+	if err != nil {
+		t.Fatalf("Git native file candidate rejected: %v", err)
+	}
+	if fingerprint != binding.ItemFingerprint {
+		t.Fatalf("fingerprint = %q, want %q", fingerprint, binding.ItemFingerprint)
+	}
+}
 
 func TestFileApprovedBindingRetainsWholeCompositionAndPrimaryProof(t *testing.T) {
 	facts := fileCompositionFacts(t)
