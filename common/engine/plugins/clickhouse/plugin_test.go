@@ -36,6 +36,24 @@ func TestClickHouseCapabilitiesDeclareTableWriteProviders(t *testing.T) {
 	}
 }
 
+func TestClickHouseConnectionProbeUsesReadonlyCompatibleDSN(t *testing.T) {
+	dsn, err := (&ClickHousePlugin{}).buildConnectionProbeDSN(plugin.ConnectionInfo{
+		"host":     "host.docker.internal",
+		"port":     9000,
+		"database": "default",
+		"user":     "trino_reader",
+	})
+	if err != nil {
+		t.Fatalf("buildConnectionProbeDSN() error = %v", err)
+	}
+	if !strings.Contains(dsn, "readonly=1") {
+		t.Fatalf("probe DSN = %q, want readonly=1", dsn)
+	}
+	if strings.Contains(dsn, "max_execution_time") {
+		t.Fatalf("probe DSN = %q, must not change max_execution_time for readonly users", dsn)
+	}
+}
+
 func TestClickHouseIsSystemSchema(t *testing.T) {
 	plugin := &ClickHousePlugin{}
 

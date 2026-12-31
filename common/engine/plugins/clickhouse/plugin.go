@@ -184,11 +184,26 @@ func (p *ClickHousePlugin) BuildDSN(connInfo plugin.ConnectionInfo) (string, err
 
 // TestConnection 测试数据库连接
 func (p *ClickHousePlugin) TestConnection(ctx context.Context, connInfo plugin.ConnectionInfo) error {
-	connStr, err := p.BuildDSN(connInfo)
+	connStr, err := p.buildConnectionProbeDSN(connInfo)
 	if err != nil {
 		return fmt.Errorf("failed to build connection string: %w", err)
 	}
 	return plugin.TestSQLConnection(ctx, "clickhouse", connStr, "SELECT version()")
+}
+
+// buildConnectionProbeDSN keeps the connection test compatible with ClickHouse
+// users configured with readonly=1. Such users reject session changes such as
+// max_execution_time, so the probe must use the same controlled read-only
+// boundary as query execution.
+func (p *ClickHousePlugin) buildConnectionProbeDSN(connInfo plugin.ConnectionInfo) (string, error) {
+	parts := plugin.ParseDriverConnInfo(connInfo, p.DefaultPort(), "")
+	if err := parts.Require("ClickHouse", "host", "user"); err != nil {
+		return "", err
+	}
+	return plugin.ClickHouseStyleDSN(parts.User, parts.Password, parts.Host, parts.Port, parts.Database, map[string]string{
+		"dial_timeout": "10s",
+		"readonly":     "1",
+	}), nil
 }
 
 // === ConnectionPoolPlugin 接口实现 ===
