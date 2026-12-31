@@ -5457,7 +5457,11 @@ const docTemplate = `{
                             }
                         }
                     }
-                }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "service.definition.update"
+                ]
             }
         },
         "/query/{id}/source-snapshot-diff": {

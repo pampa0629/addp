@@ -493,3 +493,17 @@ test('production Workbench code and configuration do not embed acceptance-domain
     }
   }
 })
+
+test('external AI workspace UI uses the Workbench artifact API and keeps the empty shell unrunnable', () => {
+  const api = readSource('../src/api/applicationWorkspaces.js')
+  const list = readSource('../src/views/DataApplicationList.vue')
+  const dialog = readSource('../src/components/ExternalAIWorkspaceDialog.vue')
+  assert.match(api, /application_workspaces/)
+  assert.match(api, /artifacts\/validate/)
+  assert.match(api, /artifacts\/import/)
+  assert.match(list, /ExternalAIWorkspaceDialog/)
+  assert.match(dialog, /createApplicationWorkspace/)
+  assert.match(dialog, /validateApplicationArtifact/)
+  assert.match(dialog, /importApplicationArtifact/)
+  assert.match(dialog, /pendingApplication/)
+})
