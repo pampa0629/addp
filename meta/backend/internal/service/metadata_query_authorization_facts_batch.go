@@ -29,7 +29,7 @@ func (s *MetadataQueryService) QueryDataItemAuthorizationFacts(ctx context.Conte
 		if err != nil {
 			return err
 		}
-		engineTypes, err := loadMissingExternalTableEngineTypes(tx, tenant, items)
+		engineTypes, err := s.loadMissingExternalTableEngineTypes(ctx, tx, tenant, items)
 		if err != nil {
 			return err
 		}
