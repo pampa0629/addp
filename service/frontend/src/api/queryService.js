@@ -70,6 +70,10 @@ export default {
     return client.post(`/service/query/${id}/refresh-source-snapshot`, { version })
   },
 
+  reissueSourceGrant(id, version) {
+    return client.post(`/service/query/${id}/source-grant/reissue`, { version })
+  },
+
   // REST 查询端点测试 API
 
   testQuery(endpoint, request) {

@@ -14,6 +14,9 @@
       "unknown": "暂时无法核对授权记录",
       "loading": "正在核对",
       "untilRevoked": "直至撤销",
+      "reissue": "重新签发来源授权",
+      "reissueSuccess": "来源授权已重新签发",
+      "reissueFailed": "来源授权重新签发失败",
       "hint": "在数据引擎的「数据授权 → 服务来源授权」中查询数据项 {id}。撤销后，此版本将无法读取来源或恢复。实际读取时仍会核验数据保护和来源状态。"
     },
     "consumerImpact": {

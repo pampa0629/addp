@@ -7,6 +7,7 @@
         <el-descriptions-item :label="t('service.sourceGrant.status')">
           <el-tag :type="status === 'issued' ? 'success' : status === 'revoked' || status === 'expired' ? 'danger' : 'info'">{{ t('service.sourceGrant.' + status) }}</el-tag>
           <el-button v-if="canRead && engineId && itemId" link type="primary" :loading="status === 'loading'" @click="load">{{ t('service.common.refresh') }}</el-button>
+          <el-button v-if="canReissue" link type="warning" :loading="reissuing" @click="reissue">{{ t('service.sourceGrant.reissue') }}</el-button>
         </el-descriptions-item>
         <el-descriptions-item v-if="record" :label="t('service.sourceGrant.expires')">
           {{ record.expires_at ? new Date(record.expires_at).toLocaleString(locale) : t('service.sourceGrant.untilRevoked') }}
@@ -30,11 +31,16 @@ import { openConsoleRoute } from '@common-ui'
 import { listServiceSourceGrants, sourceGrantState } from '@common-ui/api/serviceSourceGrants'
 import { useAuthStore } from '../store/auth'
 import client from '../api/client'
+import queryServiceAPI from '../api/queryService'
+import { ElMessage } from 'element-plus'
 
 const props = defineProps({ kind: String, service: Object, engineId: [Number, String], itemId: [Number, String] })
+const emit = defineEmits(['reissued'])
 const { t, locale } = useI18n()
 const auth = useAuthStore()
 const canRead = computed(() => auth.hasPermission('system.engine_access_grant.read'))
+const canReissue = computed(() => props.kind === 'query' && props.service?.can_manage && status.value === 'revoked' && auth.hasPermission('service.definition.update'))
+const reissuing = ref(false)
 const revision = computed(() => props.service.source_revision)
 const record = ref(null)
 const status = ref('unknown')
@@ -46,6 +52,20 @@ function updateState() {
     timer = setTimeout(updateState, Math.min(2147483647, Math.max(1, Date.parse(record.value.expires_at) - Date.now())))
   }
 }
+async function reissue() {
+  if (!canReissue.value || reissuing.value) return
+  reissuing.value = true
+  try {
+    const updated = await queryServiceAPI.reissueSourceGrant(props.service.id, props.service.version)
+    ElMessage.success(t('service.sourceGrant.reissueSuccess'))
+    emit('reissued', updated)
+  } catch (e) {
+    ElMessage.error(e.response?.data?.error || t('service.sourceGrant.reissueFailed'))
+  } finally {
+    reissuing.value = false
+  }
+}
+
 async function load() {
   const request = ++sequence
   clearTimeout(timer)

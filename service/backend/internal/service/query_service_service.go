@@ -19,6 +19,7 @@ import (
 	"github.com/addp/common/resourcetree"
 	"github.com/addp/service/internal/models"
 	"github.com/addp/service/internal/repository"
+	"github.com/google/uuid"
 )
 
 type QueryServiceService struct {
@@ -52,6 +53,35 @@ func (s *QueryServiceService) SetRoleProtection(executor *QueryExecutorService) 
 }
 
 func (s *QueryServiceService) SetModelClient(c *client.ModelClient) { s.modelClient = c }
+
+func (s *QueryServiceService) ReissueSource(ctx context.Context, id, tenantID uint, version int64) (*models.QueryServiceDTO, error) {
+	if tenantID == 0 || version <= 0 || s.roleProtection == nil || s.roleProtection.systemService == nil {
+		return nil, ErrSourceUnavailable
+	}
+	user, ok := ctx.Value(queryProtectionUserKey{}).(queryProtectionUser)
+	if !ok || user.bearer == "" {
+		return nil, ErrSourceDenied
+	}
+	item, err := s.repo.UpdateVersioned(ctx, id, tenantID, version, func(item *models.QueryService) error {
+		if item.SourceRevision == "" || !item.IsTableMode() {
+			return ErrSourceDenied
+		}
+		source, err := querySource(item)
+		if err != nil {
+			return err
+		}
+		source.Revision = uuid.NewString()
+		if err := s.roleProtection.systemService.WithTenantID(tenantID).IssueServiceSource(ctx, source, user.bearer); err != nil {
+			return sourceError(err)
+		}
+		item.SourceRevision = source.Revision
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.convertToDTO(item), nil
+}
 
 // CreateService 创建新的查询服务
 func (s *QueryServiceService) CreateService(ctx context.Context, req *models.CreateQueryServiceRequest, tenantID uint, createdBy uint) (*models.QueryServiceDTO, error) {
