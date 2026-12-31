@@ -12,6 +12,92 @@ const securityModuleRepairMigrationVersion = 113
 
 const securityProtectionAccessRequestRepairMigrationVersion = 130
 
+const gitNativeFileGrantsRepairMigrationVersion = 372
+
+// RepairDirtyGitNativeFileGrantsMigration rewinds only the fully rolled-back
+// Git grant migration. It never marks the failed migration as applied. The
+// corrected forward migration must run normally after this repair.
+func RepairDirtyGitNativeFileGrantsMigration(ctx context.Context, db *sql.DB) error {
+	if db == nil {
+		return fmt.Errorf("migration repair database is required")
+	}
+	catalog, err := ReadCatalog(EmbeddedSQL, DefaultMigrationsRoot)
+	if err != nil {
+		return fmt.Errorf("read migration catalog for migration 372 repair: %w", err)
+	}
+	if len(catalog.Files) < gitNativeFileGrantsRepairMigrationVersion ||
+		catalog.Files[gitNativeFileGrantsRepairMigrationVersion-1].Name != "000372_git_native_file_grants.up.sql" {
+		return fmt.Errorf("migration 372 repair requires the registered Git native file grants migration")
+	}
+
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	if err != nil {
+		return fmt.Errorf("begin migration 372 repair: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `LOCK TABLE system.schema_migrations IN ACCESS EXCLUSIVE MODE`); err != nil {
+		return fmt.Errorf("lock migration state: %w", err)
+	}
+	var version uint
+	var dirty bool
+	if err := tx.QueryRowContext(ctx, `SELECT version, dirty FROM system.schema_migrations`).Scan(&version, &dirty); err != nil {
+		return fmt.Errorf("read migration state: %w", err)
+	}
+	if version != gitNativeFileGrantsRepairMigrationVersion || !dirty {
+		return fmt.Errorf("migration 372 repair requires state (372, dirty), got (%d, dirty=%t)", version, dirty)
+	}
+
+	var maxChecksum uint
+	var migrationChecksumCount int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(MAX(version), 0), count(*) FILTER (WHERE version = 372)
+		FROM system.schema_migration_checksums
+	`).Scan(&maxChecksum, &migrationChecksumCount); err != nil {
+		return fmt.Errorf("read migration checksums: %w", err)
+	}
+	if maxChecksum != gitNativeFileGrantsRepairMigrationVersion-1 || migrationChecksumCount != 0 {
+		return fmt.Errorf("migration 372 repair requires checksums through 371 with no migration 372 record, got max=%d migration_372=%d", maxChecksum, migrationChecksumCount)
+	}
+
+	var functionCount, constraintCount int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT count(*) FROM pg_proc proc
+		JOIN pg_namespace namespace ON namespace.oid = proc.pronamespace
+		WHERE namespace.nspname = 'system' AND proc.proname = 'valid_source_git_file_path'
+	`).Scan(&functionCount); err != nil {
+		return fmt.Errorf("inspect migration 372 function state: %w", err)
+	}
+	if err := tx.QueryRowContext(ctx, `
+		SELECT count(*) FROM pg_constraint
+		WHERE conrelid = 'system.engine_access_grants'::regclass
+		  AND conname IN ('source_grant_identity', 'source_grant_file_composition')
+		  AND pg_get_constraintdef(oid) LIKE '%valid_source_git_file_path%'
+	`).Scan(&constraintCount); err != nil {
+		return fmt.Errorf("inspect migration 372 constraint state: %w", err)
+	}
+	if functionCount != 0 || constraintCount != 0 {
+		return fmt.Errorf("migration 372 repair requires fully rolled-back state, got function=%d constraints=%d", functionCount, constraintCount)
+	}
+
+	result, err := tx.ExecContext(ctx, `
+		UPDATE system.schema_migrations
+		SET version = 371, dirty = false
+		WHERE version = 372 AND dirty = true
+	`)
+	if err != nil {
+		return fmt.Errorf("restore migration state to clean 371: %w", err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil || rows != 1 {
+		return fmt.Errorf("migration state changed during migration 372 repair")
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit migration 372 repair: %w", err)
+	}
+	return nil
+}
+
 // RepairDirtyExecutionAudienceMigration75 repairs the one published migration
 // failure that attempted to normalize an immutable execution authorization
 // audience. It is deliberately not a generic migration force mechanism.
