@@ -19,6 +19,8 @@
       "details": "查看详情",
       "detailsTitle": "Runtime 能力详情 · {format}",
       "detailsHint": "这里展示该格式的 Runtime 能力声明、外部表覆盖边界和当前宿主状态。",
+      "releaseDetailsTitle": "插件发布详情 · {format}",
+      "releaseDetailsHint": "这里展示外部格式插件的版本、扩展名、Runtime 宿主和租户启停状态。",
       "runtimeBound": "Runtime 绑定",
       "externalTableOverride": "外部表覆盖",
       "runtimeHosts": "Runtime 宿主",
