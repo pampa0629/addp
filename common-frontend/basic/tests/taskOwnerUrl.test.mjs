@@ -14,6 +14,24 @@ test('resolves every registered module frontend development port to Console orig
   }
 })
 
+test('uses the configured Console origin for every browser entry origin', () => {
+  const environment = { VITE_ADDP_CONSOLE_ORIGIN: 'http://localhost:5170/' }
+  for (const origin of [
+    'http://localhost:5170',
+    'http://127.0.0.1:5170',
+    'http://www.localhost.com:5170',
+    'http://127.0.0.1:5173'
+  ]) {
+    const url = new URL(origin)
+    assert.equal(resolveConsoleOrigin({
+      origin: url.origin,
+      protocol: url.protocol,
+      hostname: url.hostname,
+      port: url.port
+    }, '', environment), 'http://localhost:5170')
+  }
+})
+
 test('production, test and unallocated origins remain unchanged', () => {
   for (const port of ['', '4192', '5170', '5194', '8123']) {
     const origin = `https://localhost${port ? `:${port}` : ''}`

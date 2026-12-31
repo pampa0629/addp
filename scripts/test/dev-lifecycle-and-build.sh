@@ -1428,6 +1428,7 @@ test_dev_port_resolution() {
     [ "$CONSOLE_FE_PORT" = 15170 ]
     [ "$PUBLIC_API_URL" = http://localhost:18000 ]
     [ "$CONSOLE_URL" = http://localhost:15170 ]
+    [ "$VITE_ADDP_CONSOLE_ORIGIN" = http://localhost:15170 ]
     [[ "$VITE_ADDP_FRONTEND_PORTS" == *"console:15170"* ]]
     [[ "$ALLOWED_ORIGINS" == *"http://localhost:15170"* ]]
     grep -qx "GATEWAY_PORT=18000" "$ROOT_DIR/.dev-state/ports.env"

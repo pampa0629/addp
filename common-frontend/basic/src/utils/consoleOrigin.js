@@ -5,7 +5,8 @@ function hasValue(value) {
 }
 
 export function resolveConsoleOrigin(location, override = '', environment = import.meta.env) {
-  if (hasValue(override)) return String(override).replace(/\/$/, '')
+  const configuredOrigin = hasValue(override) ? override : environment?.VITE_ADDP_CONSOLE_ORIGIN
+  if (hasValue(configuredOrigin)) return String(configuredOrigin).replace(/\/$/, '')
   if (!location?.origin) return ''
   const { protocol, hostname, port } = location
   const numericPort = Number.parseInt(port, 10)
