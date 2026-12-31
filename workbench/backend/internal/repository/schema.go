@@ -10,7 +10,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const SchemaVersion int64 = 2
+const SchemaVersion int64 = 4
 
 //go:embed tables.mysql.sql
 var mysqlTables string
@@ -28,6 +28,9 @@ func Migrate(db *gorm.DB) error {
 					return err
 				}
 			}
+			if err := ensureMySQLAuthoringWorkspaceColumns(conn); err != nil {
+				return err
+			}
 			if err := schema.PrepareMySQLCatalogFeed(conn, "workbench"); err != nil {
 				return err
 			}
@@ -40,13 +43,18 @@ func Migrate(db *gorm.DB) error {
 		return schema.CheckMySQLTriggers(db, triggers)
 	}
 	return schema.Migrate(db, "workbench", SchemaVersion, func(tx *gorm.DB) error {
-		if err := tx.AutoMigrate(&models.DataApplication{}, &models.DataApplicationRevision{}, &models.CatalogResourceChangeRow{}, &models.ResourceAccessRule{}); err != nil {
+		if err := tx.AutoMigrate(&models.DataApplication{}, &models.DataApplicationRevision{}, &models.ApplicationAuthoringWorkspace{}, &models.CatalogResourceChangeRow{}, &models.ResourceAccessRule{}); err != nil {
 			return fmt.Errorf("auto migrate workbench schema: %w", err)
 		}
 		if err := schema.PreparePostgresCatalogFeed(tx, "workbench"); err != nil {
 			return err
 		}
 		statements := []string{
+			`ALTER TABLE workbench.application_authoring_workspaces DROP CONSTRAINT IF EXISTS ck_workbench_authoring_workspace_status`,
+			`ALTER TABLE workbench.application_authoring_workspaces ADD CONSTRAINT ck_workbench_authoring_workspace_status CHECK (status IN ('active', 'imported', 'expired', 'revoked'))`,
+			`ALTER TABLE workbench.application_authoring_workspaces DROP CONSTRAINT IF EXISTS ck_workbench_authoring_workspace_version`,
+			`ALTER TABLE workbench.application_authoring_workspaces ADD CONSTRAINT ck_workbench_authoring_workspace_version CHECK (version > 0 AND application_version > 0)`,
+			`CREATE INDEX IF NOT EXISTS idx_workbench_authoring_workspace_expiry ON workbench.application_authoring_workspaces (tenant_id, owner_user_id, expires_at)`,
 			`ALTER TABLE workbench.data_applications DROP CONSTRAINT IF EXISTS ck_workbench_data_applications_status`,
 			`ALTER TABLE workbench.data_applications ADD CONSTRAINT ck_workbench_data_applications_status CHECK (publication_status IN ('unpublished', 'published', 'offline'))`,
 			`ALTER TABLE workbench.data_applications DROP CONSTRAINT IF EXISTS ck_workbench_data_applications_version`,
@@ -159,4 +167,30 @@ func Migrate(db *gorm.DB) error {
 		}
 		return nil
 	})
+}
+
+// ensureMySQLAuthoringWorkspaceColumns upgrades workspaces created by schema v3.
+// The table DDL is intentionally kept idempotent for fresh installations, while
+// this check also makes a retry safe after a committed ALTER TABLE statement.
+func ensureMySQLAuthoringWorkspaceColumns(db *gorm.DB) error {
+	var nameColumns, descriptionColumns int
+	if err := db.Raw(`SELECT
+ (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'application_authoring_workspaces' AND column_name = 'name'),
+ (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'application_authoring_workspaces' AND column_name = 'description')`).Row().Scan(&nameColumns, &descriptionColumns); err != nil {
+		return err
+	}
+	if nameColumns == 0 {
+		if err := db.Exec(`ALTER TABLE application_authoring_workspaces ADD COLUMN name VARCHAR(200) NOT NULL DEFAULT '' AFTER owner_user_id`).Error; err != nil {
+			return err
+		}
+	}
+	if descriptionColumns == 0 {
+		if err := db.Exec(`ALTER TABLE application_authoring_workspaces ADD COLUMN description TEXT NULL AFTER name`).Error; err != nil {
+			return err
+		}
+	}
+	if err := db.Exec(`UPDATE application_authoring_workspaces SET description = '' WHERE description IS NULL`).Error; err != nil {
+		return err
+	}
+	return db.Exec(`ALTER TABLE application_authoring_workspaces MODIFY COLUMN description TEXT NOT NULL`).Error
 }
