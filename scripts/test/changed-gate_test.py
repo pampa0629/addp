@@ -2899,7 +2899,7 @@ class ChangedGateTest(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("{}\n", encoding="utf-8")
         subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
-        for path in ("monitor/frontend/src/views/MonitoringTargets.vue", "monitor/frontend/e2e/monitoring-targets.fixture.js", "monitor/frontend/package-lock.json"):
+        for path in ("monitor/frontend/src/views/MonitoringTargets.vue", "monitor/frontend/e2e/monitoring-targets.fixture.js", "monitor/frontend/e2e/fixtures/monitor-manager-glb-smoke.js", "monitor/frontend/package-lock.json"):
             self.assertEqual(["console", "monitor"], MODULE.affected_modules(self.repository, [path]))
         self.assertEqual(["monitor"], MODULE.affected_modules(self.repository, ["monitor/backend/internal/service/resource_observation.go"]))
 

@@ -1,12 +1,9 @@
 import { expect, test } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { browserTestOrigin } from '../../../common-frontend/basic/src/utils/browserTestIsolation.mjs'
+import { monitorManagerGLBSmoke } from './fixtures/monitor-manager-glb-smoke.js'
 
-const executionID = '653ca5ed-57d3-491a-9777-bd8161da165e'
-const itemID = 49928
-const outputLocator = 'addp://engine/14/path/exports/kowloon-20261217/09-facade-20261229-logcheck-1512.glb?type=file'
-const resolvedLocator = `${outputLocator}&item_id=${itemID}`
-const outputName = '09-facade-20261229-logcheck-1512.glb'
+const { executionID, taskName, itemID, engineID, outputPath, outputName, outputLocator, resolvedLocator } = monitorManagerGLBSmoke
 const glbBytes = readFileSync(new URL('../../../business/fixtures/manager/addp_online_model_fixture.glb', import.meta.url))
 
 const authContext = {
@@ -53,14 +50,14 @@ const execution = {
   module: 'develop',
   task_type: 'workflow',
   source: 'orchestrator',
-  source_task_id: '141',
-  source_task_name: 'model3d_log_validation_20261229_1512',
+  source_task_id: '52',
+  source_task_name: taskName,
   status: 'success',
   progress: 100,
   current_step: 'completed',
-  created_at: '2026-12-29T15:12:00Z',
-  started_at: '2026-12-29T15:12:01Z',
-  completed_at: '2026-12-29T15:12:08Z',
+  created_at: '2026-12-29T11:24:17Z',
+  started_at: '2026-12-29T11:24:17Z',
+  completed_at: '2026-12-29T11:24:19Z',
   metadata: {
     lineage_facts: {
       schema_version: 'addp.lineage-facts/v1',
@@ -106,9 +103,9 @@ async function installBackend(page) {
       return json(route, [{ id: 14, name: 'Business NFS', engine_type: 'nfs', lifecycle_state: 'active', connection_status: 'online' }])
     }
     if (path === '/api/v1/meta/items/by-catalog-path') {
-      expect(url.searchParams.get('engine_id')).toBe('14')
-      expect(url.searchParams.get('catalog_path')).toBe('exports/kowloon-20261217/09-facade-20261229-logcheck-1512.glb')
-      return json(route, { id: itemID, engine_id: 14, item_type: 'file', full_name: 'exports/kowloon-20261217/09-facade-20261229-logcheck-1512.glb' })
+      expect(url.searchParams.get('engine_id')).toBe(String(engineID))
+      expect(url.searchParams.get('catalog_path')).toBe(outputPath)
+      return json(route, { id: itemID, engine_id: engineID, item_type: 'file', full_name: outputPath })
     }
     if (path === '/api/v1/meta/resource-tree/14') return json(route, nfsTree)
     if (path === '/api/v1/meta/resource-tree/14/ancestors') {
@@ -131,18 +128,18 @@ async function installBackend(page) {
           mode: 'object',
           object: {
             name: outputName,
-            path: 'exports/kowloon-20261217/09-facade-20261229-logcheck-1512.glb',
+            path: outputPath,
             extension: 'glb',
             attributes: { item: { data_type: 'model_3d', format: 'glb', layout: 'single' } },
             content: {
               kind: 'model_3d',
               frontend_renderer: 'model_3d',
               preview_material: 'url',
-              url: '/api/v1/manager/storage-stream?' + new URLSearchParams({ locator: resolvedLocator, storage_ref: 'exports/kowloon-20261217/09-facade-20261229-logcheck-1512.glb' }),
+              url: '/api/v1/manager/storage-stream?' + new URLSearchParams({ locator: resolvedLocator, storage_ref: outputPath }),
               metadata: { format: 'glb', vertices: 2426, triangles: 398 }
             }
           },
-          item_meta: { id: itemID, full_name: 'exports/kowloon-20261217/09-facade-20261229-logcheck-1512.glb' }
+          item_meta: { id: itemID, full_name: outputPath }
         }
       })
     }
@@ -182,8 +179,8 @@ test('Monitor output opens the path locator, resolves Meta item_id, and renders 
   expect(managerFrameURL.searchParams.get('locator')).toBe(resolvedLocator)
   const metaLookup = backend.calls.find(call => call.path === '/api/v1/meta/items/by-catalog-path')
   expect(metaLookup?.query).toMatchObject({
-    engine_id: '14',
-    catalog_path: 'exports/kowloon-20261217/09-facade-20261229-logcheck-1512.glb'
+    engine_id: String(engineID),
+    catalog_path: outputPath
   })
   const previewCall = backend.calls.find(call => call.path === '/api/v1/manager/preview')
   expect(previewCall?.query.locator).toBe(resolvedLocator)
