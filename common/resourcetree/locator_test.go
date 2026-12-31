@@ -652,3 +652,18 @@ func TestLocatorRoundTripPreservesStructuredGitCatalogPath(t *testing.T) {
 		t.Fatalf("converted catalog path = %#v, want %#v", converted, path)
 	}
 }
+
+func TestEngineCatalogPathFromLocatorGitNamespace(t *testing.T) {
+	loc, err := ParseURI("addp://engine/49/path/pampa0629?type=namespace")
+	if err != nil {
+		t.Fatalf("ParseURI() error = %v", err)
+	}
+	got, err := EngineCatalogPathFromLocator(gitplugin.CatalogModel(), loc)
+	if err != nil {
+		t.Fatalf("EngineCatalogPathFromLocator() error = %v", err)
+	}
+	want := gitplugin.NamespacePath(49, []string{"pampa0629"})
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("converted catalog path = %#v, want %#v", got, want)
+	}
+}

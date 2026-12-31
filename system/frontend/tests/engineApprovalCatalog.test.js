@@ -123,6 +123,7 @@ describe('persistent PG node candidates', () => {
    return {parent:fact(root),nodes:schemas.slice((q.page-1)*100,q.page*100),total:schemas.length,page:q.page,page_size:100}
   })
   const adapter = createApprovalNodeCatalogAdapter(pg,read), tree = await adapter.getTreeRoot()
+  expect(adapter.completeTree).toBe(true)
   expect(isApprovalNode(tree)).toBe(true);expect(read).toHaveBeenCalledTimes(1)
   const children = await adapter.getNodeChildren(tree)
   expect(children).toHaveLength(205);expect(read).toHaveBeenCalledTimes(3)
@@ -161,6 +162,7 @@ describe('mixed PG authorization tree', () => {
   }
   it('selects true root and empty schema without loading items; expands a schema into exact items', async () => {
     const { adapter, list, read, target } = mixedFixture()
+    expect(adapter.completeTree).toBe(true)
     const root = await adapter.getTreeRoot(), schemas = await adapter.getNodeChildren(root)
     expect(schemas.map(node => node.label)).toEqual(['a.b/x', 'empty'])
     expect(await adapter.resolveTarget(schemas[1])).toEqual(schemaPath('empty'))
