@@ -165,8 +165,13 @@ func PrimaryCandidateFingerprint(path plugin.EngineCatalogPath) (string, error) 
 		return "", errors.New("invalid primary candidate engine")
 	}
 	if len(path.Segments) > 0 && (path.Segments[len(path.Segments)-1].Term == plugin.EngineCatalogTermFile || path.Segments[len(path.Segments)-1].Term == plugin.EngineCatalogTermObject) {
-		if err := validateFileCompositionTarget(path); err != nil {
-			return "", err
+		// Git files use the provider-owned service/namespace/repository/ref
+		// grammar and are native targets, so they do not use the generic
+		// root/directory/file composition grammar.
+		if !IsGitFileTarget(path) {
+			if err := validateFileCompositionTarget(path); err != nil {
+				return "", err
+			}
 		}
 		if len(path.StringPath()) > 4096 {
 			return "", errors.New("invalid primary candidate path")
