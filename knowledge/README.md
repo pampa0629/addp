@@ -20,6 +20,10 @@ Git 文件在关联和刷新时绑定实际读取内容对应的 Git blob ID。K
 
 库内和跨库检索在加载片段前和交付前按文件核验版本，不下载原件。同一分支上其他文件变化不会使本文件过期。原件已变化、文件已消失或旧索引没有绑定 Git 版本时，隐藏对应命中，保留其他合格结果，分页响应以 `page.stale_index=true` 提示。打开引用仍按当前授权读取并比对原件摘要。具备读取权限且内容变化、文件已删除或已有替代版本时返回 `409 source_version_changed`。Git 内容流读取失败时，通过 System 复核当前授权和文件版本，不重复下载。撤权后返回 `403`，无法确认版本的服务故障返回 `503`。维护者刷新索引后须重新检索获取新引用。
 
+维护者在库内文档列表选中 Git 文件后，可以确认开启“跟随 Git 更新”。开启时及每次发起新的库内检索前，页面会用当前账号检查选中文件。版本未变则保留索引和引用，不下载原件。版本变化或未绑定时，只替换指定生效版本。检查后文件再次变化，或文件已被删除时，停止本次刷新并提示版本变化。开始替换后若解析或发布失败，原索引已撤下，需重新关联。手动刷新仍可强制重建。
+
+跟随设置仅在当前选择期间生效。停止跟随、重新选择文档、离开当前库或核验失败后停止。普通检索、跨库检索、加载更多和列出文档都不会自行发起索引写入。续查发现过期结果时，响应没有标明具体过期文档，页面只保留本次核验通过的片段，之前的结果需重新检索。没有后台轮询或持久化凭据。
+
 升级时先加载支持版本核验的 System，再按下方增量迁移入口执行 Knowledge 迁移 `000009_git_blob.sql` 并加载新版 Knowledge。旧索引仅有原件 SHA-256，无法据此推断当时的 Git 文件对象 ID。迁移保留原记录，不自动重建。请由维护者逐份刷新需继续检索的历史 Git 文档。
 
 本地文件不作为 Knowledge 自己注册的引擎。只有部署侧将其纳入现有受控 file 读取适配器，并由 Meta 生成 `item_type=file` 的正式事实时，才能按上表处理。Knowledge 不复制存储引擎注册表、连接信息或业务凭据。当前已验证的公开组合是 RustFS/MinIO object 与 NFS file，其他插件仍以其现有来源授权和格式事实为准。
@@ -47,13 +51,13 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 | GET 前缀本身 | 按编号降序返回本人创建和已加入的库。传 `page` 和 `page_size`，默认第 1 页、20 条，上限 100 条。返回 `data`、`total`、`page`、`page_size` 和 `total_pages`，每个库仅含字符串 id 和名称 name。 |
 | POST 前缀本身 | `{"name":"水利资料"}`，返回库编号和名称。记录返回的 id。 |
 | PATCH `/{library}` | `{"name":"水利资料新版"}`，重命名当前知识库。需要库维护权限，不改变成员、目录和文档关联。 |
-| GET `/{library}/documents` | 列出当前库中已关联、非 retired 且同时通过当前 Meta 目录可见性核验的单文档 PDF、TXT 或 Markdown。来源可以是 `object`（RustFS/MinIO）或 `file`（NFS、受控本地文件路径或 Git）。传 `limit`，默认 20、上限 100；可传不透明 `cursor` 续查。返回文档名称、来源定位、引擎与数据项编号、canonical format、索引状态和分页信息。仅实际维护者获得 generation，普通成员不会得到版本编号。此接口不读取原件、索引分块、Meilisearch 或 Inference。 |
+| GET `/{library}/documents` | 列出当前库中已关联、非 retired 且同时通过当前 Meta 目录可见性核验的单文档 PDF、TXT 或 Markdown。来源可以是 `object`（RustFS/MinIO）或 `file`（NFS、受控本地文件路径或 Git）。传 `limit`，默认 20、上限 100；可传不透明 `cursor` 续查。返回文档名称、来源定位、引擎与数据项编号、canonical format、索引状态和分页信息。字段 `git_source` 根据 Meta 已核验的目录路径标识 Git 文件。仅实际维护者获得 generation，普通成员不会得到版本编号。此接口不读取原件、索引分块、Meilisearch 或 Inference。 |
 | PATCH `/{library}/directories/{directory}` | 仅重命名当前知识库内的目录，保留父目录和文档归属。请求体为 `{"name":"新名称"}`，名称沿用目录创建的长度和空白约束。 |
 | PUT、DELETE `/{library}/readers/{membership}` | 加入、移除使用者。使用 System 当前租户成员关系编号。 |
 | POST D | 关联并构建 PDF，返回 generation UUID。保存该值用于刷新和解绑。 |
 | POST `/{library}/engines/{engine}/items/{item}/text-link` | 关联 Meta 已识别的 TXT 或 Markdown 数据项，返回 generation UUID。 |
-| POST G/refresh | 替换指定生效版本，返回新 generation。旧版立即撤出，失败后须重新关联。 |
-| POST `/{library}/engines/{engine}/items/{item}/text-generations/{generation}/refresh` | 使用当前 TXT 或 Markdown 来源替换指定版本。 |
+| POST G/refresh | 默认替换指定生效版本，返回新 generation。可传 `if_git_changed=true` 对 Git 文件按版本刷新，文件未变时返回原 generation。 |
+| POST `/{library}/engines/{engine}/items/{item}/text-generations/{generation}/refresh` | 使用当前 TXT 或 Markdown 来源替换指定版本。同样支持 `if_git_changed=true`。 |
 | POST D/search | `{"query":"汛期起始时间"}`，最多返回五个片段及 generation、part、页码和 Reader 提供的归一化边框。Reader 只能定位到页面时 `bbox` 为 `null`，不伪造全页边框。 |
 | POST `/{library}/engines/{engine}/items/{item}/text-search` | `{"query":"关键字"}`，返回文本片段及 `line_start`、`line_end`。 |
 | POST `/{library}/search` | `{"query":"汛期起始时间"}`，在库内所有有效版本中检索，返回最多 20 个片段及 engine_id、item_id、generation、part、页码和可选归一化边框。每个候选都会重新核验当前来源权限。 |

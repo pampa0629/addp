@@ -109,6 +109,9 @@
       <div class="row" v-if="canEdit">
         <el-button v-if="!generation" :disabled="busy" @click="pending = 'link'">{{ t('knowledge.link') }}</el-button>
         <template v-else>
+          <el-button v-if="selection.gitSource" :disabled="busy" @click="toggleGitRefresh">
+            {{ t(followGit ? 'knowledge.stopGitRefresh' : 'knowledge.followGit') }}
+          </el-button>
           <el-button :disabled="busy" @click="pending = 'refresh'">{{ t('knowledge.refresh') }}</el-button>
           <el-button :disabled="busy" type="danger" plain @click="pending = 'unlink'">{{ t('knowledge.unlink') }}</el-button>
         </template>
@@ -182,7 +185,7 @@ import { documentPath, documentPathFromIds } from '../document'
 import { useAuthStore } from '../store/auth'
 import { invalidatesSearchResults, knowledgeActionMessage, searchErrorMessage } from '../errorMessages'
 import { sourcePreviewError } from '../sourceReadRequest'
-import { buildSearchPayload } from '../searchFilters'
+import { buildSearchPayload, mergeSearchHits } from '../searchFilters'
 import { batchLimit, discoverFolderDocuments, selectableDocument, selectableFolder, supportedFormats } from '../folderDocuments'
 
 const props = defineProps({ library: { type: String, required: true } })
@@ -196,6 +199,7 @@ const multiple = computed(() => pickerMode.value === 'multiple')
 const folderMode = computed(() => pickerMode.value === 'folder')
 const discoveryScope = createLatestRequestScope()
 const discovering = ref(false), folderNotice = ref('')
+const followGit = ref(false)
 const query = ref(''), message = ref(''), failed = ref(false), busy = ref(false)
 const hits = ref([]), pdfUrl = ref(''), textCitation = ref(''), generation = ref('')
 const documents = ref([]), documentCursor = ref(null), documentsLoading = ref(false), documentsFailed = ref(false)
@@ -325,6 +329,7 @@ function selectListed(document) {
   textCitation.value = ''
   selection.value = {
     identity: { locator: document.locator },
+    gitSource: document.git_source === true && !!document.generation,
     display: { label: document.name, engine_name: t('knowledge.engineNumber', { id: document.engine_id }), path: document.name },
     resource: { format: document.format || 'pdf' }
   }
@@ -447,8 +452,18 @@ async function run(action, work) {
   if (!selection.value || busy.value) return
   const path = documentPath(props.library, selection.value.identity.locator)
   return execute(action, path, work, async result => {
+    searchCursor.value = ''
+    if (action === 'followGit') {
+      if (!result?.generation) throw new Error('missing_generation')
+      if (generation.value === result.generation) {
+        message.value = 'gitCurrent'
+        return
+      }
+      message.value = 'gitRefreshed'
+    } else {
+      message.value = action === 'unlink' ? 'unlinked' : 'linked'
+    }
     generation.value = result?.generation || ''
-    message.value = action === 'unlink' ? 'unlinked' : 'linked'
     await loadDocuments(true)
     if (action === 'unlink') selection.value = null
   })
@@ -472,7 +487,7 @@ async function execute(action, path, work, onSuccess, append = false) {
     } else if (action === 'search') {
       const page = Array.isArray(result) ? { data: result, page: {} } : result
       const pageHits = Array.isArray(page?.data) ? page.data : []
-      hits.value = append ? hits.value.concat(pageHits) : pageHits
+      hits.value = append ? mergeSearchHits(hits.value, page) : pageHits
       searchCursor.value = page?.page?.next_cursor || ''
       if (page?.page?.stale_index) message.value = 'staleIndex'
       else if (!hits.value.length) message.value = 'noHits'
@@ -484,6 +499,7 @@ async function execute(action, path, work, onSuccess, append = false) {
       }
     }
     if (onSuccess) await onSuccess(result)
+    return scope.current(ticket)
   } catch (error) {
     if (!scope.current(ticket)) return
     if (!append || invalidatesSearchResults(error)) {
@@ -498,22 +514,38 @@ async function execute(action, path, work, onSuccess, append = false) {
   }
 }
 const pending = ref('')
+function toggleGitRefresh() {
+  if (followGit.value) {
+    followGit.value = false
+    message.value = ''
+  } else pending.value = 'followGit'
+}
 async function confirm() {
   const action = pending.value
   pending.value = ''
   if (!action || !canEdit.value) return
-  await run(action, (path, options) => {
+  followGit.value = action === 'followGit'
+  await maintain(action)
+}
+async function maintain(action) {
+  const conditional = action === 'followGit'
+  if (conditional && (!selection.value?.gitSource || !generation.value || !canEdit.value)) return false
+  const ok = await run(action, (path, options) => {
     const format = selectionFormat(selection.value)
     if (action === 'link') return linkDocument(path, format, options)
     const text = ['text', 'markdown'].includes(format)
     const collection = text ? '/text-generations/' : '/generations/'
     const revision = path + collection + encodeURIComponent(generation.value)
     if (action === 'unlink') return libraries.delete(revision, options)
-    return libraries.post(revision + '/refresh', null, { ...options, timeout: 120000 })
+    const params = conditional ? { if_git_changed: true } : undefined
+    return libraries.post(revision + '/refresh', null, { ...options, params, timeout: 120000 })
   })
+  if (!ok) followGit.value = false
+  return ok
 }
-function search() {
-  if (!query.value.trim()) return
+async function search() {
+  if (busy.value || !query.value.trim()) return
+  if (followGit.value && !await maintain('followGit')) return
   searchCursor.value = ''
   const payload = buildSearchPayload(query.value, {
     format: searchFormat.value,
@@ -558,6 +590,10 @@ watch([picking, draft], () => {
   discoveryScope.invalidate()
   discovering.value = false
   folderNotice.value = ''
+}, { flush: 'sync' })
+watch([selection, canEdit], () => {
+  followGit.value = false
+  pending.value = ''
 }, { flush: 'sync' })
 watch(canEdit, allowed => {
   if (!allowed) {

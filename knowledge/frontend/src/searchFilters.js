@@ -19,3 +19,10 @@ export function buildSearchPayload(query, { format = '', status = '', directory 
   }
   return payload
 }
+
+// A stale page identifies no particular document. Earlier pages may still
+// contain that document, so keep only the hits verified in this response.
+export function mergeSearchHits(previous, result) {
+  const current = Array.isArray(result?.data) ? result.data : []
+  return result?.page?.stale_index ? current : previous.concat(current)
+}
