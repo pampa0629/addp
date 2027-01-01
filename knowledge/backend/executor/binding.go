@@ -83,6 +83,7 @@ func Prepare(ctx context.Context, db *gorm.DB, tenant int, raw []byte) (Pending,
 		TaskType: execution.TaskTypeKnowledgeBatchIndex, SourceTaskID: &config.BatchID,
 		TriggerType: execution.TriggerTypeManual, MaxAttempts: 1,
 		ExecutionBoundary: execution.ExecutionBoundaryBounded, Status: execution.ExecutionStatusPending,
+		Metadata: models.JSONMap{reservationKey: map[string]bool{}},
 		ExecutionConfig: models.JSONMap{"version": config.Version, "batch_id": config.BatchID,
 			"library_id": config.LibraryID, "entries": config.Entries},
 	}

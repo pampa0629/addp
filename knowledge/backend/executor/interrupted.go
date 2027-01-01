@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/addp/common/execution"
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
@@ -39,7 +40,7 @@ func (r ReservedDocument) Interrupt(ctx context.Context, db *gorm.DB) error {
 			if progress[key] != "building" {
 				return ErrScope
 			}
-			unresolved, err := r.fenceInterrupted(tx, entry)
+			unresolved, err := fenceInterrupted(tx, p, entry, r.generation)
 			if err != nil {
 				return err
 			}
@@ -78,15 +79,14 @@ func (r ReservedDocument) Interrupt(ctx context.Context, db *gorm.DB) error {
 
 // A write registration, even without a task UID, can outlive the child.
 // Only Delivery.reject or verified cleanup can prove a registered write closed.
-func (r ReservedDocument) fenceInterrupted(tx *gorm.DB, entry execution.KnowledgeDocument) (bool, error) {
-	p := r.attempt.Grant.Pending
+func fenceInterrupted(tx *gorm.DB, p Pending, entry execution.KnowledgeDocument, generation uuid.UUID) (bool, error) {
 	var state, code string
 	var open bool
 	if err := tx.Raw(`SELECT state,writer_open,COALESCE(failure_code,'') FROM pdf_generation
 		WHERE generation=? AND tenant=? AND library=? AND engine=? AND item=? AND digest=?
 		AND source_format=? AND git_blob IS NULL AND profile='' AND model_version IS NULL
 		AND deployment IS NULL AND parts IS NULL FOR UPDATE`,
-		r.generation, p.Actor.Tenant, p.Library, entry.EngineID, entry.ItemID, entry.SourceDigest, entry.Format).
+		generation, p.Actor.Tenant, p.Library, entry.EngineID, entry.ItemID, entry.SourceDigest, entry.Format).
 		Row().Scan(&state, &open, &code); err != nil {
 		return false, err
 	}
@@ -107,7 +107,7 @@ func (r ReservedDocument) fenceInterrupted(tx *gorm.DB, entry execution.Knowledg
 	}
 	var registered bool
 	if err := tx.Raw(`SELECT EXISTS (SELECT FROM knowledge_index_delivery
-		WHERE generation=? AND operation='write')`, r.generation).Row().Scan(&registered); err != nil {
+		WHERE generation=? AND operation='write')`, generation).Row().Scan(&registered); err != nil {
 		return false, err
 	}
 	code = "publication_failed"
@@ -115,7 +115,7 @@ func (r ReservedDocument) fenceInterrupted(tx *gorm.DB, entry execution.Knowledg
 		code = "index_write_unknown"
 	}
 	change := tx.Exec(`UPDATE pdf_generation SET state=CASE WHEN state='building' THEN 'failed' ELSE state END,
-		writer_open=?,failure_code=? WHERE generation=?`, registered, code, r.generation)
+		writer_open=?,failure_code=? WHERE generation=?`, registered, code, generation)
 	if change.Error != nil {
 		return false, change.Error
 	}
