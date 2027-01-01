@@ -1,4 +1,7 @@
+import base64
+import json
 import unittest
+from urllib.parse import parse_qs, urlsplit
 
 from access import pdf_target, text_target
 from flow import Document
@@ -22,6 +25,33 @@ def item(format_name="pdf", full_name=PATH, item_type="object"):
 
 
 class TestSourceTarget(unittest.TestCase):
+    def test_structured_file_keeps_ref_kind_and_single_escaped_ref_segment(self):
+        doc = Document(1, 5, 4, 7)
+        for kind, ref in (("branch", "release/v1"), ("tag", "release/v1"), ("commit", "a" * 40)):
+            with self.subTest(kind=kind):
+                encoded = ref.replace("/", "%2F")
+                candidate = item("markdown", f"org/repo/{kind}:{encoded}/README.md", "file")
+                candidate["name"] = "README.md"
+                catalog = {"version": "catalog.path/v1", "engine_id": 4, "segments": [
+                    {"term": "service", "kind": "service", "name": ""},
+                    {"term": "namespace", "kind": "namespace", "name": "org"},
+                    {"term": "repository", "kind": "repository", "name": "repo"},
+                    {"term": "ref", "kind": kind, "name": ref},
+                    {"term": "file", "kind": "file", "name": "README.md"},
+                ]}
+                candidate["attributes"]["storage"] = {"catalog_path": catalog, "physical_path": "private"}
+                target = text_target(doc, candidate)
+                self.assertEqual(target["storage_ref"], f"org/repo/{ref}/README.md")
+                uri = urlsplit(target["locator"])
+                self.assertEqual(uri.path, f"/4/path/org/repo/{encoded}/README.md")
+                query = parse_qs(uri.query)
+                self.assertEqual(query["item_id"], ["7"])
+                self.assertEqual(json.loads(base64.urlsafe_b64decode(query["catalog_path"][0] + "===")), catalog)
+                for invalid in (None, {}, catalog | {"engine_id": 5}, catalog | {"segments": catalog["segments"][:-1]}):
+                    candidate["attributes"]["storage"]["catalog_path"] = invalid
+                    with self.assertRaises(PermissionError):
+                        text_target(doc, candidate)
+
     def test_text_target_uses_meta_format_facts_not_file_suffix_or_mime(self):
         doc = Document(1, 5, 4, 7)
         target = text_target(doc, item("text", "docs/readme.bin"))

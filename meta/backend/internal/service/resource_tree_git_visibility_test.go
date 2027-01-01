@@ -2,13 +2,19 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/addp/common/authorization"
 	"github.com/addp/common/engine/plugin"
 	gitplugin "github.com/addp/common/engine/plugins/git"
+	commonModels "github.com/addp/common/models"
 	"github.com/addp/common/resourcetree"
+	"github.com/addp/meta/internal/metatest"
+	"github.com/addp/meta/internal/models"
 )
 
 func TestGitVisibilityUsesStructuredRefKindForNavigation(t *testing.T) {
@@ -81,5 +87,46 @@ func TestGitVisibilityUsesStructuredRefKindForNavigation(t *testing.T) {
 	}
 	if filtered == nil || len(filtered.Children) != 1 || len(filtered.Children[0].Children) != 1 || len(filtered.Children[0].Children[0].Children) != 1 {
 		t.Fatalf("filtered Git tree lost repository/ref path: %+v", filtered)
+	}
+}
+
+func TestGitItemVisibilityPreservesOnlyAuthorizedCatalogIdentity(t *testing.T) {
+	db := metatest.OpenMetadataDB(t)
+	tenant, engine := uint(7), uint(49)
+	svc := newResourceTreeTestServiceWithDB(t, db, tenant, engine)
+	svc.engineService.cacheEngine(tenant, &commonModels.Engine{ID: engine, TenantID: &tenant, EngineType: "git", LifecycleState: "active"})
+	var ids []uint
+	var want []plugin.EngineCatalogPath
+	for _, kind := range []string{"branch", "tag"} {
+		path := gitplugin.FilePath(gitplugin.RefPath(engine, []string{"org"}, "repo", kind, "release/v1"), "README.md")
+		item := createResourceTreeItem(t, db, models.MetaItem{
+			TenantID: tenant, EngineID: engine, ItemType: "file", Name: "README.md",
+			FullName: path.StoragePath(), Fingerprint: commonModels.GenerateItemFingerprint(engine, path.StoragePath()),
+			Attributes: models.JSONMap{"storage": map[string]any{"catalog_path": path, "physical_path": "private"}},
+		})
+		ids = append(ids, item.ID)
+		want = append(want, path)
+	}
+	items, err := svc.metadataQueryService.GetItemsByIDs(tenant, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, allowed := range want {
+		ctx := WithMetadataVisibility(t.Context(), func(_ context.Context, targets []plugin.EngineCatalogPath) (*authorization.SourceMetadataCheck, error) {
+			result := &authorization.SourceMetadataCheck{ObservedAt: time.Now()}
+			for _, target := range targets {
+				result.Targets = append(result.Targets, authorization.SourceMetadataTargetCheck{Target: target, Visible: reflect.DeepEqual(target, allowed)})
+			}
+			return result, nil
+		})
+		visible, err := svc.FilterMetadataItems(ctx, tenant, items)
+		if err != nil || len(visible) != 1 {
+			t.Fatalf("visibility: %v, %v", visible, err)
+		}
+		path, ok := resourcetree.CatalogPathFromAttributes(visible[0].Attributes)
+		raw, _ := json.Marshal(visible[0])
+		if !ok || !reflect.DeepEqual(*path, allowed) || visible[0].FullName != allowed.StoragePath() || strings.Contains(string(raw), "private") {
+			t.Fatalf("missing or unsafe Git identity: %s", raw)
+		}
 	}
 }

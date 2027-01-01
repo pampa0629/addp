@@ -55,6 +55,13 @@ export function sourceUnavailable(error) {
   return errorCodeFromPayload(error?.response?.data) === SOURCE_UNAVAILABLE_ERROR
 }
 
+export function sourcePreviewError(error) {
+  if (error?.response?.status === 409) return 'sourceConflict'
+  if (sourceReadAuthorizationRequired(error)) return 'sourceAuthorizationRequired'
+  if (sourceUnavailable(error)) return 'sourceUnavailable'
+  return 'previewFailed'
+}
+
 export function sourceReadRequestStatusLabel(status) {
   const normalized = String(status ?? '').trim().toLowerCase()
   return ['pending', 'approved', 'rejected', 'expired', 'cancelled', 'unavailable'].includes(normalized)
