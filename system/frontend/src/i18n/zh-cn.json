@@ -27,7 +27,7 @@
       "builtinTitle": "内置格式",
       "builtinHint": "随 ADDP 发布，无需独立运行环境。已登记的格式可能仅支持识别。",
       "systemPluginTitle": "系统插件",
-      "systemPluginHint": "由 ADDP 提供，宿主在线的插件有 {online} 个。",
+      "systemPluginHint": "由 ADDP 提供，{online} 个插件的 Runtime 操作全部可用。",
       "externalTitle": "用户插件",
       "externalHint": "由用户或第三方注册，平台核准后可按租户启用。",
       "capabilityFilters": "Runtime 格式筛选",
@@ -66,7 +66,8 @@
         "available": "可启用",
         "unavailable": "暂不可用",
         "registered": "已登记",
-        "hostOnline": "宿主在线"
+        "runtimeReady": "全部可用",
+        "partial": "部分可用"
       },
       "runtimeStates": {
         "available": "可用",
@@ -77,7 +78,15 @@
         "invalid_host": "宿主不符合要求",
         "missing": "没有承载 Runtime",
         "unavailable": "暂不可用",
-        "unknown": "状态未知"
+        "unknown": "状态未知",
+        "partial": "部分可用",
+        "discovery_failed": "算子核验失败",
+        "missing_operators": "缺少算子",
+        "workflow_only": "仅限工作流",
+        "enabled": "绑定生效",
+        "not_enabled": "未启用",
+        "withdrawn": "发布已撤回",
+        "approved": "发布可用"
       },
       "operations": {
         "identify": "识别",
@@ -88,10 +97,9 @@
         "title": "格式处理能力",
         "runtime": "Runtime",
         "requiresRuntime": "依赖 Runtime",
-        "unavailable": "Runtime 暂不可用",
         "writeRows": "表格",
         "writeLayer": "子表 / 图层",
-        "note": "能力来自格式接口声明，实际执行取决于数据权限、文件布局和运行环境。预览仅列出格式接口可提供的数据，不含浏览器直接展示或独立渲染。"
+        "note": "系统插件按宿主核对直接调用所需的算子。用户插件按发布和租户绑定核对。实际执行还需满足数据授权和文件布局要求。预览仅列出格式接口提供的数据。"
       },
       "methods": {
         "candidate": "规则匹配",
@@ -146,7 +154,8 @@
         "single": "单文件",
         "multi": "多文件",
         "whole": "整体数据集"
-      }
+      },
+      "hostCount": "{count} 个宿主"
     },
     "login": {
       "title": "系统管理登录"

@@ -84,6 +84,17 @@ System 的「格式插件」页面按当前授权上下文显示管理能力。�
 
 `undeclared` 表示当前格式接口未声明该能力。`unsupported` 表示协议明确不支持，如 `addp.format.table/v1` 不支持写入。能力声明不随宿主离线或租户暂停而消失，执行仍受算子、来源、布局、租户启用及数据授权约束。宿主在线只表明连接状态。
 
+### 操作可用性
+
+系统插件的 `operations.*.required_operators` 来自已登记的格式工厂。目录每次刷新时，对平台管理的活动、在线 GeoPython 实例各查询一次算子清单。每个操作必须在同一宿主上找到全部所需算子，并且每个算子都支持 `direct`。例如 NetCDF 的元数据提取和切片分别需要 `netcdf.inspect` 和 `netcdf.read_slice`。Feather 与 ORC 的元数据和读取使用各自同一组表提供者算子。KML 的核心写入不受读取宿主状态影响。
+
+- `operations.*.hosts` 按 `engine_id` 关联本行 `runtime_hosts`，逐宿主给出 `status`。缺少的算子列在 `missing_operators`，仅允许工作流执行的列在 `workflow_only`。停用、离线、无法核验分别标记 `disabled`、`offline`、`discovery_failed`，不返回连接参数或原始错误。
+- 任一宿主满足某操作时，该操作的 `status` 为 `available`。没有宿主时为 `missing`，各宿主失败原因不同时为 `unavailable`。系统插件按需要 Runtime 的操作汇总为全部可用、部分可用或不可用，`runtime_available` 仅在这些操作全部有可用宿主时为真。核心操作不附加宿主状态。
+- 用户插件依据 `addp.format.table/v1` 发布与绑定核验，无需同名工作流算子。平台操作状态 `approved` 只表示已核准且有匹配的部署。租户操作状态 `enabled` 表示当前绑定有效。暂停删除选择后与从未启用一样显示 `not_enabled`，不改变其他租户。撤回发布后不可调用。宿主在每次调用前复核当前绑定。
+
+目录是当前可用性的观察结果。业务执行仍按租户、数据授权和实际来源重新选择并检查 Runtime，目录不会预先锁定执行实例。
+
+
 ## 外部交付与发现
 
 第三方交付独立运行的实现及 UTF-8 JSON 清单。清单沿用 FormatDescriptor 的身份字段。descriptor.id 和 descriptor.version 分别标识插件及发布，descriptor.format 是稳定格式 ID。协议版本定义操作签名和传输格式。插件 ID 使用小写字母和数字，可用点或连字符分段。格式 ID 使用小写字母开头，可含数字和下划线，保留 unknown。版本为无首尾空白的非空发布标识。候选扩展名使用小写字母或数字组成的点分段，至少一项且唯一。此版本由内容探测决定是否匹配，声明中仅使用 extensions 作为候选依据，priority 为零。平台保存经核准制品的实际摘要，服务端点来自 System。任意主流语言均可实现。首期协议为单文件、单表、只读，要求同时具备 probe、inspect、read；分页和连续读取共用 read。

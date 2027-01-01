@@ -12,11 +12,15 @@ import (
 	"github.com/addp/system/internal/iam"
 	_ "github.com/addp/system/internal/models" // Swagger response definitions
 	"github.com/addp/system/internal/repository"
+	"github.com/addp/system/internal/service"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
 
-type FormatPluginHandler struct{ db *gorm.DB }
+type FormatPluginHandler struct {
+	db      *gorm.DB
+	engines *service.EngineService
+}
 
 type FormatReleaseApproval struct {
 	EngineID       uint            `json:"engine_id" binding:"required"`

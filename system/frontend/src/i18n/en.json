@@ -27,7 +27,7 @@
       "builtinTitle": "Built-in formats",
       "builtinHint": "Included with ADDP. Some registered formats support identification only.",
       "systemPluginTitle": "System plugins",
-      "systemPluginHint": "Provided by ADDP. Plugins with an online host: {online}.",
+      "systemPluginHint": "Provided by ADDP. All runtime operations are available for {online} plugins.",
       "externalTitle": "User plugins",
       "externalHint": "User and third-party plugins can be activated per tenant after platform approval.",
       "capabilityFilters": "Runtime format filters",
@@ -66,7 +66,8 @@
         "available": "Available to enable",
         "unavailable": "Unavailable",
         "registered": "Registered",
-        "hostOnline": "Host online"
+        "runtimeReady": "All available",
+        "partial": "Partially available"
       },
       "runtimeStates": {
         "available": "Available",
@@ -77,7 +78,15 @@
         "invalid_host": "Invalid host",
         "missing": "No runtime deployment",
         "unavailable": "Unavailable",
-        "unknown": "Unknown"
+        "unknown": "Unknown",
+        "partial": "Partially available",
+        "discovery_failed": "Discovery failed",
+        "missing_operators": "Missing operators",
+        "workflow_only": "Workflow only",
+        "enabled": "Binding active",
+        "not_enabled": "Not enabled",
+        "withdrawn": "Release withdrawn",
+        "approved": "Release available"
       },
       "operations": {
         "identify": "Identify",
@@ -88,10 +97,9 @@
         "title": "Format operations",
         "runtime": "Runtime",
         "requiresRuntime": "Requires runtime",
-        "unavailable": "Runtime unavailable",
         "writeRows": "Table",
         "writeLayer": "Table / layer",
-        "note": "Declared capabilities depend on access, layout and runtime at execution. Preview covers data supplied by format interfaces, excluding browser viewers and separate renderers."
+        "note": "System plugins are checked for direct operators on each host. User plugins depend on release and tenant binding. Data permissions and layout still apply. Preview covers only data from the format interface."
       },
       "methods": {
         "candidate": "Rule match",
@@ -146,7 +154,8 @@
         "single": "Single file",
         "multi": "Multiple files",
         "whole": "Whole dataset"
-      }
+      },
+      "hostCount": "{count} hosts"
     },
     "login": {
       "title": "System Admin Login"
