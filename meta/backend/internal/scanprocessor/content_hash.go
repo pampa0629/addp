@@ -17,11 +17,6 @@ import (
 
 const contentHashAlgorithmSHA256 = "sha256"
 
-func computeContentSHA256(ctx context.Context, readableProvider plugin.ContentReadableProvider, connInfo plugin.ConnectionInfo, catalogPath plugin.EngineCatalogPath) (string, error) {
-	version, err := computeContentVersion(ctx, readableProvider, connInfo, catalogPath)
-	return version.SHA256, err
-}
-
 func computeContentVersion(ctx context.Context, readableProvider plugin.ContentReadableProvider, connInfo plugin.ConnectionInfo, catalogPath plugin.EngineCatalogPath) (dataitem.ContentVersion, error) {
 	if readableProvider == nil || len(catalogPath.Segments) == 0 {
 		return dataitem.ContentVersion{}, fmt.Errorf("content version requires a readable catalog leaf")
