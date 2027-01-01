@@ -317,6 +317,54 @@ func TestDelegationServiceAgainstPostgres(t *testing.T) {
 		})
 	}
 
+	t.Run("query draft is a single Copilot scope and follows the AI role", func(t *testing.T) {
+		ai := createContextSelectionUser(t, ctx, identityService, "draft-only", audit)
+		establishContextSelectionMembership(t, ctx, membershipService, tenant.ID, ai.PrincipalID, audit)
+		assignment := insertRoleAssignment(t, db, ai.PrincipalID, "tenant.ai_user", "tenant", &tenant.ID, nil, nil, time.Now().UTC().Add(-time.Minute), nil, "manual")
+		session, err := selectionService.BeginContextSelection(ctx, BeginContextSelectionInput{PrincipalID: ai.PrincipalID,
+			Authentication: SessionAuthentication{Methods: []string{"password"}, AssuranceLevel: AssuranceLevelAAL1, AuthenticatedAt: time.Now().UTC().Add(-time.Minute)}, Audit: audit})
+		if err != nil || session.Session == nil {
+			t.Fatal("AI session", err)
+		}
+		request := IssueDelegatedAccessTokenInput{SourceAccessToken: session.Session.AccessToken, Audience: "copilot", Scopes: []string{"query.draft.generate"}, AgentRunID: uuid.NewString(), ToolCallID: "draft", Audit: audit}
+		wrong := request
+		wrong.Audience = "develop"
+		if _, err := delegationService.IssueDelegatedAccessToken(ctx, wrong); !errors.Is(err, commonapi.ErrBadRequest) {
+			t.Fatalf("wrong draft audience: %v", err)
+		}
+		wrong = request
+		wrong.SourceAccessToken = sessionSelection.Session.AccessToken
+		if _, err := delegationService.IssueDelegatedAccessToken(ctx, wrong); !errors.Is(err, ErrDelegationPermissionDenied) {
+			t.Fatalf("missing draft permission: %v", err)
+		}
+		issued, err := delegationService.IssueDelegatedAccessToken(ctx, request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		projection, err := resolved.ResolveDelegatedAccessToken(ctx, issued.AccessToken)
+		if err != nil || projection == nil || projection.Context.TenantID == nil || *projection.Context.TenantID != strconv.FormatInt(tenant.ID, 10) ||
+			projection.Principal.ID != strconv.FormatInt(ai.PrincipalID, 10) || projection.Delegation == nil || projection.Delegation.ToolCallID != request.ToolCallID ||
+			len(projection.Client.Audiences) != 1 || projection.Client.Audiences[0] != request.Audience || len(projection.Client.Scopes) != 1 || projection.Client.Scopes[0] != request.Scopes[0] ||
+			!commonauth.HasContextPermissions(*projection, "copilot.sql.execute") {
+			t.Fatal("invalid draft authorization", err)
+		}
+		for _, key := range []string{"manager.data_item.read", "develop.data_read.execute", "develop.data_ddl.execute", "develop.data_write.execute", "develop.task.execute"} {
+			if commonauth.HasContextPermissions(*projection, key) {
+				t.Fatalf("unexpected draft authority %q", key)
+			}
+		}
+		if result := db.Exec(`UPDATE system.role_assignments SET status='revoked',revoked_reason='draft test',revoked_at=clock_timestamp(),revoked_by_principal_id=? WHERE id=?`, ai.PrincipalID, assignment); result.Error != nil || result.RowsAffected != 1 {
+			t.Fatal("revoke AI role", result.Error)
+		}
+		if _, err := resolved.ResolveDelegatedAccessToken(ctx, issued.AccessToken); !errors.Is(err, commonapi.ErrUnauthorized) {
+			t.Fatalf("revoked draft token: %v", err)
+		}
+		request.ToolCallID = "after-revoke"
+		if _, err := delegationService.IssueDelegatedAccessToken(ctx, request); !errors.Is(err, commonapi.ErrUnauthorized) {
+			t.Fatalf("reissued after revocation: %v", err)
+		}
+	})
+
 	t.Run("ontology fact claim binds object and is atomic", func(t *testing.T) {
 		role, err := NewTenantRoleService(repository, time.Now).CreateRole(ctx, CreateTenantRoleInput{
 			TenantID: tenant.ID, RoleKey: "tenant.ontology_fixture", Name: "Ontology fixture",

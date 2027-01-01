@@ -71,7 +71,18 @@ var mysqlIAMKnowledgeRegistryV52 []byte
 //go:embed mysql_iam_v56.json
 var mysqlIAMAPIConsumerCredentialV56 []byte
 
+//go:embed mysql_iam_v58.json
+var mysqlIAMAIUserV58 []byte
+
 func installMySQLIAMCatalog(tx *gorm.DB, from int64) error {
+	if err := installMySQLIAMCatalogThrough57(tx, from); err != nil || from >= 58 {
+		return err
+	}
+	// Publish the existing AI role without assigning it to any principal.
+	return installMySQLCatalogRevision(tx, mysqlIAMAIUserV58)
+}
+
+func installMySQLIAMCatalogThrough57(tx *gorm.DB, from int64) error {
 	if err := installMySQLIAMCatalogThrough56(tx, from); err != nil || from >= 57 {
 		return err
 	}

@@ -1,0 +1,46 @@
+{
+  "permissions": [
+    {
+      "key": "copilot.sql.execute",
+      "owner_module": "copilot",
+      "action": "execute",
+      "allowed_scope_types": [
+        "tenant"
+      ],
+      "risk_level": "medium",
+      "tenant_customizable": true,
+      "delegable": true,
+      "status": "active",
+      "name_i18n_key": "permissions.copilot.sql.execute.name",
+      "description_i18n_key": "permissions.copilot.sql.execute.description"
+    }
+  ],
+  "roles": [
+    {
+      "key": "tenant.ai_user",
+      "role_type": "tenant_builtin",
+      "name_i18n_key": "roles.tenant.ai_user.name",
+      "description_i18n_key": "roles.tenant.ai_user.description",
+      "allowed_scope_types": [
+        "tenant"
+      ],
+      "allowed_principal_types": [
+        "user"
+      ],
+      "permissions": [
+        "agent.run.cancel",
+        "agent.run.create",
+        "agent.run.execute",
+        "agent.run.read",
+        "agent.session.create",
+        "agent.session.delete",
+        "agent.session.read",
+        "agent.session.update",
+        "copilot.notebook.execute",
+        "copilot.sql.execute",
+        "copilot.transfer.execute",
+        "copilot.workflow.execute"
+      ]
+    }
+  ]
+}
