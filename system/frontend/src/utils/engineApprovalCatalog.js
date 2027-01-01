@@ -1,5 +1,5 @@
 import { buildLocator, safePickerEngineID, readDataItemIdentityTree, buildDataItemIdentityTree, serializeEngineCatalogTarget } from '@common-ui'
-import { readNativeApprovalFacts } from '@common-ui'
+import { gitNodeName, gitStorageName, readNativeApprovalFacts } from '@common-ui'
 
 export const isApprovalTarget = node => !!node?.metadata?.data_item
 export const isApprovalSelection = node => isApprovalTarget(node) || !!node?.metadata?.identity_node
@@ -11,7 +11,7 @@ export async function approvalTargetFromSelection(selection, engineID, adapter) 
 }
 
 export function approvalPathLabel(path) {
-  return (path?.segments || []).filter(segment => segment.name !== '').map(segment => segment.name).join(' / ')
+  return (path?.segments || []).filter(segment => segment.name !== '').map(segment => segment.term === 'ref' ? segment.kind + ':' + segment.name : segment.name).join(' / ')
 }
 
 export function approvalTargetsEqual(left, right) {
@@ -150,8 +150,8 @@ export function createApprovalNodeCatalogAdapter(engine, readPage) {
     if (fact?.exists !== true || !isGrantNodePath(fact.target, id) || fact.target.segments[0].term !== term) throw new Error('invalidCatalogTarget')
     const path = structuredClone(fact.target), root = path.segments.length === 1
     const type = root ? 'root' : term === 'root' ? 'dir' : path.segments.at(-1).term
-    const locator = buildLocator({ engineId: id, path: path.segments.slice(1).map(part => part.name), type })
-    const node = { id: pathKey(path), locator, label: root ? engine.name : path.segments.at(-1).name, type, hasChildren,
+    const locator = buildLocator({ engineId: id, path: path.segments.slice(1).map(gitStorageName), type })
+    const node = { id: pathKey(path), locator, label: root ? engine.name : gitStorageName(path.segments.at(-1)), type, hasChildren,
       metadata: { engine_id: id, engine_type: engine.engine_type, engine_name: engine.name, has_children: hasChildren, node_identity: { target: path, exists: true } } }
     nodes.set(node.id, node); return node
   }
@@ -231,8 +231,9 @@ export function createMixedApprovalCatalogAdapter(engine, listItems, readFacts, 
     leaves.set(node.id, node)
     return node
   }
-  function direct(row, parent) {
-    const names = parent.segments.slice(1).map(part => part.name), ancestry = row.ancestors.slice(1).map(part => part.name)
+  function direct(row, parent, names, gitParent) {
+    const ancestry = row.ancestors.slice(1).map(part => part.name)
+    if (gitParent && (ancestry.length !== names.length || row.full_name !== gitParent + '/' + row.name)) return false
     if (!names.every((name, i) => ancestry[i] === name)) return false
     return ancestry.length === names.length || (['root', 'service'].includes(parent.segments[0].term) && ancestry.length === names.length + 1 &&
       ancestry.at(-1) === row.name && ancestry.join('/') === row.full_name)
@@ -260,9 +261,12 @@ export function createMixedApprovalCatalogAdapter(engine, listItems, readFacts, 
           const gitNode = engine.engine_type === 'git' && path.segments[0]?.term === 'service'
           const gitDataItemOwner = gitNode && path.segments.some(segment => segment.term === 'ref')
           if (gitNode && !gitDataItemOwner) return current(epoch, branches.map(display))
+          const parts = path.segments.slice(1)
+          const names = gitDataItemOwner ? await Promise.all(parts.map(gitNodeName)) : parts.map(part => part.name)
+          const gitParent = gitDataItemOwner && parts.map(gitStorageName).join('/')
           const rows = await readDataItemIdentityTree(String(id), (engineID, paging) =>
             listItems(engineID, { ...paging, parent: JSON.stringify(path) }), () => epoch === generation,
-            row => { if (!direct(row, path)) throw new Error('invalidPermissionTree') })
+            row => { if (!direct(row, path, names, gitParent)) throw new Error('invalidPermissionTree') })
           current(epoch)
           return [...branches.map(display), ...rows.map(leaf)]
         })().catch(error => { if (epoch === generation) children.delete(key); throw error })

@@ -1,3 +1,4 @@
+import { gitStorageName } from './gitCatalogIdentity.mjs'
 import { buildLocator, parseLocator } from '../types/resourceLocator.js'
 
 const IMAGE_SCHEME = /^[a-z][a-z\d+.-]*:/i
@@ -68,10 +69,10 @@ export function resolveMarkdownImageTarget(locator, engineType, reference) {
   if (git) {
     // Meta keys the ref by kind and escaped name. The locator and storage
     // stream keep the provider path, including any slash in the original ref.
-    const { kind, name } = catalog.segments[ref]
+    const { kind } = catalog.segments[ref]
     if (!['branch', 'tag', 'commit'].includes(kind)) return null
     const names = [...resolved.path]
-    names[ref - 1] = kind + ':' + name.replaceAll('%', '%25').replaceAll('/', '%2F')
+    names[ref - 1] = gitStorageName(catalog.segments[ref])
     target.catalogPath = names.join('/')
     const children = resolved.path.slice(ref).map((name, i, parts) => {
       const term = i === parts.length - 1 ? 'file' : 'directory'

@@ -250,17 +250,30 @@ describe('Git node scopes keep DataItem enumeration below refs', () => {
             : target.segments.length === 4 ? [fact(directory)] : []
       return { parent: fact(target), nodes: children, total: children.length, page: 1, page_size: 100 }
     })
-    const list = vi.fn(async (_, query) => ({ data: [], total: 0, page: query.page, page_size: query.page_size, total_pages: 0 }))
-    const adapter = createMixedApprovalCatalogAdapter({ id: '49', name: 'Git', engine_type: 'git', node_grant_root: root }, list, vi.fn(), nodes)
+    const full_name = 'pampa0629/gischain/branch:main/README.md'
+    const file = { ...ref, segments: [...ref.segments, { term: 'file', kind: 'file', name: 'README.md' }] }
+    const row = { engine_id: 49, name: 'README.md', full_name, item_type: 'file',
+      item_fingerprint: createHash('sha256').update('49:' + full_name).digest('hex'),
+      ancestors: ref.segments.map((p, i) => ({ id: String(i + 1), node_type: p.term, name: i === 3 ? 'branch:main' : p.name })) }
+    const list = vi.fn(async (_, query) => {
+      const data = query.search === row.name || JSON.parse(query.parent).segments.length === 4 ? [row] : []
+      return { data, total: data.length, page: query.page, page_size: query.page_size, total_pages: data.length }
+    })
+    const read = vi.fn(async () => ({ ...facts, ...row, boundary: { layout: 'single', native_target: file } }))
+    const adapter = createMixedApprovalCatalogAdapter({ id: '49', name: 'Git', engine_type: 'git', node_grant_root: root }, list, read, nodes)
     const tree = await adapter.getTreeRoot()
     const namespaceNode = (await adapter.getNodeChildren(tree))[0]
     const repositoryNode = (await adapter.getNodeChildren(namespaceNode))[0]
     const refNode = (await adapter.getNodeChildren(repositoryNode))[0]
-    const directoryNode = (await adapter.getNodeChildren(refNode))[0]
+    const [directoryNode, leaf] = await adapter.getNodeChildren(refNode)
+    expect(await adapter.resolveTarget(leaf)).toEqual({ ...file, engine_id: '49' })
     expect(await adapter.getNodeChildren(directoryNode)).toEqual([])
     expect(nodes).toHaveBeenCalledTimes(5)
     expect(list).toHaveBeenCalledTimes(2)
     expect(list.mock.calls.map(([, query]) => JSON.parse(query.parent))).toEqual([ref, directory])
+    const [hit] = await adapter.search('49', row.name)
+    expect(await adapter.resolveTarget(hit)).toEqual({ ...file, engine_id: '49' })
+    expect(hit.locator).toBe(leaf.locator)
   })
 })
 

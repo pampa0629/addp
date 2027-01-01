@@ -139,7 +139,15 @@ func identityDirectChild(item DataItemIdentity, parent plugin.EngineCatalogPath)
 		if want == "directory" {
 			want = "dir"
 		}
-		if nodes[i].NodeType != want || (i > 0 && nodes[i].Name != part.Name) {
+		name := part.Name
+		if part.Term == "ref" {
+			// Meta may compact the node key. The full file identity never uses the compact key.
+			name = part.GitRefNodeName()
+			if len(nodes) != len(parts) || item.ItemType != "file" || item.FullName != parent.StoragePath()+"/"+item.Name {
+				return false
+			}
+		}
+		if nodes[i].NodeType != want || (i > 0 && nodes[i].Name != name) {
 			return false
 		}
 	}
