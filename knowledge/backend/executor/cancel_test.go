@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -12,9 +13,11 @@ import (
 	"github.com/addp/common/execution"
 	"github.com/addp/common/models"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
-func TestCloseCanceledAttempt(t *testing.T) {
+func claimPair(t *testing.T) (*gorm.DB, context.Context, *Attempt, string) {
+	t.Helper()
 	db := postgresDB(t)
 	ctx := actor(t.Context(), "31")
 	id, _ := seed(t, db, 910)
@@ -38,6 +41,13 @@ func TestCloseCanceledAttempt(t *testing.T) {
 	if a == nil {
 		t.Fatal("not claimed")
 	}
+	return db, ctx, a, second
+}
+
+func TestCloseCanceledAttempt(t *testing.T) {
+	db, ctx, a, second := claimPair(t)
+	p := a.Grant.Pending
+	id := p.Batch
 	if !errors.Is(a.CloseCanceled(ctx, db), sql.ErrNoRows) {
 		t.Fatal("no owner cancellation")
 	}

@@ -186,3 +186,50 @@ func lockCanceled(tx *gorm.DB, p Pending, config *execution.KnowledgeBatch, prio
 	}
 	return matchPlan(p, config, plan, states, "canceled", prior...)
 }
+
+// CloseSettled records the owner's already committed outcomes. It cannot
+// authorize a publication or clear an outstanding write. A cancel request
+// that stopped no items does not replace the owner's actual final state.
+func (a Attempt) CloseSettled(ctx context.Context, db *gorm.DB) error {
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		_, config, err := a.lockAttempt(ctx, tx)
+		if err != nil {
+			return err
+		}
+		p := a.Grant.Pending
+		var state string
+		var plan, states []byte
+		if err := tx.Raw(`SELECT state, plan, item_states FROM knowledge_batch
+			WHERE tenant=? AND library=? AND batch=? AND NOT unknown_remote_writes
+			AND state IN ('succeeded','failed','partial_failed') FOR UPDATE`,
+			p.Actor.Tenant, p.Library, p.Batch).Row().Scan(&state, &plan, &states); err != nil {
+			return err
+		}
+		progress, err := planProgress(p, config, plan, states)
+		if err != nil {
+			return err
+		}
+		failed := 0
+		for _, outcome := range progress {
+			switch outcome {
+			case "failed":
+				failed++
+			case "succeeded", "skipped":
+			default:
+				return ErrScope
+			}
+		}
+		// Common has no partial outcome. Keep per-item facts in Knowledge.
+		expected, status := "partial_failed", execution.ExecutionStatusFailed
+		switch failed {
+		case 0:
+			expected, status = "succeeded", execution.ExecutionStatusSuccess
+		case len(progress):
+			expected = "failed"
+		}
+		if state != expected {
+			return ErrScope
+		}
+		return execution.CompleteWithLease(ctx, tx, a.Lease, status, nil)
+	})
+}
