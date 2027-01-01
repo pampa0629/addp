@@ -343,6 +343,7 @@ class DocumentSummary(BaseModel):
     format: str = "pdf"
     status: str
     generation: UUID | None = None
+    git_source: bool = Field(False, description="来自 Git 文件 | Source is a Git file")
     directory: str | None = None
     directory_name: str | None = None
 
@@ -1025,6 +1026,7 @@ async def documents(
                         format=target["format"],
                         status=state,
                         generation=generation if owner == access.user.tenant_membership_id else None,
+                        git_source=bool(target.get("git")),
                         directory=str(directory) if directory is not None else None,
                         directory_name=directory_name,
                     )
@@ -1367,10 +1369,23 @@ def document(ctx, library, engine, item):
     return Document(ctx.access.user.tenant_id, library, engine, item)
 
 
-async def build(ctx, doc, replacing=None):
+async def build(ctx, doc, source_format="pdf", replacing=None, *, if_git_changed=False):
     await ctx.access.require_library(doc, "index")
+    expected_blob = None
+    if if_git_changed:
+        expected_blob = await ctx.service.changed_git_blob(ctx.access, doc, replacing, source_format)
+        if expected_blob is None:
+            return Revision(generation=replacing)
     try:
-        return Revision(generation=await ctx.service.link(ctx.access, doc, replacing=replacing))
+        if source_format == "pdf":
+            generation = await ctx.service.link(
+                ctx.access, doc, replacing=replacing, expected_blob=expected_blob
+            )
+        else:
+            generation = await ctx.service.link_text(
+                ctx.access, doc, source_format, replacing=replacing, expected_blob=expected_blob
+            )
+        return Revision(generation=generation)
     finally:
         # A late write may have failed its final authorization check.
         await cleanup(ctx, doc)
@@ -1404,18 +1419,6 @@ async def link(library: ID, engine: ID, item: ID, ctx: Current) -> Revision:
     return await build(ctx, document(ctx, library, engine, item))
 
 
-async def build_text(ctx, doc, source_format: str, replacing=None):
-    await ctx.access.require_library(doc, "index")
-    try:
-        return Revision(
-            generation=await ctx.service.link_text(
-                ctx.access, doc, source_format, replacing=replacing
-            )
-        )
-    finally:
-        await cleanup(ctx, doc)
-
-
 @api.post(
     "/{library}/engines/{engine}/items/{item}/text-link",
     status_code=201,
@@ -1431,7 +1434,13 @@ async def link_text(library: ID, engine: ID, item: ID, ctx: Current) -> Revision
     async with MetaClient(ctx.access.settings.meta_url, user_token=ctx.access._token) as meta:
         metadata = await meta.get(f"/api/v1/meta/items/{item}")
     target = text_target(doc, metadata)
-    return await build_text(ctx, doc, target["format"])
+    return await build(ctx, doc, target["format"])
+
+
+IfGitChanged = Annotated[bool, QueryParam(description=(
+    "仅在 Git 原件变化或旧索引未绑定版本时刷新，未变化时返回原版本。 | "
+    "Refresh only a changed or unbound Git source. Return the same generation if unchanged."
+))]
 
 
 @api.post(
@@ -1440,8 +1449,11 @@ async def link_text(library: ID, engine: ID, item: ID, ctx: Current) -> Revision
     summary="刷新指定版本 | Refresh a generation",
     description="使用当前来源替换指定生效版本。 | Replace the specified active version from the current source.",
 )
-async def refresh(library: ID, engine: ID, item: ID, generation: UUID, ctx: Current) -> Revision:
-    return await build(ctx, document(ctx, library, engine, item), replacing=generation)
+async def refresh(
+    library: ID, engine: ID, item: ID, generation: UUID, ctx: Current, if_git_changed: IfGitChanged = False
+) -> Revision:
+    doc = document(ctx, library, engine, item)
+    return await build(ctx, doc, replacing=generation, if_git_changed=if_git_changed)
 
 
 @api.post(
@@ -1451,13 +1463,13 @@ async def refresh(library: ID, engine: ID, item: ID, generation: UUID, ctx: Curr
     description="使用当前 TXT 或 Markdown 来源替换指定版本。 | Replace a text generation from the current source.",
 )
 async def refresh_text(
-    library: ID, engine: ID, item: ID, generation: UUID, ctx: Current
+    library: ID, engine: ID, item: ID, generation: UUID, ctx: Current, if_git_changed: IfGitChanged = False
 ) -> Revision:
     doc = document(ctx, library, engine, item)
     async with MetaClient(ctx.access.settings.meta_url, user_token=ctx.access._token) as meta:
         metadata = await meta.get(f"/api/v1/meta/items/{item}")
     target = text_target(doc, metadata)
-    return await build_text(ctx, doc, target["format"], replacing=generation)
+    return await build(ctx, doc, target["format"], replacing=generation, if_git_changed=if_git_changed)
 
 
 @api.post(

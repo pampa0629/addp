@@ -251,6 +251,12 @@
             ],
             "title": "Generation"
           },
+          "git_source": {
+            "default": false,
+            "description": "来自 Git 文件 | Source is a Git file",
+            "title": "Git Source",
+            "type": "boolean"
+          },
           "item_id": {
             "title": "Item Id",
             "type": "integer"
@@ -3683,6 +3689,18 @@
               "title": "Generation",
               "type": "string"
             }
+          },
+          {
+            "description": "仅在 Git 原件变化或旧索引未绑定版本时刷新，未变化时返回原版本。 | Refresh only a changed or unbound Git source. Return the same generation if unchanged.",
+            "in": "query",
+            "name": "if_git_changed",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "仅在 Git 原件变化或旧索引未绑定版本时刷新，未变化时返回原版本。 | Refresh only a changed or unbound Git source. Return the same generation if unchanged.",
+              "title": "If Git Changed",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -4273,6 +4291,18 @@
               "format": "uuid",
               "title": "Generation",
               "type": "string"
+            }
+          },
+          {
+            "description": "仅在 Git 原件变化或旧索引未绑定版本时刷新，未变化时返回原版本。 | Refresh only a changed or unbound Git source. Return the same generation if unchanged.",
+            "in": "query",
+            "name": "if_git_changed",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "仅在 Git 原件变化或旧索引未绑定版本时刷新，未变化时返回原版本。 | Refresh only a changed or unbound Git source. Return the same generation if unchanged.",
+              "title": "If Git Changed",
+              "type": "boolean"
             }
           }
         ],

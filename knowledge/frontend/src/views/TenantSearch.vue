@@ -55,7 +55,7 @@ import { Search } from '@element-plus/icons-vue'
 import { createLatestRequestScope } from '@common-ui'
 import { libraries } from '../api/libraries'
 import { tenantCitationPath, tenantHitKey } from '../tenantSearch'
-import { buildSearchPayload } from '../searchFilters'
+import { buildSearchPayload, mergeSearchHits } from '../searchFilters'
 import { invalidatesSearchResults, searchErrorMessage } from '../errorMessages'
 
 const props = defineProps({ libraries: { type: Array, default: () => [] } })
@@ -133,7 +133,8 @@ async function loadMore() {
       limit: 20, cursor: searchCursor.value
     }, options))
     if (!scope.current(ticket)) return
-    hits.value = hits.value.concat(Array.isArray(result?.data) ? result.data : [])
+    if (result?.page?.stale_index) closeCitation()
+    hits.value = mergeSearchHits(hits.value, result)
     searchCursor.value = result?.page?.next_cursor || ''
     if (result?.page?.stale_index) message.value = 'staleIndex'
   } catch (error) {

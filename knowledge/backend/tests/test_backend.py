@@ -1040,6 +1040,8 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((row["engine_id"], row["item_id"], row["name"], row["status"]), (4, 7, "库区 #1.pdf", "active"))
         self.assertEqual((row["directory"], row["directory_name"]), (directory["id"], "资料"))
         self.assertTrue(row["generation"])
+        self.assertFalse(row["git_source"])
+        await self.call(1, "POST", self.path + "/generations/" + row["generation"] + "/refresh?if_git_changed=true", 403)
         self.assertEqual(page.json()["page"], {"limit": 1, "has_more": False, "next_cursor": None})
         self.assertEqual(self.reads, reads)
         await self.call(1, "DELETE", self.library + "/directories/" + directory["id"], 409)
@@ -1639,6 +1641,17 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             cite = generation + "/citations/0"
             await self.call(1, "PUT", self.library + "/readers/2", 204)
             self.allowed.add(2)
+            conditional = generation + "/refresh?if_git_changed=true"
+            reads = self.reads
+            listed = await self.call(1, "GET", self.library + "/documents", 200)
+            self.assertTrue(listed.json()["data"][0]["git_source"])
+            await self.call(2, "POST", conditional, 403)
+            unchanged = await self.call(1, "POST", conditional, 200)
+            self.assertEqual(unchanged.json(), link.json())
+            self.assertEqual(self.reads, reads)
+            self.allowed.remove(1)
+            await self.call(1, "POST", conditional, 403)
+            self.allowed.add(1)
             query = {"query": "Markdown"}
             search = self.library + "/search"
             before = (await self.call(2, "POST", search + "/page", 200, json=query)).json()
@@ -1673,6 +1686,7 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                     changed = await self.call(2, "GET", cite, 409)
                     self.assertEqual(changed.json()["error_code"], "source_version_changed")
                     if stage == "delete":
+                        await self.call(1, "POST", conditional, 409)
                         reader = InternalSourceReader("https://system.invalid")
                         with patch.object(app.state, "source_reader", reader):
                             await self.call(2, "GET", cite, 409)
@@ -1682,7 +1696,20 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             self.allowed.remove(2)
             await self.call(2, "GET", cite, 403)
             await self.call(2, "POST", search, 403, json=query)
-            refresh = await self.call(1, "POST", generation + "/refresh", 200)
+            snapshot = RequestAccess.index_snapshot
+
+            async def moved_between_probe_and_download(access, doc, source_format):
+                commit(b"# Markdown raced")
+                return await snapshot(access, doc, source_format)
+
+            with patch.object(RequestAccess, "index_snapshot", moved_between_probe_and_download):
+                await self.call(1, "POST", conditional, 409)
+            listed = await self.call(1, "GET", self.library + "/documents", 200)
+            self.assertEqual(listed.json()["data"][0]["generation"], link.json()["generation"])
+            commit(b"# Markdown new")
+            refresh = await self.call(1, "POST", conditional, 200)
+            self.assertNotEqual(refresh.json(), link.json())
+            await self.call(1, "POST", conditional, 409)
             await self.call(2, "GET", cite, 403)
             self.allowed.add(2)
             await self.call(2, "GET", cite, 409)
@@ -1690,6 +1717,19 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.call(2, "GET", current, 200)).json()["text"], "# Markdown new")
             refreshed = (await self.call(2, "POST", search, 200, json=query)).json()
             self.assertEqual([hit["text"] for hit in refreshed], ["# Markdown new"])
+            # An index migrated without a trusted Git version must be rebuilt
+            # even if the original bytes match its previous digest.
+            await self.db.execute("UPDATE pdf_generation SET git_blob=NULL WHERE generation=%s", (refresh.json()["generation"],))
+            unbound = (await self.call(2, "POST", search + "/page", 200, json=query)).json()
+            self.assertTrue(unbound["page"]["stale_index"])
+            self.assertEqual(unbound["data"], [])
+            base = path + "/text-generations/" + refresh.json()["generation"]
+            rebound = await self.call(1, "POST", base + "/refresh?if_git_changed=true", 200)
+            self.assertNotEqual(rebound.json(), refresh.json())
+            self.assertEqual((await self.call(2, "POST", search, 200, json=query)).json()[0]["generation"], rebound.json()["generation"])
+            await self.call(2, "GET", current, 409)
+            current = path + "/text-generations/" + rebound.json()["generation"] + "/citations/0"
+            await self.call(2, "GET", current, 200)
             for scope in (search, BASE + "/search"):
                 result = await self.call(2, "POST", scope, 200, json={"query": "old"})
                 self.assertEqual(result.json(), [])
@@ -1819,6 +1859,21 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         await self.call(1, "POST", self.path, 403)
         self.assertFalse(self.sent)
         self.assertFalse(self.index)
+
+    async def test_conditional_pdf_refresh_cleans_retired_index_on_parser_failure(self):
+        # Simulate the Git provider boundary for PDF. Markdown exercises
+        # the same path against a real Git worktree.
+        link = await self.call(1, "POST", self.path, 201)
+        old = self.path + "/generations/" + link.json()["generation"]
+        self.data = b"%PDF-1.4\nMonday"
+        self.fail_parse = True
+        with (
+            patch.object(RequestAccess, "check_source_read", return_value="a" * 40),
+            patch.object(RequestAccess, "index_snapshot", return_value=(self.data, "a" * 40)),
+        ):
+            await self.call(1, "POST", old + "/refresh?if_git_changed=true", 503)
+        self.assertFalse(self.index)
+        await self.call(1, "GET", old + "/citations/0", 403)
 
     async def test_refresh_only_current_generation(self):
         link = await self.call(1, "POST", self.path, 201)
