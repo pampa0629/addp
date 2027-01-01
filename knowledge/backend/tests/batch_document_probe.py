@@ -14,7 +14,7 @@ import psycopg
 from batch_document import prepare_from_executor
 from flow import parse_index_parts
 from batch_store import BatchStore
-from batch_worker import BatchClaim
+from batch_worker import BatchClaim, BatchWorkerConflict
 from protection import ProjectionStore
 from search import SearchIndex
 
@@ -50,6 +50,7 @@ async def main():
                     expected.update(json.loads(line))
                 return line
 
+        publishing = phase in ("stage-publish", "stage-ack-lost", "stage-no-directory")
         staging = phase.startswith("stage")
         index = SearchIndex("https://index.invalid", "synthetic", 0) if staging else None
 
@@ -92,8 +93,16 @@ async def main():
             try:
                 result = await prepare_from_executor(
                     Input(), sys.stdout.buffer, claim, db=db, origin="https://system.invalid", tokens=tokens,
-                    parser=None, protection=ProjectionStore(db, "", None, False), index=index,
+                    parser=None, protection=ProjectionStore(db, "", None, False), index=index, publish=publishing,
                 )
+            except BatchWorkerConflict:
+                if phase == "stage-no-directory" and not operations and await store.get(record.batch) == record:
+                    parse.assert_not_awaited()
+                    return
+                if (phase == "stage-ack-lost" and operations == ["read", "check", "verify", "check", "write", "verify"]
+                        and (await store.get(record.batch)).state == "succeeded"):
+                    return
+                raise
             except httpx.ReadTimeout:
                 if phase == "stage-lost" and operations == ["read", "check", "verify", "check", "write"]:
                     return
@@ -112,11 +121,16 @@ async def main():
                     await index.client.aclose()
         parse.assert_awaited_once()
         expected_ops = ["read", "check", "verify"] + (["check", "write", "verify"] if staging else [])
-        if (phase not in ("prepare", "stage") or operations != expected_ops
+        saved = await store.get(record.batch)
+        if publishing:
+            if saved.state != "succeeded" or saved.item_states[key] != "succeeded":
+                raise AssertionError("publication acknowledged before commit")
+        elif saved != record:
+            raise AssertionError("unexpected item transition")
+        if (phase not in ("prepare", "stage", "stage-publish") or operations != expected_ops
                 or result.document.key != (7, 1, 4, 9007199254740993)
                 or result.parts[0]["text"] != "synthetic text"
-                or result.parts[0]["location"]["line_start"] != 1
-                or await store.get(record.batch) != record):
+                or result.parts[0]["location"]["line_start"] != 1):
             raise AssertionError("invalid document handoff")
 
 
