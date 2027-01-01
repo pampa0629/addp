@@ -13,6 +13,7 @@ from uuid import uuid4
 import httpx
 import psycopg
 from main import app
+from migrations import migrate_database
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
@@ -85,6 +86,15 @@ class TestRegistration(unittest.IsolatedAsyncioTestCase):
                 self.fail("missing schema was advertised")
         self.assertFalse(requests)
         await db.execute(Path("schema.sql").read_text())
+        # The original tables alone cannot support paged search. Registration
+        # must fail before contacting System, without installing missing tables.
+        with self.assertRaisesRegex(psycopg.errors.UndefinedTable, "knowledge_search_cursor"):
+            async with app.router.lifespan_context(app):
+                self.fail("schema without cursor storage was advertised")
+        self.assertFalse(requests)
+        listener.assert_not_awaited()
+        with psycopg.connect(TEST_DSN) as owner:
+            migrate_database(owner, schema=schema)
         async with app.router.lifespan_context(app):
             await asyncio.wait_for(registered.wait(), timeout=3)
             listener.assert_awaited_once_with("127.0.0.1", 8196)
