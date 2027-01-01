@@ -71,11 +71,11 @@ class TestLeasedDocument(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sha256(first).hexdigest(), digest)
         return [{"text": self.text, "location": {"page": 1, "type": "pdf", "source_hash": digest}}]
 
-    async def prepare(self, raw=None):
+    async def prepare(self, raw=None, *, index=None):
         return await prepare_batch_document(
             json.dumps(self.input).encode() if raw is None else raw, self.claim, db=self.db,
             origin="https://system.invalid", tokens=self.tokens, require_current=self.guard,
-            parser=self.parser, protection=self.protection,
+            parser=self.parser, protection=self.protection, index=index,
         )
 
     def enable_masking(self):
@@ -136,6 +136,54 @@ class TestLeasedDocument(unittest.IsolatedAsyncioTestCase):
             PARSER_VERSION, NORMALIZATION_PROFILE,
         )
         self.protection.lock_current.assert_awaited_once_with(7, result.protection_binding)
+
+    async def test_writer_requires_bound_generation_before_read(self):
+        index = AsyncMock()
+        for change in ({}, {"generation": None}, {"generation": "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"},
+                       {"generation": "00000000-0000-0000-0000-000000000000"}):
+            with self.subTest(change=change), self.assertRaises(PermissionError):
+                await self.prepare(json.dumps(self.input | change).encode(), index=index)
+        self.input["generation"] = str(uuid4())
+        with self.assertRaises(PermissionError):
+            await self.prepare()
+        self.assertFalse(self.operations)
+        index.write.assert_not_awaited()
+
+    async def test_only_protected_text_staged_and_projection_rechecked_after_write(self):
+        self.enable_masking()
+        generation = uuid4()
+        self.input["generation"] = str(generation)
+        index = AsyncMock()
+        receipt = AsyncMock()
+        receipt.reserve.return_value = True
+        async def write(doc, version, parts, vectors, *, submitted):
+            self.assertEqual(version, generation)
+            self.assertIsNone(vectors)
+            self.assertEqual(parts[0]["text"], "synthetic 136****4499")
+            await submitted(0, "2027-01-01T00:00:00Z")
+            self.protection.lock_current.side_effect = PermissionError("projection changed")
+        index.write.side_effect = write
+        with patch("batch_document.Delivery", return_value=receipt) as factory:
+            with self.assertRaisesRegex(PermissionError, "projection changed"):
+                await self.prepare(index=index)
+        factory.assert_called_once_with(self.db, index, generation, "write")
+        receipt.submitted.assert_awaited_once()
+        self.assertEqual(self.operations, ["read", "check", "verify", "check", "verify"])
+        receipt.reject.assert_awaited_once_with(index.write.await_args.args[0], unresolved=True)
+
+    async def test_cancel_after_reserving_delivery_stops_dispatch(self):
+        self.input["generation"] = str(uuid4())
+        index = AsyncMock()
+        receipt = AsyncMock()
+        async def cancel(doc):
+            self.store.get.return_value = request_cancel(self.claim.record)
+            return True
+        receipt.reserve.side_effect = cancel
+        with patch("batch_document.Delivery", return_value=receipt):
+            with self.assertRaises(BatchWorkerConflict):
+                await self.prepare(index=index)
+        index.write.assert_not_awaited()
+        receipt.reject.assert_awaited_once_with(receipt.reserve.await_args.args[0], unresolved=False)
 
     async def test_markdown_uses_existing_line_parser(self):
         self.configure("markdown", b"# heading\n\nsecond")

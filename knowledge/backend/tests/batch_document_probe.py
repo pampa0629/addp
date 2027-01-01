@@ -1,4 +1,4 @@
-"""Go executor PostgreSQL probe. Only System transport and live protection are replaced."""
+"""Go executor PostgreSQL probe. Synthetic System and index HTTP, protection disabled."""
 
 import asyncio
 import json
@@ -16,6 +16,7 @@ from flow import parse_index_parts
 from batch_store import BatchStore
 from batch_worker import BatchClaim
 from protection import ProjectionStore
+from search import SearchIndex
 
 
 async def main():
@@ -49,7 +50,27 @@ async def main():
                     expected.update(json.loads(line))
                 return line
 
+        staging = phase.startswith("stage")
+        index = SearchIndex("https://index.invalid", "synthetic", 0) if staging else None
+
         def system(request):
+            if request.url.host == "index.invalid":
+                generation = expected["generation"]
+                identity = {"type": "documentAdditionOrUpdate", "indexUid": "knowledge_pdf",
+                            "customMetadata": generation, "enqueuedAt": "2027-01-01T00:00:00.123456789Z"}
+                if request.method == "POST" and request.url.path == "/indexes/knowledge_pdf/documents":
+                    part, = json.loads(request.content)
+                    if (part["text"] != "synthetic text" or part["generation"] != UUID(generation).hex
+                            or part["_vectors"] != {"pdf": None} or request.url.params["customMetadata"] != generation):
+                        raise AssertionError("wrong staged document")
+                    operations.append("write")
+                    return httpx.Response(202, json={**identity, "taskUid": 0})
+                if request.method != "GET" or request.url.path != "/tasks/0":
+                    raise AssertionError("unexpected index operation")
+                if phase == "stage-lost":
+                    raise httpx.ReadTimeout("unconfirmed write")
+                return httpx.Response(200, json={**identity, "uid": 0, "status": "succeeded"})
+
             body = json.loads(request.content)
             if (body["item_id"] != 9007199254740993 or body["batch_id"] != batch
                     or body["lease_token"] != expected["lease_token"]
@@ -59,6 +80,8 @@ async def main():
             operations.append(body["operation"])
             if body["operation"] == "read":
                 return httpx.Response(200, content=b"synthetic text", headers={"Content-Type": "application/octet-stream"})
+            if phase == "stage-denied" and "write" in operations and body["operation"] == "verify":
+                return httpx.Response(403)
             return httpx.Response(204)
 
         with (
@@ -69,15 +92,27 @@ async def main():
             try:
                 result = await prepare_from_executor(
                     Input(), sys.stdout.buffer, claim, db=db, origin="https://system.invalid", tokens=tokens,
-                    parser=None, protection=ProjectionStore(db, "", None, False),
+                    parser=None, protection=ProjectionStore(db, "", None, False), index=index,
                 )
+            except httpx.ReadTimeout:
+                if phase == "stage-lost" and operations == ["read", "check", "verify", "check", "write"]:
+                    return
+                raise
             except PermissionError:
+                if phase == "stage-expired" and operations == ["read", "check", "verify", "check", "write"]:
+                    return
+                if phase == "stage-denied" and operations == ["read", "check", "verify", "check", "write", "verify"]:
+                    return
                 if phase == "stop-after-read" and operations == ["read"] and await store.get(record.batch) == record:
                     parse.assert_not_awaited()
                     return
                 raise
+            finally:
+                if index:
+                    await index.client.aclose()
         parse.assert_awaited_once()
-        if (phase != "prepare" or operations != ["read", "check", "verify"]
+        expected_ops = ["read", "check", "verify"] + (["check", "write", "verify"] if staging else [])
+        if (phase not in ("prepare", "stage") or operations != expected_ops
                 or result.document.key != (7, 1, 4, 9007199254740993)
                 or result.parts[0]["text"] != "synthetic text"
                 or result.parts[0]["location"]["line_start"] != 1
