@@ -162,7 +162,7 @@ func (p Processor) Process(ctx context.Context, input input) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
-		if found && identity.examined && !metaattr.SameItemFormat(existing.Attributes, attrs) {
+		if found && (metaattr.GitBlobChanged(existing.Attributes, attrs) || (identity.examined && !metaattr.SameItemFormat(existing.Attributes, attrs))) {
 			metaattr.ClearContentDerivedAttributes(attrs)
 			metaattr.ClearContentDerivedAttributes(input.Detected.Attributes)
 			input.Detected.Fields = nil

@@ -42,12 +42,14 @@ export const dataExplorerAPI = {
       params: { locator }
     })
   },
-  deepScanNode(engineId, locator) {
+  deepScanNode(engineId, locator, engineType) {
     return client.post('/meta/scan/run/manual', {
       engine_id: engineId,
       targets: [locator],
       scan_depth: 'deep',
-      force: true,
+      // Git compares pinned tree and blob IDs. Meta's explicit forced scan
+      // remains available when every unchanged file must be reprocessed.
+      force: engineType !== 'git',
       source: 'manager'
     })
   },

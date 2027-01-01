@@ -52,6 +52,12 @@ func scanFilePathsWithCatalogPaths(
 	if !ok {
 		return scanflow.DispatchResult{}, fmt.Errorf("engine %s does not implement ContentReadableProvider", resource.EngineType)
 	}
+	var snapshot *gitSnapshot
+	if resource.EngineType == "git" && !scanresource.DirectDirectoryRefresh(ctx) && scanresource.MetadataRefreshScope(ctx) == nil {
+		snapshot = &gitSnapshot{EngineCatalogProvider: catalogProvider, runtime: runtime, tenant: tenantID, depth: scanDepth, force: force, objects: map[string]string{}, reused: map[string]bool{}}
+		catalogProvider = snapshot
+		contentReader = gitSnapshotReader{contentReader, snapshot}
+	}
 	contentReader = scanresource.BoundRefreshReader(ctx, resource, contentReader)
 
 	connInfo := plugin.ConnectionInfo(resource.ConnectionInfo)
@@ -97,6 +103,13 @@ func scanFilePathsWithCatalogPaths(
 
 		if directory.listingErr != nil {
 			failures.Add(rootPath, directory.listingErr)
+			continue
+		}
+
+		if snapshot != nil && snapshot.reused[rootKey] {
+			if reporter != nil {
+				reporter.Advance(rootPath, i+1, len(resolvedPaths), map[string]interface{}{"items": 0, "unchanged": true})
+			}
 			continue
 		}
 

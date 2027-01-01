@@ -70,6 +70,7 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 	if d.lakeRoot {
 		return 0, scanflow.ExtractionCounts{}, lakeConflict(ctx, s.repo, tenantID, resource.ID, dirPath)
 	}
+	snapshot, _ := catalogProvider.(*gitSnapshot)
 	files, subdirs, ignoredEntries := d.files, d.subdirs, d.ignored
 
 	totalItems := 0
@@ -104,7 +105,7 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 	scannedItemFullNames := make(map[string]bool)
 	scannedSubdirFullNames := make(map[string]bool)
 	reconcileScannedDirectory := func() {
-		if !force || failures.Err() != nil {
+		if (!force && (snapshot == nil || gitRefIndex(catalogPath) < 0)) || failures.Err() != nil || ctx.Err() != nil {
 			return
 		}
 		if err := s.repo.SoftDeleteItemsByNodeExceptFullNames(parentNode.ID, scannedItemFullNames); err != nil {
@@ -196,6 +197,9 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 		workerCount = scanFileItemConcurrency
 	}
 	fileResults := scanFileItems(ctx, remainingFiles, workerCount, func(scanCtx context.Context, file metaitem.StorageFileRef) fileSingleItemScanResult {
+		if snapshot != nil {
+			file.GitBlobID = snapshot.objects[catalogPathKey(file.EngineCatalogPath)]
+		}
 		plan.progress.Operation("saving", file.Path)
 		fullName, persisted, fileExtractionStats, fileErr := s.scanSingleFileItem(fileSingleItemScanInput{
 			ctx:           scanCtx,
@@ -247,6 +251,9 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 		subdirAttrs := scanresource.FileDirectoryNodeAttributesWithCatalogPath(subdir.Path, subdir.EngineCatalogPath)
 		subdirFullName := metapath.JoinFSPath(parentNode.FullName, subdirName)
 		scannedSubdirFullNames[subdirFullName] = true
+		if snapshot != nil && snapshot.reused[catalogPathKey(subdir.EngineCatalogPath)] {
+			continue
+		}
 		nodeType := "dir"
 		if len(subdir.EngineCatalogPath.Segments) > 1 {
 			nodeType = subdir.EngineCatalogPath.Segments[len(subdir.EngineCatalogPath.Segments)-1].Term
@@ -289,6 +296,12 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 		totalItems += items
 	}
 
+	if err := ctx.Err(); err != nil {
+		return totalItems, extractionStats, err
+	}
 	reconcileScannedDirectory()
+	if snapshot != nil && failures.Err() == nil {
+		snapshot.checkpoint(parentNode, d)
+	}
 	return totalItems, extractionStats, failures.Err()
 }

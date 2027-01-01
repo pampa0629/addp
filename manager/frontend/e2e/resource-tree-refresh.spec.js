@@ -41,6 +41,22 @@ for (const [locale, label, completedDepth] of [['zh-cn', '深度扫描', '深度
   })
 }
 
+test('requests incremental deep scanning for Git nodes only', async ({ page }) => {
+  const engine = { ...TIDB_ENGINE, name: 'Git demo', engine_type: 'git' }
+  const locator = 'addp://engine/25/path/team/repo/main/doc?type=dir&node_id=378'
+  const root = 'addp://engine/25/path/?type=service&node_id=377'
+  const node = { id: locator, locator, type: 'dir', label: 'doc', hasChildren: true, children: [] }
+  const tree = { id: root, locator: root, type: 'service', label: engine.name, hasChildren: true, children: [node] }
+  const backend = await installMockBackend(page, { engine, tree, node, executionStatus: 'running' })
+  await page.goto('/data-explorer')
+  await treeNodeContent(page, engine.name).click()
+  await treeNodeContent(page, 'doc').click()
+  await page.getByRole('button', { name: '深度扫描', exact: true }).click()
+  await expect.poll(() => backend.deepScanRequests).toEqual([{
+    engine_id: engine.id, targets: [locator], scan_depth: 'deep', force: false, source: 'manager'
+  }])
+})
+
 test('keeps the new selection when a node deep scan finishes', async ({ page }) => {
   const backend = await installMockBackend(page, { executionStatus: 'running' })
   await page.goto('/data-explorer')
@@ -263,10 +279,10 @@ async function installMockBackend(page, options = {}) {
       return fulfillJSON(route, managerAuthContext)
     }
     if (path === '/api/v1/manager/engines') {
-      return fulfillJSON(route, { data: [TIDB_ENGINE] })
+      return fulfillJSON(route, { data: [options.engine || TIDB_ENGINE] })
     }
     if (path === `/api/v1/meta/resource-tree/${TIDB_ENGINE.id}`) {
-      return fulfillJSON(route, shallowTree())
+      return fulfillJSON(route, options.tree || shallowTree())
     }
     if (path === `/api/v1/manager/engines/${TIDB_ENGINE.id}/items/refresh` && request.method() === 'POST') {
       state.itemRefreshRequests.push(url.searchParams.get('locator') || '')
@@ -320,6 +336,7 @@ async function installMockBackend(page, options = {}) {
     if (path === `/api/v1/meta/resource-tree/${TIDB_ENGINE.id}/node`) {
       const locator = url.searchParams.get('locator') || ''
       state.childRequests.push(locator)
+      if (options.tree) return fulfillJSON(route, locator === options.node.locator ? options.node : options.tree)
       if (locator === BUSINESS_LOCATOR && state.holdNodeReload && state.deepScanRequests.length && state.executionStatus === 'success') {
         await new Promise(resolve => { state.releaseNodeReload = resolve })
       }

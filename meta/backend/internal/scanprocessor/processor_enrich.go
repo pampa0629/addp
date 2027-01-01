@@ -137,12 +137,16 @@ func (p Processor) extractDeepContent(ctx context.Context, input *input, attrs m
 		}
 		p.warnPath("计算内容指纹失败", input.PhysicalPath, err)
 	} else {
-		// A known item starts with the previous scan's size. Only replace it
-		// when the hashed stream covers the whole item, not just a primary
-		// file with related components (e.g. an OBJ with textures).
-		if input.ExistingItemID != 0 && len(input.Detected.RefList) == 0 {
+		// Known items start with old sizes and GitLab trees omit blob sizes.
+		// Replace the size only if the stream covers the whole item.
+		// An OBJ with textures, for example, includes the texture sizes.
+		if (input.ExistingItemID != 0 || input.Resource.EngineType == "git") && len(input.Detected.RefList) == 0 {
 			input.SizeBytes = version.SizeBytes
 			metaattr.SetStorage(attrs, "total_size", version.SizeBytes)
+		}
+		// Exact item refresh reads the live ref, outside the directory snapshot.
+		if input.ExistingItemID != 0 && input.Resource.EngineType == "git" && commonJSON.String(attrs, "storage", "content_hash") != version.SHA256 {
+			delete(metaattr.Section(attrs, "storage"), "git_blob")
 		}
 		setStorageContentHash(attrs, version.SHA256)
 		if input.Detected.Format == "smwu" && input.Resource.EngineType == "nfs" {

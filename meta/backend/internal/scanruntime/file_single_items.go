@@ -6,7 +6,9 @@ import (
 
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
+	commonJSON "github.com/addp/common/jsonmap"
 	commonModels "github.com/addp/common/models"
+	"github.com/addp/common/resourcetree"
 	"github.com/addp/meta/internal/metaitem"
 	"github.com/addp/meta/internal/metapath"
 	"github.com/addp/meta/internal/models"
@@ -48,7 +50,14 @@ func (s *FilesystemCatalogRuntime) scanSingleFileItem(input fileSingleItemScanIn
 	if findErr != nil {
 		s.log.Warn("查询文件对象失败", "path", input.file.Path, "error", findErr)
 	}
-	if itemExists && !input.force && !fileItemNeedsScan(existingItem, input.file, input.isDeepScan) {
+	if itemExists && !input.force && input.resource.EngineType == "git" {
+		path, ok := resourcetree.CatalogPathFromAttributes(existingItem.Attributes)
+		if ok && existingItem.NodeID == input.parentNode.ID && catalogPathKey(*path) == catalogPathKey(input.file.EngineCatalogPath) &&
+			input.file.GitBlobID != "" && commonJSON.String(existingItem.Attributes, "storage", "git_blob") == input.file.GitBlobID &&
+			(!input.isDeepScan || existingItem.ScannedDepth == models.ScannedDepthDeep) {
+			return fullName, true, scanflow.ExtractionCounts{}, nil
+		}
+	} else if itemExists && !input.force && !fileItemNeedsScan(existingItem, input.file, input.isDeepScan) {
 		if s.indexer != nil {
 			s.indexer.IndexTechnicalMetadata(input.ctx, input.resource, input.tenantID, input.parentNode, existingItem)
 		}
