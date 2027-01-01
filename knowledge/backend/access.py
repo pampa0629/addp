@@ -422,27 +422,27 @@ class RequestAccess:
         """
         if self.protection is None or not self.protection.enabled:
             return
+        if doc.tenant != self.user.tenant_id:
+            raise PermissionError("protected generation tenant mismatch")
         await self.protection.sync(self.user.tenant_id)
         fingerprint = await self.source_identity(doc)
-        binding = await (
-            await self.db.execute(
-                "SELECT projection_id,protection_revision FROM knowledge_generation_protection "
-                "WHERE generation=%s",
-                (generation,),
-            )
-        ).fetchone()
-        current = await (
-            await self.db.execute(
-                "SELECT projection_id,revision,state,expires_at FROM knowledge_protection_projection "
-                "WHERE tenant=%s AND fingerprint=%s",
-                (self.user.tenant_id, fingerprint),
-            )
-        ).fetchone()
-        if not binding or not current:
+        # Read the published binding and current local projection in one
+        # snapshot, scoped to this exact active document and tenant.
+        row = await (await self.db.execute(
+            """SELECT b.projection_id, b.protection_revision, b.text_snapshot_hash,
+                      p.projection_id, p.revision, p.source_snapshot_hash, p.state, p.expires_at
+               FROM pdf_generation g
+               JOIN knowledge_generation_protection b ON b.generation=g.generation
+               JOIN knowledge_protection_projection p ON p.tenant=g.tenant AND p.fingerprint=%s
+               WHERE g.tenant=%s AND g.library=%s AND g.engine=%s AND g.item=%s
+                 AND g.generation=%s AND g.state='active'""",
+            (fingerprint, *doc.key, generation),
+        )).fetchone()
+        if not row:
             raise PermissionError("protected generation projection is missing")
-        projection_id, revision = binding
-        current_id, current_revision, state, expires_at = current
-        if current_id != projection_id or current_revision != revision or state != "active":
+        projection_id, revision, snapshot, current_id, current_revision, current_snapshot, state, expires_at = row
+        if (current_id != projection_id or current_revision != revision or state != "active"
+                or not snapshot or current_snapshot != snapshot):
             raise PermissionError("protected generation projection is stale")
         if expires_at is not None:
             if isinstance(expires_at, str):

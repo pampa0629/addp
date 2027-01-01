@@ -136,10 +136,9 @@ class TestProtectedLibrarySearchContract(unittest.IsolatedAsyncioTestCase):
 
         class Database:
             async def execute(self, statement, params=()):
-                if statement.startswith("SELECT projection_id,protection_revision"):
-                    return _Result(("published", "r1"))
-                if statement.startswith("SELECT projection_id,revision,state,expires_at"):
-                    return _Result(("published", "r2", "active", None))
+                if "JOIN knowledge_generation_protection" in statement:
+                    return _Result(("published", "r1", "snapshot", "published", "r2", "snapshot",
+                                    "active", None))
                 raise AssertionError(statement)
 
         actor = AuthorizationContext(principal_id=11, tenant_id=1, tenant_membership_id=21)
@@ -168,10 +167,9 @@ class TestProtectedLibrarySearchContract(unittest.IsolatedAsyncioTestCase):
 
         class Database:
             async def execute(self, statement, params=()):
-                if statement.startswith("SELECT projection_id,protection_revision"):
-                    return _Result(("published", "r1"))
-                if statement.startswith("SELECT projection_id,revision,state,expires_at"):
-                    return _Result(("published", "r1", "active", datetime.now(UTC) - timedelta(seconds=1)))
+                if "JOIN knowledge_generation_protection" in statement:
+                    return _Result(("published", "r1", "snapshot", "published", "r1", "snapshot",
+                                    "active", datetime.now(UTC) - timedelta(seconds=1)))
                 raise AssertionError(statement)
 
         actor = AuthorizationContext(principal_id=11, tenant_id=1, tenant_membership_id=21)

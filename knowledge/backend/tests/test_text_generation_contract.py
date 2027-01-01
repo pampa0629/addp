@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import AsyncMock
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from uuid import UUID
@@ -180,6 +181,19 @@ class TestTextGenerationContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.service.search(self.access, self.doc, "first", allowed_formats=("text",)), [])
         with self.assertRaises(PermissionError):
             await self.service.open_text(self.access, hits[0].citation)
+
+    async def test_projection_withdrawn_after_loading_blocks_single_search_and_text_citation(self):
+        access = _ProtectedAccess()
+        await self.service.link_text(access, self.doc, "text")
+        hits = await self.service.search(access, self.doc, "first", allowed_formats=("text",))
+        for operation in ("search", "citation"):
+            with self.subTest(operation=operation):
+                access.require_protected_generation = AsyncMock(side_effect=[None, PermissionError("released")])
+                with self.assertRaisesRegex(PermissionError, "released"):
+                    if operation == "search":
+                        await self.service.search(access, self.doc, "first", allowed_formats=("text",))
+                    else:
+                        await self.service.open_text(access, hits[0].citation)
 
     async def test_protected_text_citation_reapplies_read_projection(self):
         self.access = _ProtectedAccess()

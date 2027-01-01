@@ -257,7 +257,7 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await (await self.db.execute(query)).fetchone(), ("editor",))
         self.assertEqual(await (await self.db.execute("SELECT state FROM pdf_generation")).fetchone(), ("active",))
 
-    async def test_publication_rejects_projection_change_after_index_write(self):
+    async def seed_pdf_projection(self):
         await self.db.execute(Path("migrations/000003_security_protection_projection.sql").read_text())
         snapshot = snapshot_hash("Friday", False, PARSER_VERSION, NORMALIZATION_PROFILE)
         payload = {
@@ -269,6 +269,35 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             "(tenant,fingerprint,projection_id,revision,state,source_snapshot_hash,payload) "
             "VALUES (1,%s,'p','r1','active',%s,%s)", (item()["fingerprint"], snapshot, json.dumps(payload)),
         )
+        self.enterContext(patch.object(app.state, "settings", replace(app.state.settings, security_enabled=True)))
+        self.enterContext(patch.object(ProjectionStore, "sync", AsyncMock()))
+
+    async def test_delivery_rejects_new_snapshot_under_unchanged_projection_id_and_revision(self):
+        await self.seed_pdf_projection()
+        await self.call(1, "POST", self.path, 201)
+        reads = self.reads
+
+        async def visible(expected):
+            docs = await self.call(1, "GET", self.library + "/documents", 200)
+            hits = await self.call(1, "POST", self.library + "/search", 200, json={"query": "Friday"})
+            with self.subTest(endpoint="documents", expected=expected):
+                self.assertEqual(len(docs.json()["data"]), expected)
+            with self.subTest(endpoint="library_search", expected=expected):
+                self.assertEqual(len(hits.json()), expected)
+            self.assertEqual(self.reads, reads)
+
+        await visible(1)
+        changed = snapshot_hash("Saturday", False, PARSER_VERSION, NORMALIZATION_PROFILE)
+        await self.db.execute(
+            "UPDATE knowledge_protection_projection SET source_snapshot_hash=%s,"
+            "payload=jsonb_set(payload,'{source_snapshot_hash}',to_jsonb(%s::text))", (changed, changed),
+        )
+        await visible(0)
+        await self.call(1, "POST", self.path + "/search", 403, json={"query": "Friday"})
+
+    async def test_publication_rejects_projection_change_after_index_write(self):
+        await self.seed_pdf_projection()
+        snapshot = snapshot_hash("Friday", False, PARSER_VERSION, NORMALIZATION_PROFILE)
         original = Knowledge._require
 
         async def tighten(service, *args, **kwargs):
@@ -276,31 +305,29 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             if self.index:
                 await self.db.execute(change)
 
-        settings = replace(app.state.settings, security_enabled=True)
-        with patch.object(app.state, "settings", settings), patch.object(ProjectionStore, "sync", AsyncMock()):
-            for change in (
-                "UPDATE knowledge_protection_projection SET revision='r2'",
-                "UPDATE knowledge_protection_projection SET state='releasing'",
-                "UPDATE knowledge_protection_projection SET expires_at=clock_timestamp()",
-                "UPDATE knowledge_protection_projection SET source_snapshot_hash='different'",
-            ):
-                with self.subTest(change=change), patch.object(Knowledge, "_require", tighten):
-                    await self.call(1, "POST", self.path, 403)
-                    self.assertFalse(self.index)
-                    self.assertFalse(await (await self.db.execute(
-                        "SELECT generation FROM knowledge_generation_protection"
-                    )).fetchall())
-                    self.assertFalse(await (await self.db.execute(
-                        "SELECT generation FROM pdf_generation WHERE state='active' OR parts IS NOT NULL"
-                    )).fetchall())
-                await self.db.execute(
-                    "UPDATE knowledge_protection_projection SET revision='r1',state='active',"
-                    "expires_at=NULL,source_snapshot_hash=%s", (snapshot,),
-                )
-            await self.call(1, "POST", self.path, 201)
-            self.assertEqual(await (await self.db.execute(
-                "SELECT protection_revision FROM knowledge_generation_protection"
-            )).fetchall(), [("r1",)])
+        for change in (
+            "UPDATE knowledge_protection_projection SET revision='r2'",
+            "UPDATE knowledge_protection_projection SET state='releasing'",
+            "UPDATE knowledge_protection_projection SET expires_at=clock_timestamp()",
+            "UPDATE knowledge_protection_projection SET source_snapshot_hash='different'",
+        ):
+            with self.subTest(change=change), patch.object(Knowledge, "_require", tighten):
+                await self.call(1, "POST", self.path, 403)
+                self.assertFalse(self.index)
+                self.assertFalse(await (await self.db.execute(
+                    "SELECT generation FROM knowledge_generation_protection"
+                )).fetchall())
+                self.assertFalse(await (await self.db.execute(
+                    "SELECT generation FROM pdf_generation WHERE state='active' OR parts IS NOT NULL"
+                )).fetchall())
+            await self.db.execute(
+                "UPDATE knowledge_protection_projection SET revision='r1',state='active',"
+                "expires_at=NULL,source_snapshot_hash=%s", (snapshot,),
+            )
+        await self.call(1, "POST", self.path, 201)
+        self.assertEqual(await (await self.db.execute(
+            "SELECT protection_revision FROM knowledge_generation_protection"
+        )).fetchall(), [("r1",)])
 
     async def test_failed_generation_is_recorded_and_can_retry(self):
         self.fail_parse = True
