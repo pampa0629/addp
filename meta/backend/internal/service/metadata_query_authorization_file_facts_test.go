@@ -81,16 +81,7 @@ func seedFileAuthorizationFacts(t *testing.T, db *gorm.DB, engineID uint, format
 
 func exerciseFileAuthorizationFacts(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	t.Run("legacy Runtime table resolves storage type from the same-tenant engine row", func(t *testing.T) {
-		if err := db.Exec("ATTACH DATABASE ':memory:' AS system").Error; err != nil {
-			t.Fatal(err)
-		}
-		if err := db.Exec(`CREATE TABLE system.engines (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, engine_type TEXT NOT NULL)`).Error; err != nil {
-			t.Fatal(err)
-		}
-		if err := db.Exec(`INSERT INTO system.engines (id, tenant_id, engine_type) VALUES (8128, 7, 'nfs'), (8127, 8, 'ftp')`).Error; err != nil {
-			t.Fatal(err)
-		}
+	t.Run("legacy Runtime table resolves storage type through the same-tenant engine resolver", func(t *testing.T) {
 		item := seedFileAuthorizationFacts(t, db, 8128, "well_log_las")
 		item.Name, item.FullName = "well-log-legacy.las", "models/well-log-legacy.las"
 		item.Fingerprint = commonModels.GenerateItemFingerprint(item.EngineID, item.FullName)
