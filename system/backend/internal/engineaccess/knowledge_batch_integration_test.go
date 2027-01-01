@@ -3,11 +3,13 @@ package engineaccess
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	commonapi "github.com/addp/common/api"
 	shared "github.com/addp/common/authorization"
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
@@ -20,7 +22,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func exerciseKnowledgeBatch(t *testing.T, db *gorm.DB, source *Service, ctx context.Context, actor Actor, reader userProvenance, credential string, path plugin.EngineCatalogPath, facts *authorizationfacts.AuthorizationFacts) {
+func exerciseKnowledgeBatch(t *testing.T, db *gorm.DB, source *Service, ctx context.Context, actor Actor, reader userProvenance, path plugin.EngineCatalogPath, facts *authorizationfacts.AuthorizationFacts) {
 	t.Run("Knowledge exact document execution authorization", func(t *testing.T) {
 		decoder := source.executionEngineSnapshot
 		source.WithExecutionEngineSnapshot(func(e *models.Engine) (*models.Engine, error) {
@@ -49,7 +51,9 @@ func exerciseKnowledgeBatch(t *testing.T, db *gorm.DB, source *Service, ctx cont
 		if err := execution.CreatePending(ctx, db, job); err != nil {
 			t.Fatal(err)
 		}
-		issue := iam.IssueKnowledgeInput{SourceAccessToken: credential, ExecutionID: uuid.MustParse(job.ExecutionID)}
+		// Use a dedicated session so logout cannot affect the other source-read cases.
+		session, tokens := issueGrantTenantSession(t, repo, reader.PrincipalID, reader.MembershipID)
+		issue := iam.IssueKnowledgeInput{SourceAccessToken: session.AccessToken, ExecutionID: uuid.MustParse(job.ExecutionID)}
 		denyIssue := func() {
 			t.Helper()
 			if got, err := service.Issue(ctx, issue); got != nil || err == nil {
@@ -94,12 +98,24 @@ func exerciseKnowledgeBatch(t *testing.T, db *gorm.DB, source *Service, ctx cont
 		if err := execution.AttachPendingAuthorization(ctx, db, identity, execution.PendingAuthorization{ID: issued.ID, ExpiresAt: issued.ExpiresAt, ActorPrincipalID: reader.PrincipalID, ActorTenantMembershipID: reader.MembershipID, IssuedAuthorizationVersion: principal.AuthorizationVersion}); err != nil {
 			t.Fatal(err)
 		}
+		logout, err := iam.NewLogoutService(repo, tokens)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := logout.LogoutBrowserSession(ctx, iam.LogoutBrowserSessionInput{AccessToken: session.AccessToken, RefreshToken: session.RefreshToken}); err != nil {
+			t.Fatal(err)
+		}
+		auth, err := iam.NewAuthContextService(repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := auth.ResolveUserAccessToken(ctx, session.AccessToken); got != nil || !errors.Is(err, commonapi.ErrUnauthorized) {
+			t.Fatal("logged-out browser must lose access", err)
+		}
+		// A sealed offline grant has its own lifetime, but still requires current rights.
 		_, lease, err := execution.ClaimPending(ctx, db, identity, execution.ClaimOptions{Module: "knowledge", TaskType: execution.TaskTypeKnowledgeBatchIndex, WorkerID: "knowledge-fixture", LeaseDuration: time.Minute, RequireAuthorization: true}, nil)
 		if err != nil || lease == nil {
 			t.Fatal("claim exact object", err)
-		}
-		if err := execution.RenewLeaseBefore(ctx, db, *lease, time.Minute, &issued.ExpiresAt); err != nil {
-			t.Fatal("renew authorized attempt", err)
 		}
 		var runtimeID int64
 		if err := db.Raw("SELECT id FROM system.service_principals WHERE name='addp-knowledge'").Scan(&runtimeID).Error; err != nil || runtimeID == 0 {
@@ -118,6 +134,9 @@ func exerciseKnowledgeBatch(t *testing.T, db *gorm.DB, source *Service, ctx cont
 		check.Phase = "check"
 		if got, err := service.Authorize(ctx, check); err != nil || got.Engine != nil || got.Document == nil || *got.Document != entry {
 			t.Fatal("non-opening check", err)
+		}
+		if err := execution.RenewLeaseBefore(ctx, db, *lease, time.Minute, &issued.ExpiresAt); err != nil {
+			t.Fatal("renew authorized attempt", err)
 		}
 		if got, err := service.Authorize(ctx, input); err != nil || got.Engine == nil || got.Engine.ID != entry.EngineID || *got.Document != entry {
 			t.Fatal("authorized open", err)
@@ -176,6 +195,7 @@ func exerciseKnowledgeBatch(t *testing.T, db *gorm.DB, source *Service, ctx cont
 			key         any
 		}{
 			{"expired lease", expireLease, job.ExecutionID},
+			{"engine version", "UPDATE system.engines SET version=version+1 WHERE id=?", entry.EngineID},
 			{"authorization version", "UPDATE system.principals SET authorization_version=authorization_version+1 WHERE id=?", reader.PrincipalID},
 			{"revoked authorization", revoke, issued.ID},
 		} {
@@ -203,6 +223,29 @@ func exerciseKnowledgeBatch(t *testing.T, db *gorm.DB, source *Service, ctx cont
 		}
 		verify, deliver := input, input
 		verify.Phase, deliver.Phase = "verify", "deliver"
+		t.Run("cancel between open and delivery", func(t *testing.T) {
+			// Roll back this branch so Grant withdrawal below is tested with a live lease.
+			tx := db.Begin()
+			defer tx.Rollback()
+			local := iam.NewKnowledgeAuthorizationService(iam.NewRepository(tx), source.PrepareKnowledgeSourceRead)
+			if got, err := local.Authorize(ctx, input); err != nil || got == nil || got.Engine == nil {
+				t.Fatal("open before cancellation", err)
+			}
+			if err := execution.CompleteWithLease(ctx, tx, *lease, execution.ExecutionStatusCancelled, nil); err != nil {
+				t.Fatal(err)
+			}
+			for _, phase := range []iam.KnowledgeAccess{check, input, verify, deliver} {
+				if got, err := local.Authorize(ctx, phase); got != nil || !errors.Is(err, iam.ErrExecutionAuthorizationUnavailable) {
+					t.Fatal("cancelled execution", phase.Phase, err)
+				}
+			}
+			if err := execution.RenewLeaseBefore(ctx, tx, *lease, time.Minute, &issued.ExpiresAt); !errors.Is(err, commonapi.ErrConflict) {
+				t.Fatal("renew cancelled lease", err)
+			}
+			if err := execution.CompleteWithLease(ctx, tx, *lease, execution.ExecutionStatusSuccess, nil); !errors.Is(err, commonapi.ErrConflict) {
+				t.Fatal("complete cancelled lease", err)
+			}
+		})
 		for _, phase := range []iam.KnowledgeAccess{verify, deliver} {
 			if got, err := service.Authorize(ctx, phase); err != nil || got.Engine != nil || got.Document == nil || *got.Document != entry {
 				t.Fatal("final document check", phase.Phase, err)
@@ -245,7 +288,7 @@ func exerciseKnowledgeBatch(t *testing.T, db *gorm.DB, source *Service, ctx cont
 		if _, err := source.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: int64(path.EngineID), RequestID: metadata.RequestID, Reason: "Finish metadata counterexample"}); err != nil {
 			t.Fatal(err)
 		}
-		t.Log("Knowledge: exact document and lease accepted; no Grant, metadata only, changed document, disabled machine, generic access, scope mutation and revocation rejected")
+		t.Log("Knowledge: browser logout invalidated the session but not the sealed execution; no Grant, metadata only, changed document, disabled machine, generic access, scope mutation and revocation rejected")
 	})
 }
 
@@ -276,6 +319,41 @@ func TestKnowledgeBatchAgainstMySQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader := mysqlGrantActor(t, repo, 50002)
-	token := issueMySQLTenantSession(t, repo, reader.PrincipalID, reader.MembershipID)
-	exerciseKnowledgeBatch(t, repo.db, source, ctx, mysqlGrantActor(t, repo, 50003), userProvenance{PrincipalID: reader.PrincipalID, MembershipID: reader.MembershipID}, token, target, &current)
+	exerciseKnowledgeBatch(t, repo.db, source, ctx, mysqlGrantActor(t, repo, 50003), userProvenance{PrincipalID: reader.PrincipalID, MembershipID: reader.MembershipID}, target, &current)
+}
+
+func issueGrantTenantSession(t *testing.T, identity *iam.Repository, principalID, membershipID int64) (*iam.IssuedBrowserSession, *iam.TokenFamilyService) {
+	t.Helper()
+	tokens, err := iam.NewTokenFamilyService(identity, iam.BrowserSessionConfig{ResourceTicketOwners: []string{"manager"}}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selection, err := iam.NewContextSelectionService(identity, tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	result, err := selection.BeginContextSelection(ctx, iam.BeginContextSelectionInput{
+		PrincipalID: principalID,
+		Authentication: iam.SessionAuthentication{
+			Methods: []string{"password"}, AssuranceLevel: iam.AssuranceLevelAAL1, AuthenticatedAt: time.Now().UTC().Add(-time.Second),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := result.Session
+	if result.Challenge != nil {
+		session, err = selection.ConsumeContextSelection(ctx, iam.ConsumeContextSelectionInput{
+			SelectionTicket: result.Challenge.SelectionTicket,
+			Choice:          iam.ContextSelectionChoice{Type: iam.ContextTypeTenant, TenantMembershipID: &membershipID},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if session == nil {
+		t.Fatal("required a tenant session")
+	}
+	return session, tokens
 }
