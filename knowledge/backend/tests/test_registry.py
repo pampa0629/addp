@@ -95,6 +95,22 @@ class TestRegistration(unittest.IsolatedAsyncioTestCase):
         listener.assert_not_awaited()
         with psycopg.connect(TEST_DSN) as owner:
             migrate_database(owner, schema=schema)
+        # In the isolated schema simulate deployments missing migrations 8 and 9.
+        for rename, restore, error, missing in (
+            ("ALTER TABLE knowledge_index_delivery RENAME TO unavailable_delivery",
+             "ALTER TABLE unavailable_delivery RENAME TO knowledge_index_delivery",
+             psycopg.errors.UndefinedTable, "knowledge_index_delivery"),
+            ("ALTER TABLE pdf_generation RENAME COLUMN git_blob TO unavailable_blob",
+             "ALTER TABLE pdf_generation RENAME COLUMN unavailable_blob TO git_blob",
+             psycopg.errors.UndefinedColumn, "git_blob"),
+        ):
+            await db.execute(rename)
+            with self.assertRaisesRegex(error, missing):
+                async with app.router.lifespan_context(app):
+                    self.fail("incomplete schema was advertised")
+            self.assertFalse(requests)
+            listener.assert_not_awaited()
+            await db.execute(restore)
         async with app.router.lifespan_context(app):
             await asyncio.wait_for(registered.wait(), timeout=3)
             listener.assert_awaited_once_with("127.0.0.1", 8196)
