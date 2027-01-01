@@ -14,7 +14,7 @@
     <section class="documents" :aria-label="t('knowledge.indexedDocuments')">
       <div class="row">
         <h4>{{ t('knowledge.indexedDocuments') }}</h4>
-        <el-button text :loading="documentsLoading" @click="loadDocuments(true)">{{ t('knowledge.reloadDocuments') }}</el-button>
+        <el-button text :loading="documentsLoading" :disabled="busy" @click="refreshDocuments">{{ t('knowledge.reloadDocuments') }}</el-button>
       </div>
       <div class="document-filters" role="group" :aria-label="t('knowledge.indexedDocuments')">
         <el-select v-model="documentStatus" size="small" :aria-label="t('knowledge.statusFilter')" @change="loadDocuments(true)">
@@ -300,10 +300,26 @@ function selectListed(document) {
   generation.value = document.generation || ''
   hits.value = []
 }
+function clearDocumentContext() {
+  selection.value = null
+  pending.value = generation.value = message.value = searchCursor.value = ''
+  hits.value = []
+  closeCitation()
+}
+function refreshDocuments() {
+  // A manual refresh starts a new visibility check. The old selection and
+  // search hits can belong to documents the user can no longer see.
+  clearDocumentContext()
+  return loadDocuments(true)
+}
 async function loadDocuments(reset) {
   const ticket = documentsScope.invalidate()
   documentsLoading.value = true
   documentsFailed.value = false
+  if (reset) {
+    documents.value = []
+    documentCursor.value = null
+  }
   try {
     const params = { limit: 20 }
     if (documentStatus.value) params.status = documentStatus.value
@@ -513,13 +529,8 @@ watch(canEdit, allowed => {
 watch(() => props.library, () => {
   batch.value = null
   scope.invalidate()
-  closePdf()
-  textCitation.value = ''
-  selection.value = null
-  generation.value = ''
-  hits.value = []
+  clearDocumentContext()
   searchFormat.value = searchStatus.value = searchDirectory.value = ''
-  searchCursor.value = ''
   loadDocuments(true)
 })
 onBeforeUnmount(() => { scope.dispose(); documentsScope.dispose(); previewScope.dispose(); directoryScope.dispose(); closeCitation(); closePreview() })
