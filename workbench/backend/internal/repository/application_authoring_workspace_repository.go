@@ -7,6 +7,7 @@ import (
 	"github.com/addp/workbench/internal/models"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var (
@@ -27,8 +28,20 @@ func (r *ApplicationAuthoringWorkspaceRepository) Create(workspace *models.Appli
 }
 
 func (r *ApplicationAuthoringWorkspaceRepository) Get(tenantID, ownerUserID int64, id string) (*models.ApplicationAuthoringWorkspace, error) {
+	return r.get(tenantID, ownerUserID, id, false)
+}
+
+func (r *ApplicationAuthoringWorkspaceRepository) GetForUpdate(tenantID, ownerUserID int64, id string) (*models.ApplicationAuthoringWorkspace, error) {
+	return r.get(tenantID, ownerUserID, id, true)
+}
+
+func (r *ApplicationAuthoringWorkspaceRepository) get(tenantID, ownerUserID int64, id string, forUpdate bool) (*models.ApplicationAuthoringWorkspace, error) {
 	var workspace models.ApplicationAuthoringWorkspace
-	if err := r.db.Where("tenant_id = ? AND owner_user_id = ? AND id = ?", tenantID, ownerUserID, id).First(&workspace).Error; err != nil {
+	query := r.db
+	if forUpdate {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	if err := query.Where("tenant_id = ? AND owner_user_id = ? AND id = ?", tenantID, ownerUserID, id).First(&workspace).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrApplicationAuthoringWorkspaceNotFound
 		}

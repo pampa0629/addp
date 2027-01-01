@@ -40,7 +40,7 @@ func Run(parent context.Context) error {
 	}
 	resourceAccessRepository := repository.NewResourceAccessRuleRepository(db)
 	dataApplicationService := service.NewDataApplicationService(repository.NewDataApplicationRepository(db), descriptorReader, resourceAccessRepository)
-	authoringService := service.NewApplicationAuthoringService(repository.NewApplicationAuthoringWorkspaceRepository(db), dataApplicationService)
+	authoringService := service.NewApplicationAuthoringService(repository.NewApplicationAuthoringWorkspaceRepository(db), dataApplicationService, db)
 	catalogResourceService := service.NewCatalogResourceService(repository.NewCatalogResourceRepository(db))
 	resourceGrantService := service.NewResourceGrantService(resourceAccessRepository)
 

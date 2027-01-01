@@ -198,7 +198,7 @@ MCP 或 CLI 是首选接入方式。它们对外暴露统一的工作区操作�
 - `artifact.submit`
 - `workspace.status`
 
-外部工具可以多轮调用 `artifact.validate` 和 `artifact.submit`。每次提交都带有工作区版本、工件哈希和幂等标识。
+外部工具可以多轮调用 `artifact.validate` 和 `artifact.submit`。每次提交都带有工作区版本和工件哈希。首期使用归一化工件的 `content_hash` 作为相同声明式工件的幂等指纹，后续可以在协议中增加显式幂等键。
 
 ### 6.2 Git 适配器
 
@@ -248,7 +248,7 @@ Git 提交本身不等同于 Workbench 草稿保存。只有 Workbench 成功校
 - 权限缺口
 - 需要用户确认的假设
 
-用户确认导入后，Workbench 按现有 Data Application 草稿并发版本写入。预览继续使用当前 User Bearer 直接调用 Service，不能使用外部工具的身份代替当前用户。
+用户确认导入后，Workbench 按现有 Data Application 草稿并发版本写入。首次创建或更新草稿与工作区导入标记在同一个数据库事务中完成，重复提交相同 `content_hash` 时复用已有草稿。预览继续使用当前 User Bearer 直接调用 Service，不能使用外部工具的身份代替当前用户。
 
 发布仍然是独立操作。发布成功后沿现有链路同步 Catalog，应用资产由 Asset 管理，Portal 负责发现、申请和打开。
 

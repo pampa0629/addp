@@ -54,6 +54,10 @@ func NewDataApplicationService(repository dataApplicationRepository, descriptors
 	return &DataApplicationService{repository: repository, descriptors: descriptors, accessRules: accessRules}
 }
 
+func (s *DataApplicationService) withRepository(repository dataApplicationRepository) *DataApplicationService {
+	return &DataApplicationService{repository: repository, descriptors: s.descriptors, accessRules: s.accessRules}
+}
+
 func (s *DataApplicationService) List(tenantID, ownerUserID int64, page, pageSize int) ([]models.DataApplicationSummaryResponse, int64, error) {
 	applications, total, err := s.repository.List(tenantID, ownerUserID, (page-1)*pageSize, pageSize)
 	if err != nil {
@@ -82,6 +86,13 @@ func (s *DataApplicationService) Create(ctx context.Context, tenantID, ownerUser
 	snapshot, err := s.normalizeDraftSnapshot(ctx, descriptorRequest, input.Snapshot)
 	if err != nil {
 		return nil, err
+	}
+	return s.createNormalizedDraft(tenantID, ownerUserID, name, description, snapshot)
+}
+
+func (s *DataApplicationService) createNormalizedDraft(tenantID, ownerUserID int64, name, description string, snapshot models.DataApplicationSnapshot) (*models.DataApplicationResponse, error) {
+	if tenantID <= 0 || ownerUserID <= 0 {
+		return nil, ErrInvalidDataApplication
 	}
 	normalized, contentHash, err := normalizeDataApplication(name, description, snapshot)
 	if err != nil {
@@ -120,7 +131,21 @@ func (s *DataApplicationService) Update(ctx context.Context, tenantID, ownerUser
 	if err != nil {
 		return nil, err
 	}
-	normalized, contentHash, err := normalizeDataApplication(name, description, normalizedSnapshot)
+	return s.updateNormalizedDraft(tenantID, ownerUserID, id, name, description, normalizedSnapshot, input.Version)
+}
+
+func (s *DataApplicationService) updateNormalizedDraft(tenantID, ownerUserID int64, id, name, description string, snapshot models.DataApplicationSnapshot, expectedVersion int64) (*models.DataApplicationResponse, error) {
+	if tenantID <= 0 || ownerUserID <= 0 || expectedVersion <= 0 {
+		return nil, ErrInvalidDataApplication
+	}
+	existing, err := s.repository.Get(tenantID, ownerUserID, id)
+	if err != nil {
+		return nil, mapDataApplicationRepositoryError(err)
+	}
+	if existing.Version != expectedVersion {
+		return nil, ErrDataApplicationVersionConflict
+	}
+	normalized, contentHash, err := normalizeDataApplication(name, description, snapshot)
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +153,7 @@ func (s *DataApplicationService) Update(ctx context.Context, tenantID, ownerUser
 		ID: id, TenantID: tenantID, OwnerUserID: ownerUserID, Name: name, Description: description,
 		DraftSnapshot: datatypes.JSON(normalized), DraftContentHash: contentHash,
 	}
-	if err := s.repository.Update(application, input.Version); err != nil {
+	if err := s.repository.Update(application, expectedVersion); err != nil {
 		return nil, mapDataApplicationRepositoryError(err)
 	}
 	return s.Get(tenantID, ownerUserID, id)

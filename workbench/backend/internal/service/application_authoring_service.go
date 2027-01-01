@@ -11,6 +11,7 @@ import (
 
 	"github.com/addp/workbench/internal/models"
 	"github.com/addp/workbench/internal/repository"
+	"gorm.io/gorm"
 )
 
 const applicationAuthoringWorkspaceTTL = 24 * time.Hour
@@ -18,17 +19,19 @@ const applicationAuthoringWorkspaceTTL = 24 * time.Hour
 type applicationAuthoringWorkspaceRepository interface {
 	Create(*models.ApplicationAuthoringWorkspace) error
 	Get(tenantID, ownerUserID int64, id string) (*models.ApplicationAuthoringWorkspace, error)
+	GetForUpdate(tenantID, ownerUserID int64, id string) (*models.ApplicationAuthoringWorkspace, error)
 	MarkImported(tenantID, ownerUserID int64, id, applicationID string, expectedVersion, applicationVersion int64, artifactHash string) (*models.ApplicationAuthoringWorkspace, error)
 }
 
 type ApplicationAuthoringService struct {
 	workspaces   applicationAuthoringWorkspaceRepository
 	applications *DataApplicationService
+	db           *gorm.DB
 	now          func() time.Time
 }
 
-func NewApplicationAuthoringService(workspaces applicationAuthoringWorkspaceRepository, applications *DataApplicationService) *ApplicationAuthoringService {
-	return &ApplicationAuthoringService{workspaces: workspaces, applications: applications, now: time.Now}
+func NewApplicationAuthoringService(workspaces applicationAuthoringWorkspaceRepository, applications *DataApplicationService, db *gorm.DB) *ApplicationAuthoringService {
+	return &ApplicationAuthoringService{workspaces: workspaces, applications: applications, db: db, now: time.Now}
 }
 
 func (s *ApplicationAuthoringService) CreateWorkspace(tenantID, ownerUserID int64, input models.ApplicationAuthoringWorkspaceCreateRequest) (*models.ApplicationAuthoringWorkspaceResponse, error) {
@@ -98,12 +101,20 @@ func (s *ApplicationAuthoringService) Validate(ctx context.Context, tenantID, ow
 }
 
 func (s *ApplicationAuthoringService) Import(ctx context.Context, tenantID, ownerUserID int64, workspaceID string, descriptorRequest DescriptorRequest, artifact models.ApplicationArtifact) (*models.ApplicationArtifactImportResponse, error) {
+	if response, handled, err := s.idempotentImport(tenantID, ownerUserID, workspaceID, artifact); handled {
+		return response, err
+	}
 	validation := s.Validate(ctx, tenantID, ownerUserID, workspaceID, descriptorRequest, artifact)
 	if validation.Status != "ready_for_review" || validation.Normalized == nil {
 		return nil, ErrInvalidApplicationArtifact
 	}
-	workspace := validation.Workspace
-	normalizedArtifact := *validation.Normalized
+	if s.db != nil {
+		return s.importTransaction(ctx, tenantID, ownerUserID, workspaceID, *validation.Normalized)
+	}
+	return s.importValidated(ctx, tenantID, ownerUserID, workspaceID, descriptorRequest, validation.Workspace, *validation.Normalized)
+}
+
+func (s *ApplicationAuthoringService) importValidated(ctx context.Context, tenantID, ownerUserID int64, workspaceID string, descriptorRequest DescriptorRequest, workspace models.ApplicationAuthoringWorkspace, normalizedArtifact models.ApplicationArtifact) (*models.ApplicationArtifactImportResponse, error) {
 	var application *models.DataApplicationResponse
 	var err error
 	if workspace.ApplicationID == nil {
@@ -131,6 +142,84 @@ func (s *ApplicationAuthoringService) Import(ctx context.Context, tenantID, owne
 		return nil, mapApplicationAuthoringRepositoryError(err)
 	}
 	return &models.ApplicationArtifactImportResponse{Status: "draft_imported", Workspace: *updatedWorkspace, Application: *application}, nil
+}
+
+func (s *ApplicationAuthoringService) idempotentImport(tenantID, ownerUserID int64, workspaceID string, artifact models.ApplicationArtifact) (*models.ApplicationArtifactImportResponse, bool, error) {
+	if validateArtifactContentHash(artifact) != nil {
+		return nil, false, nil
+	}
+	workspace, err := s.workspaces.Get(tenantID, ownerUserID, workspaceID)
+	if err != nil || s.workspaceExpired(workspace) || workspace.Status != models.ApplicationAuthoringWorkspaceStatusImported || workspace.ApplicationID == nil || workspace.CurrentArtifactHash != artifact.ContentHash {
+		return nil, false, nil
+	}
+	if artifact.ArtifactSchemaVersion != models.ApplicationArtifactSchemaVersion || artifact.WorkspaceID != workspace.ID || (artifact.ApplicationID != "" && artifact.ApplicationID != *workspace.ApplicationID) {
+		return nil, false, nil
+	}
+	application, err := s.applications.Get(tenantID, ownerUserID, *workspace.ApplicationID)
+	if err != nil {
+		return nil, true, err
+	}
+	return &models.ApplicationArtifactImportResponse{Status: "draft_reused", Workspace: *workspace, Application: *application}, true, nil
+}
+
+func (s *ApplicationAuthoringService) importTransaction(ctx context.Context, tenantID, ownerUserID int64, workspaceID string, artifact models.ApplicationArtifact) (*models.ApplicationArtifactImportResponse, error) {
+	var response *models.ApplicationArtifactImportResponse
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		workspaceRepository := repository.NewApplicationAuthoringWorkspaceRepository(tx)
+		workspace, err := workspaceRepository.GetForUpdate(tenantID, ownerUserID, workspaceID)
+		if err != nil {
+			return err
+		}
+		if s.workspaceExpired(workspace) {
+			return ErrInvalidApplicationArtifact
+		}
+
+		applications := s.applications.withRepository(repository.NewDataApplicationRepository(tx))
+		if workspace.Status == models.ApplicationAuthoringWorkspaceStatusImported && workspace.ApplicationID != nil && workspace.CurrentArtifactHash == artifact.ContentHash {
+			if artifact.ArtifactSchemaVersion != models.ApplicationArtifactSchemaVersion || artifact.WorkspaceID != workspace.ID || (artifact.ApplicationID != "" && artifact.ApplicationID != *workspace.ApplicationID) {
+				return ErrInvalidApplicationArtifact
+			}
+			application, err := applications.Get(tenantID, ownerUserID, *workspace.ApplicationID)
+			if err != nil {
+				return err
+			}
+			response = &models.ApplicationArtifactImportResponse{Status: "draft_reused", Workspace: *workspace, Application: *application}
+			return nil
+		}
+		if len(s.validateWorkspace(workspace, artifact)) > 0 {
+			return ErrInvalidApplicationArtifact
+		}
+
+		var application *models.DataApplicationResponse
+		if workspace.ApplicationID == nil {
+			application, err = applications.createNormalizedDraft(tenantID, ownerUserID, artifact.Name, artifact.Description, artifact.Snapshot)
+		} else {
+			application, err = applications.Get(tenantID, ownerUserID, *workspace.ApplicationID)
+			if err != nil {
+				return err
+			}
+			if artifact.SourceRevision != strconv.FormatInt(application.Version, 10) {
+				return ErrInvalidApplicationArtifact
+			}
+			application, err = applications.updateNormalizedDraft(tenantID, ownerUserID, *workspace.ApplicationID, artifact.Name, artifact.Description, artifact.Snapshot, application.Version)
+		}
+		if err != nil {
+			return err
+		}
+
+		artifact.Snapshot = application.Snapshot
+		artifact.ContentHash = applicationArtifactContentHash(artifact)
+		updatedWorkspace, err := workspaceRepository.MarkImported(tenantID, ownerUserID, workspaceID, application.ID, workspace.Version, application.Version, artifact.ContentHash)
+		if err != nil {
+			return err
+		}
+		response = &models.ApplicationArtifactImportResponse{Status: "draft_imported", Workspace: *updatedWorkspace, Application: *application}
+		return nil
+	})
+	if err != nil {
+		return nil, mapApplicationAuthoringRepositoryError(err)
+	}
+	return response, nil
 }
 
 func (s *ApplicationAuthoringService) response(workspace *models.ApplicationAuthoringWorkspace, application *models.DataApplicationResponse) *models.ApplicationAuthoringWorkspaceResponse {

@@ -147,7 +147,7 @@ func (h *ApplicationAuthoringHandler) ImportArtifact(c *gin.Context) {
 		return
 	}
 	status := http.StatusOK
-	if response.Application.Version == 1 {
+	if response.Status == "draft_imported" && response.Application.Version == 1 {
 		status = http.StatusCreated
 	}
 	c.JSON(status, response)

@@ -29,6 +29,10 @@ func (r *memoryApplicationAuthoringWorkspaceRepository) Get(tenantID, ownerUserI
 	return &copy, nil
 }
 
+func (r *memoryApplicationAuthoringWorkspaceRepository) GetForUpdate(tenantID, ownerUserID int64, id string) (*models.ApplicationAuthoringWorkspace, error) {
+	return r.Get(tenantID, ownerUserID, id)
+}
+
 func (r *memoryApplicationAuthoringWorkspaceRepository) MarkImported(tenantID, ownerUserID int64, id, applicationID string, expectedVersion, applicationVersion int64, artifactHash string) (*models.ApplicationAuthoringWorkspace, error) {
 	r.markCalls++
 	if r.workspace == nil || r.workspace.TenantID != tenantID || r.workspace.OwnerUserID != ownerUserID || r.workspace.ID != id {
@@ -50,7 +54,7 @@ func (r *memoryApplicationAuthoringWorkspaceRepository) MarkImported(tenantID, o
 func TestApplicationAuthoringCreateWorkspaceIsEmptyAndHasNoApplication(t *testing.T) {
 	repository := &memoryApplicationAuthoringWorkspaceRepository{}
 	applications := NewDataApplicationService(newMemoryDataApplicationRepository(), &fakeDescriptorReader{descriptor: testDescriptor(false)}, nil)
-	service := NewApplicationAuthoringService(repository, applications)
+	service := NewApplicationAuthoringService(repository, applications, nil)
 	service.now = func() time.Time { return time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC) }
 
 	response, err := service.CreateWorkspace(7, 11, models.ApplicationAuthoringWorkspaceCreateRequest{Name: "External workspace", Description: "AI authoring"})
@@ -74,7 +78,7 @@ func TestApplicationAuthoringCreateWorkspaceIsEmptyAndHasNoApplication(t *testin
 func TestApplicationAuthoringValidateDoesNotWrite(t *testing.T) {
 	repository := &memoryApplicationAuthoringWorkspaceRepository{}
 	applications := NewDataApplicationService(newMemoryDataApplicationRepository(), &fakeDescriptorReader{descriptor: testDescriptor(false)}, nil)
-	service := NewApplicationAuthoringService(repository, applications)
+	service := NewApplicationAuthoringService(repository, applications, nil)
 	created, err := service.CreateWorkspace(7, 11, models.ApplicationAuthoringWorkspaceCreateRequest{Name: "External workspace", Description: "AI authoring"})
 	if err != nil {
 		t.Fatal(err)
@@ -90,13 +94,18 @@ func TestApplicationAuthoringImportCreatesDraftAndRejectsStaleRevision(t *testin
 	applicationsRepository := newMemoryDataApplicationRepository()
 	applications := NewDataApplicationService(applicationsRepository, &fakeDescriptorReader{descriptor: testDescriptor(false)}, nil)
 	workspaceRepository := &memoryApplicationAuthoringWorkspaceRepository{}
-	service := NewApplicationAuthoringService(workspaceRepository, applications)
+	service := NewApplicationAuthoringService(workspaceRepository, applications, nil)
 	created, err := service.CreateWorkspace(7, 11, models.ApplicationAuthoringWorkspaceCreateRequest{Name: "External workspace", Description: "AI authoring"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	artifact := testApplicationArtifact(created.Workspace.ID)
-	imported, err := service.Import(context.Background(), 7, 11, created.Workspace.ID, DescriptorRequest{BearerToken: "user-token"}, artifact)
+	validated := service.Validate(context.Background(), 7, 11, created.Workspace.ID, DescriptorRequest{BearerToken: "user-token"}, artifact)
+	if validated.Status != "ready_for_review" || validated.Normalized == nil {
+		t.Fatalf("initial validation = %#v", validated)
+	}
+	normalizedArtifact := *validated.Normalized
+	imported, err := service.Import(context.Background(), 7, 11, created.Workspace.ID, DescriptorRequest{BearerToken: "user-token"}, normalizedArtifact)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,6 +114,13 @@ func TestApplicationAuthoringImportCreatesDraftAndRejectsStaleRevision(t *testin
 	}
 	if imported.Application.Snapshot.Components[0].ContractFingerprint != testFingerprint() {
 		t.Fatalf("contract fingerprint was not normalized: %#v", imported.Application.Snapshot.Components[0])
+	}
+	repeated, err := service.Import(context.Background(), 7, 11, created.Workspace.ID, DescriptorRequest{BearerToken: "user-token"}, normalizedArtifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repeated.Status != "draft_reused" || repeated.Application.ID != imported.Application.ID || len(applicationsRepository.apps) != 1 || workspaceRepository.markCalls != 1 {
+		t.Fatalf("repeated import was not idempotent: repeated=%#v apps=%d marks=%d", repeated, len(applicationsRepository.apps), workspaceRepository.markCalls)
 	}
 
 	stale := testApplicationArtifact(created.Workspace.ID)
@@ -120,7 +136,7 @@ func TestApplicationAuthoringImportCreatesDraftAndRejectsStaleRevision(t *testin
 func TestApplicationAuthoringRejectsInvalidHash(t *testing.T) {
 	applications := NewDataApplicationService(newMemoryDataApplicationRepository(), &fakeDescriptorReader{descriptor: testDescriptor(false)}, nil)
 	workspaceRepository := &memoryApplicationAuthoringWorkspaceRepository{}
-	service := NewApplicationAuthoringService(workspaceRepository, applications)
+	service := NewApplicationAuthoringService(workspaceRepository, applications, nil)
 	created, err := service.CreateWorkspace(7, 11, models.ApplicationAuthoringWorkspaceCreateRequest{Name: "External workspace", Description: "AI authoring"})
 	if err != nil {
 		t.Fatal(err)
