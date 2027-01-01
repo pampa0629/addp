@@ -22,14 +22,14 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 
 - 租户内具有使用或创建权限的账号可进入。仅有创建权限时不请求库列表。有使用权限时可分页查看本人创建或已经加入的库。
 - 选库后，先显示已经关联且当前仍通过 Meta 目录可见性核验的文档和索引状态。列表只返回安全定位信息，不读取原件、索引分块、Meilisearch 或 Inference。使用 Meta 目录选择公开来源矩阵中的 `object` 或 `file` 单文档 PDF、TXT、Markdown。知道文档已有索引时可直接检索，命中后按页回看。具备维护权限时显示维护操作，后端还会检查本人是否为该库维护者。
-- 关联成功或检索命中后才能获得版本编号，进而刷新或解除关联。切库、刷新列表、重新选择文档会清除页面暂存的版本、片段及引用。未命中且无当前版本时，暂不能从界面维护旧索引。
+- 刷新或解除关联使用所选文档的版本。版本来自已关联文档列表、关联或刷新结果，缺少版本时仅用同库、同引擎、同数据项的检索命中补齐。整库检索不改变当前选择。预览中的读取申请针对预览文档，关联操作被拒后的申请针对所选文档，切换目标后不会沿用其他文件的申请编号。
 - 运行 `make test-knowledge-frontend` 验证页面、权限和构建。浏览器测试使用隔离端口和模拟接口，不读取业务存储，也不验证真实 PDF 的渲染。
 
 ## 调用
 
 每次传递当前普通用户的第一方租户访问令牌，拒绝服务令牌及请求体指定租户。遵循[来源授权](../docs/spec/authorization/数据项与组成授权.md)。以 `/api/v1/knowledge/libraries` 为前缀。下表中的 D 代表 `/{library}/engines/{engine}/items/{item}`，G 代表 `D/generations/{generation}`。
 
-集合检索的续查游标按[集合检索鉴权与续查](../docs/spec/authorization/集合检索鉴权与续查.md)设计为不透明服务端状态。`knowledge/backend/search_cursor.py` 当前只提供显式状态存储接口和契约测试，生产实现必须注入 Infra 持久化存储，测试用有界内存实现不能用于服务部署。公开集合检索接口在持久化状态和授权交付链路完成前仍保持现有 `limit`、`offset` 和裸数组响应，不能把本切片当作已上线的分页接口。
+页面通过 `POST /{library}/search/page` 检索当前库，通过 `POST /search/page` 检索当前租户可读的知识库。首次传 `query`，可附 `limit`（1～20）、`format`、`status`，库内还支持 `directory`。响应包含 `data`、`page.has_more` 和 `page.next_cursor`。续查时保留原查询与筛选，将 `page.next_cursor` 作为 `cursor` 传回。服务在 Infra PostgreSQL 保存[续查状态](backend/search_cursor_store.py)，每页复核当前权限。权限拒绝、范围变化或游标过期时，页面清除旧片段及游标。
 
 | 方法与相对路径 | 输入和结果 |
 | --- | --- |
@@ -53,7 +53,7 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 
 建库、使用和维护分别需要 `knowledge.library.create`、`knowledge.library.read`、`knowledge.library.update`。建库者当前成员关系是唯一维护者，使用者必须是建库者或显式加入的成员。添加成员还要有 `iam.tenant_membership.read`，且 System 返回同租户有效普通用户。列库需要使用权限，成员移除后不再列出该库。首版无维护权转移。未给既有角色默认授予三项权限。
 
-[RequestAccess](backend/access.py) 通过 System 核验用户及当前权限。使用当前 PDF、TXT 或 Markdown 通道时，原用户需要 Meta 的 `meta.catalog.read`、Manager 的 `manager.data_item.read` 和 `manager.content.read`，还须有实际源内容权。Meta 提供结构、`item_type` 与定位，Manager 的 storage-stream 或 System 的 source-stream 核实当前 System 授权、Security 保护投影和确切主对象或文件。Knowledge 不持有业务存储密钥，不直接读取 Security 内部表。缺少依据或受保护时停止。
+[RequestAccess](backend/access.py) 通过 System 核验用户及当前权限。目录可见性取决于 `meta.catalog.read` 和各数据项的元数据权限。可见但无原件读取权限时，可以从文档预览申请读取该项。仅选择 Manager 读取适配器时才依赖对应的 Manager 权限。Meta 提供结构、`item_type` 与定位，Manager 的 storage-stream 或 System 的 source-stream 核实当前 System 授权、Security 保护投影和确切主对象或文件。Knowledge 不持有业务存储密钥，不直接读取 Security 内部表。缺少依据或受保护时停止。
 
 ## 独立安装条件
 
