@@ -22,7 +22,8 @@ from batch_authorization import BatchLease, access_batch_document, issue_batch_g
 from batch_snapshot import freeze_batch_config
 from batch_store import BatchStore
 from batch_worker import BatchWorkerConflict
-from flow import Document, Knowledge
+from flow import Document, Knowledge, PARSER_VERSION, NORMALIZATION_PROFILE
+from protection import ProjectionStore, snapshot_hash
 from main import app
 from source import InternalSourceReader
 from migrations import migrate_database
@@ -215,6 +216,91 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                 "location": {"page": 1, "bbox": [0, 0, 1, 1], "source_hash": digest, "type": "pdf"},
             }
         ]
+
+    async def test_publication_rejects_downgrade_after_last_source_check(self):
+        await self.call(1, "PUT", self.library + "/members/2", 204, json={"role": "editor"})
+        self.allowed.add(2)
+        original = Knowledge._require
+        changed = False
+
+        async def downgrade(service, *args, **kwargs):
+            nonlocal changed
+            await original(service, *args, **kwargs)
+            if self.index and not changed:
+                changed = True
+                await self.call(1, "PUT", self.library + "/members/2", 204, json={"role": "viewer"})
+
+        with patch.object(Knowledge, "_require", downgrade):
+            await self.call(2, "POST", self.path, 403)
+        self.assertTrue(changed)
+        self.assertFalse(self.index)
+        self.assertEqual(await (await self.db.execute(
+            "SELECT state,parts,writer_open FROM pdf_generation"
+        )).fetchall(), [("failed", None, False)])
+
+    async def test_publication_holds_editor_role_until_commit(self):
+        await self.call(1, "PUT", self.library + "/members/2", 204, json={"role": "editor"})
+        self.allowed.add(2)
+        original = RequestAccess.lock_publication
+        observed = []
+        query = "SELECT role FROM library_member WHERE membership=2 FOR UPDATE NOWAIT"
+
+        async def observe(access, db, doc):
+            await original(access, db, doc)
+            with self.assertRaises(psycopg.errors.LockNotAvailable):
+                await self.db.execute(query)
+            observed.append(await (await self.db.execute("SELECT state FROM pdf_generation")).fetchone())
+
+        with patch.object(RequestAccess, "lock_publication", observe):
+            await self.call(2, "POST", self.path, 201)
+        self.assertEqual(observed, [("building",)])
+        self.assertEqual(await (await self.db.execute(query)).fetchone(), ("editor",))
+        self.assertEqual(await (await self.db.execute("SELECT state FROM pdf_generation")).fetchone(), ("active",))
+
+    async def test_publication_rejects_projection_change_after_index_write(self):
+        await self.db.execute(Path("migrations/000003_security_protection_projection.sql").read_text())
+        snapshot = snapshot_hash("Friday", False, PARSER_VERSION, NORMALIZATION_PROFILE)
+        payload = {
+            "projection_id": "p", "revision": "r1", "source_snapshot_hash": snapshot, "state": "active",
+            "rules": [{"action": "index", "component": {"key": "$document.text"}, "decision": {"effect": "allow"}}],
+        }
+        await self.db.execute(
+            "INSERT INTO knowledge_protection_projection "
+            "(tenant,fingerprint,projection_id,revision,state,source_snapshot_hash,payload) "
+            "VALUES (1,%s,'p','r1','active',%s,%s)", (item()["fingerprint"], snapshot, json.dumps(payload)),
+        )
+        original = Knowledge._require
+
+        async def tighten(service, *args, **kwargs):
+            await original(service, *args, **kwargs)
+            if self.index:
+                await self.db.execute(change)
+
+        settings = replace(app.state.settings, security_enabled=True)
+        with patch.object(app.state, "settings", settings), patch.object(ProjectionStore, "sync", AsyncMock()):
+            for change in (
+                "UPDATE knowledge_protection_projection SET revision='r2'",
+                "UPDATE knowledge_protection_projection SET state='releasing'",
+                "UPDATE knowledge_protection_projection SET expires_at=clock_timestamp()",
+                "UPDATE knowledge_protection_projection SET source_snapshot_hash='different'",
+            ):
+                with self.subTest(change=change), patch.object(Knowledge, "_require", tighten):
+                    await self.call(1, "POST", self.path, 403)
+                    self.assertFalse(self.index)
+                    self.assertFalse(await (await self.db.execute(
+                        "SELECT generation FROM knowledge_generation_protection"
+                    )).fetchall())
+                    self.assertFalse(await (await self.db.execute(
+                        "SELECT generation FROM pdf_generation WHERE state='active' OR parts IS NOT NULL"
+                    )).fetchall())
+                await self.db.execute(
+                    "UPDATE knowledge_protection_projection SET revision='r1',state='active',"
+                    "expires_at=NULL,source_snapshot_hash=%s", (snapshot,),
+                )
+            await self.call(1, "POST", self.path, 201)
+            self.assertEqual(await (await self.db.execute(
+                "SELECT protection_revision FROM knowledge_generation_protection"
+            )).fetchall(), [("r1",)])
 
     async def test_failed_generation_is_recorded_and_can_retry(self):
         self.fail_parse = True

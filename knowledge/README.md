@@ -60,6 +60,8 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 
 [RequestAccess](backend/access.py) 通过 System 核验用户及当前权限。目录可见性取决于 `meta.catalog.read` 和各数据项的元数据权限。可见但无原件读取权限时，可以从文档预览申请读取该项。仅选择 Manager 读取适配器时才依赖对应的 Manager 权限。Meta 提供结构、`item_type` 与定位，Manager 的 storage-stream 或 System 的 source-stream 核实当前 System 授权、Security 保护投影和确切主对象或文件。Knowledge 不持有业务存储密钥，不直接读取 Security 内部表。缺少依据或受保护时停止。
 
+索引版本生效前，Knowledge 在同一数据库事务内重新核对库维护资格，并锁定库及当前成员记录。启用 Security 时还要锁定本地保护投影，核对来源指纹、规则版本、正文快照、状态及有效期。核对失败将回滚版本和保护绑定，按失败版本清理索引。该事务只约束已同步到 Knowledge 的本地状态，不能替代 System 的来源授权或 Security 的同步。
+
 ## 独立安装条件
 
 仅在获准的环境准备以下资源。服务不自行建库、开通身份、配置模型或修改搜索设置。本机首次安装见[本机资源准备](#本机资源准备)。

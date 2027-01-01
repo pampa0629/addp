@@ -156,6 +156,24 @@ class ProjectionStore:
             if ack.status_code not in (200, 204):
                 raise PermissionError("Security projection acknowledgement failed")
 
+    async def lock_current(self, tenant: int, binding: dict | None) -> None:
+        """Serialize publication against replacement and release of the local projection."""
+        if not binding:
+            raise PermissionError("protected generation binding is missing")
+        # Evaluate expiry after the lock wait using the database clock.
+        row = await (await self.db.execute(
+            """WITH current_projection AS MATERIALIZED (
+                   SELECT expires_at FROM knowledge_protection_projection
+                   WHERE tenant=%s AND fingerprint=%s AND projection_id=%s AND revision=%s
+                     AND source_snapshot_hash=%s AND state='active' FOR SHARE
+               )
+               SELECT 1 FROM current_projection WHERE expires_at IS NULL OR expires_at > clock_timestamp()""",
+            (tenant, binding["fingerprint"], binding["projection_id"], binding["protection_revision"],
+             binding["text_snapshot_hash"]),
+        )).fetchone()
+        if not row:
+            raise PermissionError("protected generation projection changed before publication")
+
     async def require(self, tenant: int, fingerprint: str, text: str, truncated: bool, parser_version: str, normalization_profile: str) -> Projection:
         if not self.enabled:
             raise PermissionError("Knowledge protection is not enabled for this deployment")

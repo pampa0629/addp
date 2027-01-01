@@ -32,7 +32,7 @@ class TestBatchAuthorization(unittest.IsolatedAsyncioTestCase):
         self.guard = AsyncMock()
         self.db = AsyncMock()
         self.member = self.db.execute.return_value.fetchone
-        self.member.return_value = (11, 12, "editor")
+        self.member.return_value = (11, "editor")
         item = BatchSource(8, "目录/a<&>.pdf", sha256(PDF).hexdigest())
         plan = build_batch_plan(7, 2, [item])
         self.record = BatchRecord(uuid4(), plan, {item.idempotency_key: "pending"}, "planned")
@@ -147,7 +147,7 @@ class TestBatchAuthorization(unittest.IsolatedAsyncioTestCase):
     async def test_local_role_and_claim_rechecked_after_read(self):
         grant = await self.issue()
         self.response = httpx.Response(200, content=PDF, headers=BINARY)
-        self.member.side_effect = [(12, None, None), (11, 12, "viewer"), (11, None, None)]
+        self.member.side_effect = [(12, None), (11, "viewer"), (11, None)]
         with self.assertRaises(PermissionError):
             await self.consume(grant)
         self.assertEqual(self.db.execute.await_args.args[1], (12, 7, 2))

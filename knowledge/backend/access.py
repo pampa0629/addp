@@ -163,20 +163,21 @@ async def visible_meta_items(meta, item_ids):
     return result
 
 
-async def require_library_member(db, tenant: int, library: int, member: int, write: bool):
-    """Knowledge role only. System separately checks the actor's current permissions."""
+async def require_library_member(db, tenant: int, library: int, member: int, write: bool, *, lock=False):
+    """Knowledge role only. Lock both the owner and any matching member at publication."""
     if type(member) is not int or member <= 0:
         raise PermissionError
+    hold = "FOR SHARE" if lock else ""
     row = await (
         await db.execute(
-            """
-            SELECT l.owner_membership, m.membership, m.role FROM library l
-            LEFT JOIN library_member m ON m.tenant=l.tenant AND m.library=l.id AND m.membership=%s
-            WHERE l.tenant=%s AND l.id=%s""",
+            f"""SELECT l.owner_membership,
+                       (SELECT m.role FROM library_member m
+                        WHERE m.tenant=l.tenant AND m.library=l.id AND m.membership=%s {hold})
+                FROM library l WHERE l.tenant=%s AND l.id=%s {hold}""",
             (member, tenant, library),
         )
     ).fetchone()
-    if not row or (row[0] != member and ((write and row[2] != "editor") or (not write and row[1] != member))):
+    if not row or (row[0] != member and (row[1] is None or (write and row[1] != "editor"))):
         raise PermissionError
 
 
@@ -393,6 +394,7 @@ class RequestAccess:
         if any(not value.strip() for value in output):
             raise PermissionError("protected document is empty")
         self.last_protection_metadata = {
+            "fingerprint": fingerprint,
             "text_snapshot_hash": text_snapshot_hash,
             "parser_version": parser_version,
             "normalization_profile": normalization_profile,
@@ -400,6 +402,14 @@ class RequestAccess:
             "protection_revision": projection.revision,
         }
         return [dict(part, text=value) for part, value in zip(parts, output)]
+
+    async def lock_publication(self, db, doc: Document) -> None:
+        """Only local row locks here. Network checks must finish before this transaction."""
+        if db is not self.db or doc.tenant != self.user.tenant_id:
+            raise PermissionError("publication scope mismatch")
+        await require_library_member(db, doc.tenant, doc.library, self.user.tenant_membership_id, True, lock=True)
+        if self.protection is not None and self.protection.enabled:
+            await self.protection.lock_current(doc.tenant, self.last_protection_metadata)
 
     async def require_protected_generation(self, doc, generation):
         """Reject indexed text when its Security projection is no longer active.

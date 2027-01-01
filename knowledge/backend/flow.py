@@ -94,6 +94,10 @@ class Access(Protocol):
     async def read_for(self, doc: Document, operation, allowed_formats) -> bytes:
         ...
 
+    async def lock_publication(self, db, doc: Document) -> None:
+        """Recheck mutable local facts in the transaction that activates the generation."""
+        ...
+
     async def require_unlink(self, doc: Document) -> None:
         """Check library management independently of content access."""
         ...
@@ -395,6 +399,9 @@ class Knowledge:
                 )
                 if not result.rowcount:
                     raise PermissionError("superseded publication")
+                # Check after any generation lock wait. A denial rolls back both
+                # activation and its protection binding before either is visible.
+                await access.lock_publication(self.db, doc)
         finally:
             # Retired writers can still have pending index tasks. Keep their receipt until they return.
             await self.db.execute(

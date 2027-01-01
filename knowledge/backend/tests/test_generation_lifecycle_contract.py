@@ -182,6 +182,9 @@ class _Access:
         self.read_calls = 0
         self.user = AuthorizationContext(principal_id=11, tenant_id=1, tenant_membership_id=21)
 
+    async def lock_publication(self, db, doc):
+        await self.require_library(doc, "index")
+
     async def require_library(self, doc, operation):
         return None
 
