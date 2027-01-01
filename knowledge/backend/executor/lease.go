@@ -1,0 +1,155 @@
+package executor
+
+import (
+	"context"
+	"time"
+
+	"github.com/addp/common/execution"
+	"gorm.io/gorm"
+)
+
+type Attempt struct {
+	Grant Grant
+	Lease execution.Lease
+}
+
+// ClaimNext starts an execution, not an individual document. No worker may
+// use its lease for a document until the owner's per-item checks pass.
+func ClaimNext(ctx context.Context, db *gorm.DB, tenant int, worker string, ttl time.Duration) (*Attempt, error) {
+	if tenant <= 0 || worker == "" || ttl < time.Microsecond {
+		return nil, ErrScope
+	}
+	var result *Attempt
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Skip ineligible batches, including documents linked online after binding.
+		// lockReady checks again after acquiring the owner locks.
+		eligible := tx.Where(`tenant_id=? AND source=? AND attempt=0 AND max_attempts=1
+            AND execution_authorization_id>0 AND authorization_expires_at>clock_timestamp()
+            AND EXISTS (SELECT 1 FROM knowledge_batch b JOIN library l ON (l.tenant,l.id)=(b.tenant,b.library)
+                WHERE b.tenant=task_executions.tenant_id AND b.batch::text=task_executions.source_task_id
+                AND b.state='planned' AND NOT b.cancel_requested AND NOT b.unknown_remote_writes
+                AND NOT EXISTS (SELECT 1 FROM pdf_generation g
+                    JOIN jsonb_to_recordset(task_executions.execution_config->'entries') d(engine_id bigint,item_id bigint)
+                      ON (g.engine,g.item)=(d.engine_id,d.item_id)
+                    WHERE g.tenant=b.tenant AND g.library=b.library AND g.state IN ('building','active'))
+                AND (l.owner_membership=task_executions.actor_tenant_membership_id OR EXISTS (
+                    SELECT 1 FROM library_member m WHERE m.tenant=b.tenant AND m.library=b.library
+                    AND m.membership=task_executions.actor_tenant_membership_id AND m.role='editor')))`, tenant, module)
+		id, err := execution.LockNextPending(ctx, eligible, module, execution.TaskTypeKnowledgeBatchIndex)
+		if err != nil || id == nil {
+			return err
+		}
+		job, err := lockedPending(tx, *id)
+		if err != nil {
+			return err
+		}
+		p, config, err := describe(job)
+		if err != nil {
+			return err
+		}
+		if err := lockReady(tx, p, config); err != nil {
+			return err
+		}
+		r := tx.Exec(`UPDATE knowledge_batch SET state='running',updated_at=clock_timestamp()
+                WHERE tenant=? AND library=? AND batch=? AND state='planned'`, tenant, p.Library, p.Batch)
+		if r.Error != nil {
+			return r.Error
+		}
+		if r.RowsAffected != 1 {
+			return ErrScope
+		}
+		_, lease, err := execution.ClaimPending(ctx, tx, *id, execution.ClaimOptions{
+			Module: module, Source: module, TaskType: execution.TaskTypeKnowledgeBatchIndex,
+			WorkerID: worker, LeaseDuration: ttl, RequireAuthorization: true,
+		}, job.AuthorizationExpiresAt)
+		if err != nil {
+			return err
+		}
+		result = &Attempt{Grant: Grant{p, *job.ExecutionAuthorizationID, job.AuthorizationExpiresAt.UTC()}, Lease: *lease}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// lockRunning serializes with cancellation and membership changes. Lock the
+// execution before the batch, then sample database time after all waits.
+func (a Attempt) lockRunning(ctx context.Context, tx *gorm.DB) error {
+	job, err := execution.LockActiveLease(ctx, tx, a.Lease)
+	if err != nil {
+		return err
+	}
+	p, _, err := describe(job)
+	if err != nil || p != a.Grant.Pending || job.ExecutionAuthorizationID == nil ||
+		*job.ExecutionAuthorizationID != a.Grant.AuthorizationID || job.AuthorizationExpiresAt == nil ||
+		!job.AuthorizationExpiresAt.Equal(a.Grant.ExpiresAt) {
+		return ErrScope
+	}
+	var ok bool
+	if err := tx.Raw(`SELECT true FROM knowledge_batch WHERE tenant=? AND library=? AND batch=?
+		AND state='running' AND NOT cancel_requested AND NOT unknown_remote_writes FOR UPDATE`,
+		p.Actor.Tenant, p.Library, p.Batch).Row().Scan(&ok); err != nil {
+		return err
+	}
+	if err := lockEditor(tx, p); err != nil {
+		return err
+	}
+	now, err := execution.DatabaseNow(tx)
+	if err != nil {
+		return err
+	}
+	if !now.Before(a.Grant.ExpiresAt) || !now.Before(*job.LeaseExpiresAt) {
+		return ErrScope
+	}
+	return nil
+}
+
+// Renew brackets external System and protection revalidation with local
+// checks. No SQL lock is held during an external call.
+func (a Attempt) Renew(ctx context.Context, db *gorm.DB, ttl time.Duration, verify func(context.Context, Attempt) error) error {
+	if verify == nil || a.Lease.Attempt != 1 || ttl < time.Microsecond {
+		return ErrScope
+	}
+	if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return a.lockRunning(ctx, tx)
+	}); err != nil {
+		return err
+	}
+	if err := verify(ctx, a); err != nil {
+		return err
+	}
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := a.lockRunning(ctx, tx); err != nil {
+			return err
+		}
+		return execution.RenewLeaseBefore(ctx, tx, a.Lease, ttl, &a.Grant.ExpiresAt)
+	})
+}
+
+// CloseUnstarted reconciles the existing Knowledge cancellation marker. It
+// cannot clear a running lease, infer cancellation from a missing row, or
+// declare that an in-flight remote effect has stopped.
+func CloseUnstarted(ctx context.Context, db *gorm.DB, p Pending) error {
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		job, err := lockedPending(tx, p.identity())
+		if err != nil {
+			return err
+		}
+		saved, config, err := describe(job)
+		if err != nil || saved != p {
+			return ErrScope
+		}
+		var plan, states []byte
+		if err := tx.Raw(`SELECT plan,item_states FROM knowledge_batch WHERE tenant=? AND library=? AND batch=?
+            AND state='canceled' AND cancel_requested AND NOT unknown_remote_writes FOR UPDATE`,
+			p.Actor.Tenant, p.Library, p.Batch).Row().Scan(&plan, &states); err != nil {
+			return err
+		}
+		if err := matchPlan(p, config, plan, states, "canceled"); err != nil {
+			return err
+		}
+		return execution.CancelUnstarted(ctx, tx, p.identity())
+	})
+}
