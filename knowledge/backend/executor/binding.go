@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/addp/common/execution"
@@ -215,7 +216,9 @@ func lockReady(tx *gorm.DB, p Pending, config *execution.KnowledgeBatch) error {
 	return nil
 }
 
-func matchPlan(p Pending, config *execution.KnowledgeBatch, plan, states []byte, expected string) error {
+// Every planned item must be present. At least one must have the required
+// state; only a settled running cancellation can also contain prior outcomes.
+func matchPlan(p Pending, config *execution.KnowledgeBatch, plan, states []byte, required string, prior ...string) error {
 	var saved struct {
 		Tenant  int
 		Library int64
@@ -232,12 +235,21 @@ func matchPlan(p Pending, config *execution.KnowledgeBatch, plan, states []byte,
 		len(saved.Entries) != len(config.Entries) || len(progress) != len(config.Entries) {
 		return ErrScope
 	}
+	found := false
 	for i, doc := range config.Entries {
 		entry := saved.Entries[i]
 		if entry.Item != doc.ItemID || entry.Path != doc.RelativePath || entry.Digest != doc.SourceDigest ||
-			entry.Key != fmt.Sprintf("%d:%s", doc.ItemID, doc.SourceDigest) || progress[entry.Key] != expected {
+			entry.Key != fmt.Sprintf("%d:%s", doc.ItemID, doc.SourceDigest) {
 			return ErrScope
 		}
+		if progress[entry.Key] == required {
+			found = true
+		} else if !slices.Contains(prior, progress[entry.Key]) {
+			return ErrScope
+		}
+	}
+	if !found {
+		return ErrScope
 	}
 	return nil
 }

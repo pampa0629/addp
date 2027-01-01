@@ -74,19 +74,32 @@ func ClaimNext(ctx context.Context, db *gorm.DB, tenant int, worker string, ttl 
 	return result, nil
 }
 
-// lockRunning serializes with cancellation and membership changes. Lock the
-// execution before the batch, then sample database time after all waits.
-func (a Attempt) lockRunning(ctx context.Context, tx *gorm.DB) error {
+// lockAttempt checks the identity even when acting only to close a lease.
+// A cancellation does not grant permission to read, renew or publish.
+func (a Attempt) lockAttempt(ctx context.Context, tx *gorm.DB) (*execution.TaskExecution, *execution.KnowledgeBatch, error) {
+	if a.Lease.Attempt != 1 {
+		return nil, nil, ErrScope
+	}
 	job, err := execution.LockActiveLease(ctx, tx, a.Lease)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	p, _, err := describe(job)
+	p, config, err := describe(job)
 	if err != nil || p != a.Grant.Pending || job.ExecutionAuthorizationID == nil ||
 		*job.ExecutionAuthorizationID != a.Grant.AuthorizationID || job.AuthorizationExpiresAt == nil ||
 		!job.AuthorizationExpiresAt.Equal(a.Grant.ExpiresAt) {
-		return ErrScope
+		return nil, nil, ErrScope
 	}
+	return job, config, nil
+}
+
+// Lock the execution before the batch, then sample database time after all waits.
+func (a Attempt) lockRunning(ctx context.Context, tx *gorm.DB) error {
+	job, _, err := a.lockAttempt(ctx, tx)
+	if err != nil {
+		return err
+	}
+	p := a.Grant.Pending
 	var ok bool
 	if err := tx.Raw(`SELECT true FROM knowledge_batch WHERE tenant=? AND library=? AND batch=?
 		AND state='running' AND NOT cancel_requested AND NOT unknown_remote_writes FOR UPDATE`,
@@ -109,7 +122,7 @@ func (a Attempt) lockRunning(ctx context.Context, tx *gorm.DB) error {
 // Renew brackets external System and protection revalidation with local
 // checks. No SQL lock is held during an external call.
 func (a Attempt) Renew(ctx context.Context, db *gorm.DB, ttl time.Duration, verify func(context.Context, Attempt) error) error {
-	if verify == nil || a.Lease.Attempt != 1 || ttl < time.Microsecond {
+	if verify == nil || ttl < time.Microsecond {
 		return ErrScope
 	}
 	if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -141,15 +154,34 @@ func CloseUnstarted(ctx context.Context, db *gorm.DB, p Pending) error {
 		if err != nil || saved != p {
 			return ErrScope
 		}
-		var plan, states []byte
-		if err := tx.Raw(`SELECT plan,item_states FROM knowledge_batch WHERE tenant=? AND library=? AND batch=?
-            AND state='canceled' AND cancel_requested AND NOT unknown_remote_writes FOR UPDATE`,
-			p.Actor.Tenant, p.Library, p.Batch).Row().Scan(&plan, &states); err != nil {
-			return err
-		}
-		if err := matchPlan(p, config, plan, states, "canceled"); err != nil {
+		if err := lockCanceled(tx, p, config); err != nil {
 			return err
 		}
 		return execution.CancelUnstarted(ctx, tx, p.identity())
 	})
+}
+
+// CloseCanceled only reconciles an already settled owner cancellation. The
+// owner has verified remote effects. Revocation must not keep a lease alive.
+func (a Attempt) CloseCanceled(ctx context.Context, db *gorm.DB) error {
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		_, config, err := a.lockAttempt(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := lockCanceled(tx, a.Grant.Pending, config, "succeeded", "skipped", "failed"); err != nil {
+			return err
+		}
+		return execution.CompleteWithLease(ctx, tx, a.Lease, execution.ExecutionStatusCancelled, nil)
+	})
+}
+
+func lockCanceled(tx *gorm.DB, p Pending, config *execution.KnowledgeBatch, prior ...string) error {
+	var plan, states []byte
+	if err := tx.Raw(`SELECT plan,item_states FROM knowledge_batch WHERE tenant=? AND library=? AND batch=?
+		AND state='canceled' AND cancel_requested AND NOT unknown_remote_writes FOR UPDATE`,
+		p.Actor.Tenant, p.Library, p.Batch).Row().Scan(&plan, &states); err != nil {
+		return err
+	}
+	return matchPlan(p, config, plan, states, "canceled", prior...)
 }
