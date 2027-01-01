@@ -170,7 +170,7 @@ for revision in 7 8 9; do
     else
         test "$result" = 0
     fi
-    test "$(admin <<<"SELECT CONCAT(version, '/', pending_version) FROM startup_schema_revision WHERE owner='system_execution_authorization'")" = '10/0'
+    test "$(admin <<<"SELECT CONCAT(version, '/', pending_version) FROM startup_schema_revision WHERE owner='system_execution_authorization'")" = '11/0'
     test "$(admin <<<"SELECT trigger_name FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name IN ('develop_file_validate_raster_paths','develop_file_validate_raster_scope','develop_file_validate_tiff_sources','develop_file_validate_cog_targets')")" = 'develop_file_validate_cog_targets'
 done
 admin <<'SQL'
@@ -178,7 +178,7 @@ SQL
 test "$(echo "SELECT version>0 AND pending_version=0 FROM startup_schema_revision WHERE owner='system_iam_foundation'" | runtime)" = 1
 test "$(echo "SELECT COUNT(*) FROM startup_schema_revision WHERE owner IN ('system_iam_foundation','system_access_request_locks','system_module_registry','system_engine_catalog','system_access_target_locks','system_source_grant_catalog','system_engine_delegations','system_cleanup_requests','system_execution_authorization','system_search_authorization') AND version>0 AND pending_version=0" | runtime)" = 10
 # MySQL may escape apostrophes in the CHECK expression's serialized SQL.
-test "$(admin <<<"SELECT COUNT(*) FROM information_schema.check_constraints WHERE constraint_schema=DATABASE() AND constraint_name='ck_execution_authorization_audience_v3' AND REGEXP_LIKE(check_clause,'(^|[^[:alnum:]_])trino([^[:alnum:]_]|$)')")" = 1
+test "$(admin <<<"SELECT COUNT(*) FROM information_schema.check_constraints WHERE constraint_schema=DATABASE() AND constraint_name='ck_execution_authorization_audience_v4' AND REGEXP_LIKE(check_clause,'(^|[^[:alnum:]_])trino([^[:alnum:]_]|$)')")" = 1
 runtime <<'SQL'
 INSERT INTO cleanup_requests(request_id,tenant_id,requested_by,parent_execution_id,intent_digest,source_operation_id,action,protocol,engine_confirmation,requested_scope)
 VALUES ('00000000-0000-4000-8000-000000000001',1,1,'00000000-0000-4000-8000-000000000002',SHA2('scan',256),'source-1','scan','{ "signed": true }','','[]');

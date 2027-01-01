@@ -229,7 +229,7 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 	assertRepositoryRolePermissions(t, roles, "platform.knowledge_runtime", []string{"system.runtime_registry.update"})
 	assertRepositoryRolePrincipalTypes(t, roles, "tenant.knowledge_runtime", []string{"service_principal"})
 	assertRepositoryRoleScopes(t, roles, "tenant.knowledge_runtime", []string{"tenant"})
-	assertRepositoryRolePermissions(t, roles, "tenant.knowledge_runtime", []string{"inference.runtime.execute", "security.protection_projection.read", "security.protection_projection.update", "system.engine_descriptor.read"})
+	assertRepositoryRolePermissions(t, roles, "tenant.knowledge_runtime", []string{"inference.runtime.execute", "security.protection_projection.read", "security.protection_projection.update", "system.engine_descriptor.read", "system.execution_authorization.execute"})
 	for _, role := range roles {
 		for _, key := range role.Permissions {
 			if strings.HasPrefix(key, "knowledge.") {

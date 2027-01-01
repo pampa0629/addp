@@ -73,7 +73,7 @@ Monitor 任务诊断使用 Owner 的当前读取权限。平台日志正文另�
 
 ### 5.2 计算执行授权
 
-同步调用、后台执行及交互会话各有独立入口。后台消费按下列共用绑定及对应专用目的核验。[内部任务](#521-内部任务执行授权) · [Manager 剖析](#522-manager-剖析执行授权) · [模型快显](#523-精确组成模型快显执行授权) · [Develop 受控文件](authorization/Develop工作流读写授权.md#524-develop-geopackage-工作流的精确读写) · [Transfer 单对象导入](#525-transfer-单对象导入执行授权)。
+同步调用、后台执行及交互会话各有独立入口。后台消费按下列共用绑定及对应专用目的核验。[内部任务](#521-内部任务执行授权) · [Manager 剖析](#522-manager-剖析执行授权) · [模型快显](#523-精确组成模型快显执行授权) · [Develop 受控文件](authorization/Develop工作流读写授权.md#524-develop-geopackage-工作流的精确读写) · [Transfer 单对象导入](#525-transfer-单对象导入执行授权) · [Knowledge 批量索引](#526-knowledge-批量索引执行授权)。
 
 | 环节 | 裁决 |
 | --- | --- |
@@ -150,6 +150,16 @@ Manager 按同一计划执行并施加 Security；读取历史结果须复核生
 - **消费与读取。** `POST /execution-authorizations/{id}/transfer-object-accesses` 限固定 addp-transfer Tenant Service 匹配 execution／attempt／lease 和冻结范围，通用 engine-accesses 不接收此 EA。复核发起人、当前权限、源 Grant／引擎版本、目标 PostgreSQL 状态及配置，只返回精确源连接。Worker 以 locator 的 item_id 核对 Meta 引擎、路径、指纹、single 和 Parquet 事实，在 Open／Describe 及每批前重核。收权后终止并按目标事务退出。对象历史版本与跨对象一致性不在保证范围；前端、数据库拒绝用例及真实导入分别验收。
 
 单对象实际打开后，读取会话才提供完整 ReadSet；冻结实际连接返回的源 Engine 版本与目标首次新建提交事实。仅上述 RustFS → PG 新建表可按[成果初始授权](authorization/上传与任务产出初始授权.md#558-任务产出数据与初始使用权)办理。System 在签发时独立复核当前身份、功能权限、源 Grant、版本、Meta 边界和目标历史，沿原规则计算期限。旧执行不回填证据，原拒绝不重开；已有成果走显式精确授权，自动签发另以新建成果验收。
+
+### 5.2.6 Knowledge 批量索引执行授权
+
+首期只处理同租户用户手工确认的新增关联。Knowledge 核对库维护资格、目录绑定、保护策略和新增条件，在线按用户身份读取每个原件并确认 SHA-256。仅保存执行事实，不持久化用户凭据。System 不负责确认库成员或发布索引。
+
+1. **冻结。** Knowledge 创建不可领取的 pending 执行，`module=source=knowledge`，`task_type=knowledge_batch_index`，`source_task_id=batch_id`，手工 bounded、无父执行、最多一次尝试。发起人和 actor 相同，保存原 Tenant、Principal、Membership 和授权版本。`common/execution.ParseKnowledgeBatch` 解析 v1 配置，包含小写 UUID 的 `batch_id`、正整数 `library_id`、`version=1` 和 1 至 100 条 `entries`，整体不超过 512 KiB。每项固定 `engine_id, item_id, relative_path, source_digest, format, item_type, storage_ref, fingerprint`。按 POSIX 路径段排序，禁止重复路径、编号或指纹。摘要采用完整配置的公共规范化 JSON，不对调用方的原始字节直接取摘要。
+2. **签发。** 第一方登录用户向 `POST /api/v1/system/auth/execution-authorizations/knowledge-batches` 提交 `execution_id` 和可选秒数 `expires_in`。默认 15 分钟，最长一小时。System 核对真实待执行任务和原主体，要求 `knowledge.library.update`、`meta.catalog.read` 及在线原件读取要求的 `manager.data_item.read`。每项必须由当前 Meta 完整单文档事实证明编号、指纹、格式与原生路径，且具有当前来源 read。仅 metadata 不足。配置可描述 file/object 和 pdf/text/markdown，并不新增引擎或格式准入。仅有显示路径、需要额外类型段的 Git 文件、组成不完整或旧 Meta 缺文档事实均拒绝。
+3. **绑定。** System 按唯一 execution 封存 `audience=knowledge`、清单、规范摘要和各引擎版本，仅返回限时引用、租户、用途、执行、摘要和期限。未绑定时相同请求幂等，无续期。Knowledge 锁定原计划核对摘要及当前资格，绑定未过期引用后才可领取。取消时终止执行并停止续租，重试需重新确认。
+4. **消费。** 仅本租户 `addp-knowledge` 的当前机器身份可调用 `POST /api/v1/system/execution-authorizations/{id}/knowledge-document-accesses`。请求仅含 `execution_id, attempt, lease_token, batch_id, library_id, item_id, source_digest, operation`。按真实 running 执行、首次 attempt、活动租约和绑定引用逐次核对原身份、版本、期限、权限、清单、引擎与当前 Meta、来源规则。通用引擎接口拒绝此用途。核验失败不得继续读取、续租或发布。
+5. **交付。** `check` 不开流，通过返回 204。`read` 和 `verify` 只打开封存项，按在线原件限额读取并比对实际摘要，交付前再次核权和核租约。仅 `read` 返回原件，`verify` 成功返回 204。禁止输出连接、下载链接或缓存允许结果。审计分别记录签发、检查、打开、验证或交付授权，省略原件、凭据、路径和清单。成功审计仅证明该阶段授权成立。Knowledge 在取件、续租和发布前复核库与保护状态，在发布前逐项 verify，失败时不切换可见版本。
 
 ### 5.3 Notebook 会话授权
 

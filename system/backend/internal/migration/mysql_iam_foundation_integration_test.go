@@ -1104,10 +1104,7 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 			t.Fatalf("administrator authorization version after asset.entry.read: got %d want %d", adminBefore, adminAt49+1)
 		}
 		for range 2 {
-			if err := MigrateMySQLIAMFoundation(db); err != nil {
-				t.Fatal(err)
-			}
-			if err := RequireMySQLIAMFoundation(db); err != nil {
+			if err := migrateSystemMySQL(db, mysqlIAMFoundationOwner, 56, "mysql_iam", installMySQLIAMCatalogThrough56); err != nil {
 				t.Fatal(err)
 			}
 			var valid int
@@ -1122,6 +1119,31 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 			}
 			if got := version(t, 100); got != otherBefore {
 				t.Fatalf("unrelated principal authorization version: got %d want %d", got, otherBefore)
+			}
+		}
+	})
+	t.Run("revision 56 to 57 grants only Knowledge runtime execution", func(t *testing.T) {
+		if err := RequireMySQLIAMFoundation(db); err == nil || !strings.Contains(err.Error(), "database=56 process=57") {
+			t.Fatal("stale IAM admitted", err)
+		}
+		var holder int64
+		if err := db.Raw("SELECT id FROM service_principals WHERE name='addp-knowledge'").Row().Scan(&holder); err != nil {
+			t.Fatal(err)
+		}
+		before, admin := version(t, holder), version(t, administrator.ID)
+		for range 2 {
+			if err := MigrateMySQLIAMFoundation(db); err != nil {
+				t.Fatal(err)
+			}
+			if err := RequireMySQLIAMFoundation(db); err != nil {
+				t.Fatal(err)
+			}
+			var count int
+			if err := db.Raw("SELECT COUNT(*) FROM role_permissions b JOIN roles r ON r.id=b.role_id JOIN permissions p ON p.id=b.permission_id WHERE r.tenant_id IS NULL AND r.role_key='tenant.knowledge_runtime' AND p.permission_key='system.execution_authorization.execute' AND b.source_type='product'").Row().Scan(&count); err != nil || count != 1 {
+				t.Fatal("knowledge execution binding", count, err)
+			}
+			if got := version(t, holder); got != before+1 || version(t, administrator.ID) != admin {
+				t.Fatalf("Knowledge version %d -> %d; administrator %d -> %d", before, got, admin, version(t, administrator.ID))
 			}
 		}
 	})

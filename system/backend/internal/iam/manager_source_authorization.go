@@ -8,6 +8,7 @@ import (
 	"time"
 
 	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/execution"
 	commonmodels "github.com/addp/common/models"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -20,6 +21,7 @@ import (
 type ExecutionSourceReadVerifier func(context.Context, *gorm.DB, *ExecutionAuthorization) (*ExecutionSourceReadObservation, error)
 
 type ExecutionSourceReadObservation struct {
+	Document   *execution.KnowledgeDocument
 	ObservedAt time.Time
 	Engine     *commonmodels.Engine
 }
@@ -61,6 +63,8 @@ type issuedManagerSourceAuthorization struct {
 }
 
 type authorizeManagerSourceInput struct {
+	KnowledgeItemID    int64
+	KnowledgePhase     string
 	AuthorizationID    int64
 	ExecutionID        uuid.UUID
 	Attempt            int
@@ -107,7 +111,7 @@ func (s *managerSourceAuthorizationService) issue(ctx context.Context, input iss
 	if err != nil {
 		return nil, err
 	}
-	preRow.SourceReadScope, err = s.purpose.scope(preRaw)
+	preRow.SourceReadScope, err = s.repository.currentSourceScope(ctx, preRow, s.purpose, preRaw)
 	if err != nil {
 		return nil, err
 	}
@@ -161,11 +165,11 @@ func (s *managerSourceAuthorizationService) issue(ctx context.Context, input iss
 		if err != nil {
 			return err
 		}
-		row.SourceReadScope, err = s.purpose.scope(raw)
+		row.SourceReadScope, err = tx.currentSourceScope(ctx, row, s.purpose, raw)
 		if err != nil {
 			return err
 		}
-		if row.SourceReadScope.file != nil || row.SourceReadScope.fileGDB != nil || row.SourceReadScope.object != nil {
+		if row.SourceReadScope.knowledge != nil || row.SourceReadScope.file != nil || row.SourceReadScope.fileGDB != nil || row.SourceReadScope.object != nil {
 			var prior ExecutionAuthorization
 			lookup := tx.db.WithContext(ctx).Clauses(clause.Locking{Strength: "SHARE"}).Where("audience=? AND execution_id=?", s.purpose.audience(), input.ExecutionID).Take(&prior)
 			if lookup.Error == nil {
@@ -202,6 +206,9 @@ func (s *managerSourceAuthorizationService) issue(ctx context.Context, input iss
 			return ErrExecutionAuthorizationUnavailable
 		}
 		accesses := []ExecutionAuthorizationEngineAccess{{EngineID: int64(targets[0].EngineID), Effects: []string{"read"}}}
+		if k := row.SourceReadScope.Knowledge(); k != nil {
+			accesses = k.accesses()
+		}
 		if object := row.SourceReadScope.Object(); object != nil {
 			accesses = append(accesses, ExecutionAuthorizationEngineAccess{EngineID: int64(object.TargetEngineID), Effects: []string{"write"}})
 		}
@@ -214,7 +221,7 @@ func (s *managerSourceAuthorizationService) issue(ctx context.Context, input iss
 		if err := NewAuditWriter(tx).Write(ctx, AuditEvent{Metadata: audit,
 			EventName: "iam.execution_authorization.issued", Result: AuditResultSucceeded, RiskLevel: AuditRiskLow,
 			ModuleName: "system", EntityType: "execution_authorization", EntityID: strconv.FormatInt(row.ID, 10),
-			Details: map[string]any{"audience": s.purpose.audience(), "execution_id": row.ExecutionID.String(), "source_read_scope": row.SourceReadScope}}); err != nil {
+			Details: map[string]any{"audience": s.purpose.audience(), "execution_id": row.ExecutionID.String(), "source_read_scope": sourceAuditScope(row.SourceReadScope, 0, "issue")}}); err != nil {
 			return err
 		}
 		// A slow audit must not turn expired credentials, assignments or source
@@ -279,7 +286,7 @@ func (s *managerSourceAuthorizationService) authorize(ctx context.Context, input
 		if err != nil {
 			return err
 		}
-		scope, err := s.purpose.scope(raw)
+		scope, err := tx.currentSourceScope(ctx, preRow, s.purpose, raw)
 		if err != nil || !reflect.DeepEqual(scope, preRow.SourceReadScope) {
 			return ErrExecutionAuthorizationUnavailable
 		}
@@ -321,7 +328,7 @@ func (s *managerSourceAuthorizationService) authorize(ctx context.Context, input
 		if err != nil {
 			return err
 		}
-		currentScope, err := s.purpose.scope(raw)
+		currentScope, err := tx.currentSourceScope(ctx, row, s.purpose, raw)
 		if err != nil || !reflect.DeepEqual(currentScope, row.SourceReadScope) {
 			return ErrExecutionAuthorizationUnavailable
 		}
@@ -348,7 +355,7 @@ func (s *managerSourceAuthorizationService) authorize(ctx context.Context, input
 			EventName: "iam.execution_authorization.consumed", Result: AuditResultSucceeded, RiskLevel: AuditRiskLow,
 			ModuleName: "system", EntityType: "execution_authorization", EntityID: strconv.FormatInt(row.ID, 10),
 			Details: map[string]any{"audience": s.purpose.audience(), "execution_id": row.ExecutionID.String(), "attempt": input.Attempt,
-				"source_read_scope": row.SourceReadScope}}); err != nil {
+				"source_read_scope": sourceAuditScope(row.SourceReadScope, input.KnowledgeItemID, input.KnowledgePhase)}}); err != nil {
 			return err
 		}
 		// Auditing and lock waits may cross a deadline; never commit success then.
