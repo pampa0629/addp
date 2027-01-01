@@ -29,6 +29,9 @@ func FileSingleInput(
 	scanDepth string,
 ) input {
 	attrs := metaattr.JSONMap(metaattr.BuildAttributes(metaitem.AttributeInput(detected)))
+	if file.GitBlobID != "" {
+		metaattr.SetStorage(attrs, "git_blob", file.GitBlobID)
+	}
 	if file.ContentType != "" {
 		metaattr.SetStorage(attrs, "content_type", file.ContentType)
 	}

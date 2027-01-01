@@ -16,6 +16,12 @@ func ClearContentDerivedAttributes(attrs map[string]interface{}) {
 	}
 }
 
+// GitBlobChanged prevents a basic rediscovery from marking a new or
+// previously unversioned Git blob as already enriched.
+func GitBlobChanged(previous, current models.JSONMap) bool {
+	return commonJSON.String(previous, "storage", "git_blob") != commonJSON.String(current, "storage", "git_blob")
+}
+
 // SameItemFormat reports whether a deep snapshot describes the current reader and item.
 func SameItemFormat(a, b models.JSONMap) bool {
 	for _, key := range []string{"layout", "format", "data_type"} {

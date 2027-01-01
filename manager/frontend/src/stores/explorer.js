@@ -413,8 +413,9 @@ export const useExplorerStore = defineStore('explorer', {
 
       try {
         const loc = parseLocator(locator)
+        const engine = this.engines.find(entry => Number(entry.id) === Number(loc.engineId))
         const response = scanDepth === 'deep'
-          ? await dataExplorerAPI.deepScanNode(loc.engineId, locator)
+          ? await dataExplorerAPI.deepScanNode(loc.engineId, locator, engine?.engine_type)
           : await dataExplorerAPI.refreshNode(loc.engineId, locator)
         const payload = response?.data || response
         const result = scanDepth === 'deep' ? { run: payload } : payload

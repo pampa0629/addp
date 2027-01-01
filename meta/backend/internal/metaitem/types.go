@@ -36,6 +36,7 @@ type ResourceClaimSet map[string]bool
 // StorageFileRef 是 Meta item resolver 使用的扫描期文件资源引用。
 // 它不是 engine catalog 主模型；catalog 结构应由 plugin.EngineCatalogEntry 表达。
 type StorageFileRef struct {
+	GitBlobID         string
 	Name              string
 	Path              string
 	EngineCatalogPath plugin.EngineCatalogPath

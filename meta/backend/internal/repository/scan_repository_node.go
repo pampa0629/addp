@@ -8,6 +8,7 @@ import (
 	"time"
 
 	platformmysql "github.com/addp/common/infra/database/mysql"
+	commonJSON "github.com/addp/common/jsonmap"
 	"github.com/addp/common/resourcetree"
 	"github.com/addp/meta/internal/models"
 	"gorm.io/gorm"
@@ -269,6 +270,10 @@ func (r *ScanRepository) FinalizeNodeStateWithDepth(
 	}
 
 	if status == "completed" {
+		// Publish the Git listing checkpoint with completion, never on failure.
+		if commonJSON.String(node.Attributes, "storage", "git_listing") != "" {
+			update["attributes"] = node.Attributes
+		}
 		update["scanned_at"] = time.Now()
 		update["scanned_depth"] = mergeScannedDepth(node.ScannedDepth, scanDepth)
 	}

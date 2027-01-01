@@ -331,7 +331,7 @@ func (r *ScanRepository) GetItemByFingerprint(tenantID uint, fingerprint string)
 }
 
 func itemScanDepth(previous *models.MetaItem, attrs models.JSONMap, requested string) string {
-	if attrs != nil && !metaattr.SameItemFormat(previous.Attributes, attrs) {
+	if attrs != nil && (metaattr.GitBlobChanged(previous.Attributes, attrs) || !metaattr.SameItemFormat(previous.Attributes, attrs)) {
 		return mergeScannedDepth(models.ScannedDepthNone, requested)
 	}
 	return mergeScannedDepth(previous.ScannedDepth, requested)
