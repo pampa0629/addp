@@ -1,3 +1,5 @@
+import { gitStorageName } from './gitCatalogIdentity.mjs'
+
 // The backend accepts a numeric int64 Engine ID inside the structured path.
 // Serialize its canonical decimal spelling directly, never through Number.
 export function serializeEngineCatalogTarget(target) {
@@ -183,7 +185,7 @@ export async function readNativeApprovalFacts(target, readFacts) {
   const whole = ['directory','bucket','prefix'].includes(target.segments.at(-1)?.term)
   if (!metadataPath(target)) throw new Error('invalidDataItemBoundary')
   const iceberg = icebergPath(target)
-  const name = target.segments.slice(1).map(part => iceberg ? escapeCatalogSegment(part.name) : part.name).join(file || whole || iceberg ? '/' : '.')
+  const name = target.segments.slice(1).map(part => iceberg ? escapeCatalogSegment(part.name) : gitStorageName(part)).join(file || whole || iceberg ? '/' : '.')
   const key = `${target.engine_id}:${name}`
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key))
   const candidate = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
@@ -237,7 +239,7 @@ export async function readNativeApprovalFacts(target, readFacts) {
       String(facts.engine_id) !== target.engine_id || facts.item_type !== 'table' || facts.full_name !== name)) return boundaryError()
   const nativeObject = target.segments.at(-1)?.term === 'object' && facts.boundary?.native_target !== undefined
   const nativeFile = file && gitPath(target) && facts.boundary?.native_target !== undefined
-  if (nativeObject && (Object.keys(facts.boundary).sort().join(',') !== 'layout,native_target' || facts.full_name !== name || facts.boundary.layout !== 'single')) throw new Error('invalidDataItemBoundary')
+  if ((nativeObject || nativeFile) && (Object.keys(facts.boundary).sort().join(',') !== 'layout,native_target' || facts.full_name !== name || facts.boundary.layout !== 'single')) throw new Error('invalidDataItemBoundary')
   const fileLayout = composition?.format === 'tiff' ? composition.source_layout : ['gltf', 'envi', 'udb'].includes(composition?.format) ? 'multi' : 'single'
   if (file && (String(facts.engine_id) !== target.engine_id || facts.item_type !== target.segments.at(-1).term || facts.boundary?.layout !== fileLayout ||
       (!nativeObject && !nativeFile && facts.boundary?.native_target !== undefined))) throw new Error('invalidDataItemBoundary')

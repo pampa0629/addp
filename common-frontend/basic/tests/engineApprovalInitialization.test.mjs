@@ -89,12 +89,16 @@ test('Git file approval accepts service, namespace, repository and ref paths', a
     { term: 'directory', kind: 'directory', name: 'docs' },
     { term: 'file', kind: 'file', name: 'README.md' }
   ] }
-  const name = native.segments.slice(1).map(part => part.name).join('/')
+  const name = 'pampa0629/gischain/branch:feature%2Fapi/docs/README.md'
   const candidate = Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`49:${name}`))).toString('hex')
   const facts = { schema_version: 'meta.data_item_authorization_facts/v1', engine_id: '49', item_type: 'file', full_name: name,
     item_fingerprint: candidate, basis_state: 'complete', boundary_hash: 'c'.repeat(64), boundary: { layout: 'single', native_target: native } }
   const observed = await observeNativeApprovalBinding(native, async (id, fp) => { assert.equal(id, '49'); assert.equal(fp, candidate); return facts })
   assert.deepEqual(observed.native_target, native)
+  const tag = structuredClone(native)
+  tag.segments[3].kind = 'tag'
+  await assert.rejects(observeNativeApprovalBinding(tag, async () => facts), /invalidDataItemBoundary/)
+  await assert.rejects(observeNativeApprovalBinding(native, async () => ({ ...facts, full_name: name.replace('branch:', '') })), /invalidDataItemBoundary/)
   await assert.rejects(observeNativeApprovalBinding({ ...native, segments: native.segments.map((part, index) => index === 1 ? { ...part, name: '../owner' } : part) }, async () => facts), /invalidDataItemBoundary/)
 })
 
