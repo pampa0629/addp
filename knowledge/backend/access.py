@@ -188,6 +188,19 @@ class RequestAccess:
             raise PermissionError
         await self.library(doc.library, operation == "index")
 
+    async def _visible_target(self, doc: Document, allowed_formats):
+        await self.require_library(doc, "read")
+        async with MetaClient(self.settings.meta_url, user_token=self._token) as meta:
+            try:
+                item = await meta.get(f"/api/v1/meta/items/{doc.item}")
+            except httpx.HTTPStatusError as exc:
+                # Meta uses 404 for both missing and hidden items. Only that
+                # candidate is unavailable. Catalog-wide failures must propagate.
+                if exc.response.status_code == 404:
+                    raise PermissionError("metadata item not visible") from exc
+                raise
+        return document_target(doc, item, allowed_formats)
+
     async def authorize_document(self, doc: Document, allowed_formats):
         """Recheck catalog visibility and canonical format without opening the source.
 
@@ -195,10 +208,7 @@ class RequestAccess:
         for whether the current user can still see the catalog item, while source
         bytes remain reserved for association, refresh and citation delivery.
         """
-        await self.require_library(doc, "read")
-        async with MetaClient(self.settings.meta_url, user_token=self._token) as meta:
-            item = await meta.get(f"/api/v1/meta/items/{doc.item}")
-        target = document_target(doc, item, allowed_formats)
+        target = await self._visible_target(doc, allowed_formats)
         return target["format"]
 
     async def check_source_read(self, doc: Document, source_format: str) -> None:
@@ -210,10 +220,7 @@ class RequestAccess:
         Business originals merely to decide whether indexed passages may be
         delivered.
         """
-        await self.require_library(doc, "read")
-        async with MetaClient(self.settings.meta_url, user_token=self._token) as meta:
-            item = await meta.get(f"/api/v1/meta/items/{doc.item}")
-        target = document_target(doc, item, (source_format,))
+        target = await self._visible_target(doc, (source_format,))
         origin = self.settings.system_url
         async with httpx.AsyncClient(
             base_url=origin, transport=trace_transport(origin), trust_env=False, timeout=30

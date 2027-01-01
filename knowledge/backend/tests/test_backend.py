@@ -150,6 +150,7 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.revoke_on_search = False
         self.fail_parse = False
         self.final_meta_status = None
+        self.meta_item_status = {}
         self.meta_item_requests = 0
         self.tokens = {f"Bearer addp_at_{secrets.token_hex(16)}": i for i in (1, 2)}
         self.service_token = "addp_at_" + secrets.token_hex(16)
@@ -389,6 +390,8 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         if host == "meta.invalid" and path.startswith("/api/v1/meta/items/"):
             item_id = int(path.rsplit("/", 1)[-1])
             self.meta_item_requests += 1
+            if item_id in self.meta_item_status:
+                return httpx.Response(self.meta_item_status[item_id])
             if item_id in (7, 8):
                 return httpx.Response(200, json=item(item_id, "file" if item_id == 8 else "object"))
             if item_id == 9:
@@ -708,6 +711,27 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         await self.call(1, "DELETE", self.library + "/readers/2", 204)
         revoked = await self.call(2, "POST", self.library + "/search", 403, json={"query": "day"})
         self.assertEqual(revoked.json()["error_code"], "forbidden")
+
+    async def test_search_skips_hidden_meta_items_but_not_catalog_failures(self):
+        await self.call(1, "POST", self.path, 201)
+        await self.call(1, "POST", self.library + "/engines/4/items/8", 201)
+        await self.call(1, "PUT", self.library + "/readers/2", 204)
+        self.allowed.add(2)
+        reads = self.reads
+        for path in (self.library + "/search/page", BASE + "/search/page"):
+            with self.subTest(path=path):
+                self.meta_item_status = {7: 404}
+                visible = await self.call(2, "POST", path, 200, json={"query": "day"})
+                self.assertEqual([(hit["item_id"], hit["text"]) for hit in visible.json()["data"]], [(8, "Saturday")])
+                self.meta_item_status[8] = 404
+                hidden = await self.call(2, "POST", path, 200, json={"query": "day"})
+                self.assertEqual(hidden.json()["data"], [])
+                self.assertFalse(hidden.json()["page"]["has_more"])
+                for status in (403, 503):
+                    self.meta_item_status = {8: status}
+                    denied = await self.call(2, "POST", path, status, json={"query": "day"})
+                    self.assertNotIn("data", denied.json())
+        self.assertEqual(self.reads, reads)
 
     async def test_paged_search_rechecks_source_after_cursor_issuance(self):
         schema = (await (await self.db.execute("SELECT current_schema()")).fetchone())[0]
