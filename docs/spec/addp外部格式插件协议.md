@@ -148,7 +148,7 @@ Runtime 宿主负责 Engine 侧协议、发现、身份和健康检查，交付�
 
 ### 登记独立 HTTPS Runtime
 
-仅提供格式读取的第三方可以单独部署服务，无需 ADDP 源码、GeoPython 或工作流算子。见[独立 Python 读取器](../guide/format-runtime/reader.py)和[离线自检](../guide/format-runtime/check.py)。将两个文件放到同一目录，在装有 Flask、PyArrow 的环境执行 `python check.py`。示例 `.field` 以 `FIELD/1` 和换行开头，后续每行一个深度值，`NA` 表示缺失。该示例限制输入为 1 MiB。部署时把 WSGI 应用 `reader:app` 放在 HTTPS 服务后，设置 `FORMAT_ARTIFACT_DIGEST` 为实际部署制品的 SHA-256。自检使用的占位值仅供测试。
+仅提供格式读取的第三方可以单独部署服务，无需 ADDP 源码、GeoPython 或工作流算子。参见[独立格式插件示例](../guide/format-runtime/README.md)。示例含 Python 读取器、依赖清单、合成样本和离线自检。运行 `python check.py` 验证协议，运行 `python reader.py` 在本机查看清单。部署时将 WSGI 应用 `reader:app` 放在受控的 HTTPS 服务后，设置 `FORMAT_ARTIFACT_DIGEST` 为实际部署制品的 SHA-256。
 
 1. 平台管理员在「格式插件」点击「登记 Runtime」。`POST /api/v1/system/platform/format-releases/hosts` 接受 `{"name":"测量数据","origin":"https://formats.example.org"}`。需要平台用户同时具有 `system.format_release.update` 和 `platform.engine_deployment.create`。主机必须有可信 TLS 证书和公网地址，可指定端口。不能含账号、路径、查询参数或片段。发现和业务请求不跟随重定向，不使用环境代理，连接时复核解析出的地址。服务方应限制允许的 ADDP 出口并自行保护部署环境。
 2. System 调用 `GET /api/formats`。返回 `application/json`，上限 1 MiB，超时 10 秒。响应为 `{"format_plugins":[...]}`。数组每项含上述四个登记字段和必填的 `manifest`，结构同本节的单表清单。协议、插件 ID 和版本必须一致。同一实例重复报告插件 ID、清单非法或无发布时拒绝登记。服务端只提取格式声明，忽略自报的其他能力和地址。
