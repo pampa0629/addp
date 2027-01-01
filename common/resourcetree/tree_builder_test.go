@@ -16,7 +16,7 @@ func TestTreeBuilderPreservesStructuredGitCatalogPathFromMetaAttributes(t *testi
 	path := gitplugin.FilePath(gitplugin.RefPath(77, []string{"group"}, "demo", gitplugin.KindBranch, "feature/api"), "docs/guide.md")
 	attrs := map[string]interface{}{"storage": map[string]interface{}{"catalog_path": path}}
 	itemID := uint(9)
-	item := models.MetaItem{ID: itemID, EngineID: 77, ItemType: "file", Name: "guide.md", FullName: path.StringPath(), Attributes: attrs}
+	item := models.MetaItem{ID: itemID, EngineID: 77, ItemType: "file", Name: "guide.md", FullName: path.StoragePath(), Attributes: attrs}
 	nodes := NewTreeBuilder().ConvertMetaItems(&models.Engine{ID: 77, EngineType: gitplugin.Type}, []models.MetaItem{item})
 	if len(nodes) != 1 {
 		t.Fatalf("nodes = %d, want 1", len(nodes))
@@ -25,11 +25,27 @@ func TestTreeBuilderPreservesStructuredGitCatalogPathFromMetaAttributes(t *testi
 	if err != nil {
 		t.Fatalf("ParseURI() error = %v", err)
 	}
+	if full, err := parsed.FullNameForEngine(gitplugin.Type); err != nil || full != item.FullName || parsed.PathString() != path.StringPath() {
+		t.Fatalf("Git locator round trip: %s %v", full, err)
+	}
 	if parsed.CatalogPath == nil || !reflect.DeepEqual(*parsed.CatalogPath, path) {
 		t.Fatalf("catalog path = %#v, want %#v", parsed.CatalogPath, path)
 	}
 }
 
+func TestLongGitRefNodeRetainsReadableName(t *testing.T) {
+	name := strings.Repeat("feature/", 31) + "release"
+	ref := gitplugin.RefPath(77, []string{"team"}, "repo", "branch", name)
+	key := ref.Segments[3].GitRefNodeName()
+	if len(key) > 255 || key == ref.Segments[3].GitRefStorageName() {
+		t.Fatal("ref node key exceeds column")
+	}
+	node := &models.MetaNode{ID: 10, EngineID: 77, NodeType: "ref", Name: key, FullName: ref.StoragePath(), Attributes: models.JSONMap{"storage": map[string]any{"catalog_path": ref}}}
+	got := NewTreeBuilder().convertMetaNode(&models.Engine{ID: 77, EngineType: gitplugin.Type}, node)
+	if got.Label != "branch:"+name {
+		t.Fatal("storage key shown as label", got.Label)
+	}
+}
 func TestCatalogPathFromAttributesAcceptsJSONMapSections(t *testing.T) {
 	path := gitplugin.FilePath(gitplugin.RefPath(77, []string{"group"}, "demo", gitplugin.KindBranch, "main"), "README.md")
 	attrs := models.JSONMap{"storage": models.JSONMap{"catalog_path": path}}

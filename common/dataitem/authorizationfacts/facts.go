@@ -282,6 +282,10 @@ func (f AuthorizationFacts) ComputeBoundaryHash() (string, error) {
 			return "", errors.New("native boundary does not match data item")
 		}
 	}
+	return f.hashBoundary()
+}
+
+func (f AuthorizationFacts) hashBoundary() (string, error) {
 	canonical := struct {
 		SchemaVersion   string                 `json:"schema_version"`
 		ItemFingerprint string                 `json:"item_fingerprint"`
@@ -310,7 +314,7 @@ func IsIcebergTarget(path plugin.EngineCatalogPath) bool {
 func nativeSingleIdentity(p plugin.EngineCatalogPath) (string, string, error) {
 	invalid := errors.New("unsupported native authorization target")
 	if isGitFileTarget(p) {
-		return plugin.EngineCatalogTermFile, p.StringPath(), nil
+		return plugin.EngineCatalogTermFile, p.StoragePath(), nil
 	}
 	if plugin.IsExactTopicPath(p) {
 		return "topic", p.Segments[1].Name, nil
@@ -385,7 +389,7 @@ func isGitFileTarget(p plugin.EngineCatalogPath) bool {
 		}
 		index++
 	}
-	if index+2 >= len(p.Segments) {
+	if index == 1 || index+2 >= len(p.Segments) {
 		return false
 	}
 	repository := p.Segments[index]
@@ -394,7 +398,7 @@ func isGitFileTarget(p plugin.EngineCatalogPath) bool {
 	}
 	index++
 	ref := p.Segments[index]
-	if ref.Term != "ref" || (ref.Kind != "branch" && ref.Kind != "tag" && ref.Kind != "commit") || !validRefSegmentName(ref.Name) {
+	if !ref.ValidGitRef() {
 		return false
 	}
 	index++
@@ -418,10 +422,6 @@ func IsGitFileTarget(p plugin.EngineCatalogPath) bool {
 
 func validNativeSegmentName(name string) bool {
 	return name != "" && name != "." && name != ".." && utf8.ValidString(name) && !strings.ContainsRune(name, 0) && !strings.ContainsAny(name, "/\\")
-}
-
-func validRefSegmentName(name string) bool {
-	return name != "" && name != "." && name != ".." && utf8.ValidString(name) && !strings.ContainsRune(name, 0) && !strings.ContainsRune(name, '\\')
 }
 
 // SingleRead returns the additional content proof for a metadata-bound item.

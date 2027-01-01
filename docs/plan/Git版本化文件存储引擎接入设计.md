@@ -82,7 +82,7 @@ file_mode
 
 目录浏览选择 branch 或 tag 后，Provider 先解析当前 commit SHA。System 在授权准备阶段保存该 SHA，实际读取再次核验 Engine 版本、Grant、边界摘要和 commit 事实，随后只读取已冻结的提交。
 
-历史版本使用 `ref_kind=commit` 和指定 commit SHA。它不依赖当前分支或标签是否仍然存在。
+[Git 文件身份和迁移规则](../spec/addp元数据attributes规范.md#git-文件身份)规定了同名引用的独立存储。历史版本使用 `ref_kind=commit` 和指定 commit SHA。它不依赖当前分支或标签是否仍然存在。
 
 DataItem 的授权边界以 repository、ref 类型和名称、文件路径及组成规则为主。commit SHA 和 blob SHA 作为内容版本事实保存。branch 内容更新可以刷新同一资源的当前事实，仓库、ref、路径或组成变化时重新识别并重新核验边界。
 

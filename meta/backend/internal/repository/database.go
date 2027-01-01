@@ -78,14 +78,19 @@ func PreparePostgres(db *gorm.DB, retireCollectionApproval func(*gorm.DB) error)
 				return err
 			}
 			// Revision 7 already has the base tables and migration ledger.
-			if previous >= 7 {
-				return applySQLMigrations(conn)
-			}
-			if err := conn.AutoMigrate(&models.MetaNode{}, &models.MetaItem{}, &models.ScanTask{}, &models.ObjectIndexDeletion{}); err != nil {
-				return err
+			if previous < 7 {
+				if err := conn.AutoMigrate(&models.MetaNode{}, &models.MetaItem{}, &models.ScanTask{}, &models.ObjectIndexDeletion{}); err != nil {
+					return err
+				}
 			}
 			if err := applySQLMigrations(conn); err != nil {
 				return err
+			}
+			if err := migrateGitRefIdentities(conn, previous); err != nil {
+				return err
+			}
+			if previous >= 7 {
+				return nil
 			}
 			// Version 4 retired PG collection approvals. Later schema upgrades must
 			// preserve schedules and executions created under the new policy.

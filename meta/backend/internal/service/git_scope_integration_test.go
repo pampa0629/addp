@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/addp/common/dataitem/authorizationfacts"
+	"github.com/addp/common/engine/plugin"
 	_ "github.com/addp/common/engine/plugins/git"
 	_ "github.com/addp/common/format/builtin"
 	"github.com/addp/common/models"
@@ -46,7 +47,14 @@ func TestGitScopeMeta(t *testing.T) {
 		var err error
 		switch r.URL.Path {
 		case "/scan":
-			_, err = scan.ScanPaths(r.Context(), &engine, tenant, nil, "basic", true, nil)
+			if r.ContentLength == 0 {
+				_, err = scan.ScanPaths(r.Context(), &engine, tenant, nil, "basic", true, nil)
+			} else {
+				var paths []plugin.EngineCatalogPath
+				if err = json.NewDecoder(r.Body).Decode(&paths); err == nil {
+					_, err = scan.ScanCatalogPaths(r.Context(), &engine, tenant, paths, "basic", true, nil)
+				}
+			}
 			if err == nil {
 				result, err = owner.ListItemsByEngine(engine.ID, tenant)
 			}
@@ -67,10 +75,6 @@ func TestGitScopeMeta(t *testing.T) {
 				return
 			}
 			result, err = owner.GetItemByID(tenant, uint(id))
-		}
-		if errors.Is(err, repository.ErrConflictingGitRef) {
-			w.WriteHeader(http.StatusConflict)
-			return
 		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			http.NotFound(w, r)

@@ -21,7 +21,7 @@ import (
 // Exercise the Git adapter and the actual URL produced by the preview provider.
 // Meta stores a repository-relative physical path, not a generic filesystem path.
 func TestGitPreviewAndImageStreamUseCurrentRepositoryGrant(t *testing.T) {
-	const fullName = "team/repo/main/doc/image.png"
+	const fullName = "team/repo/branch:main/doc/image.png"
 	path := gitplugin.FilePath(gitplugin.RefPath(9, []string{"team"}, "repo", gitplugin.KindBranch, "main"), "doc/image.png")
 	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -117,7 +117,7 @@ func TestGitPreviewAndImageStreamUseCurrentRepositoryGrant(t *testing.T) {
 		}
 		return out.Body.Bytes()
 	}
-	query := "?locator=" + urlQueryEscape("addp://engine/9/path/"+fullName+"?type=file&item_id=1")
+	query := "?locator=" + urlQueryEscape("addp://engine/9/path/"+path.StringPath()+"?type=file&item_id=1")
 	var response struct {
 		Data struct{ Object struct{ URL string } }
 	}

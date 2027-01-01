@@ -196,7 +196,7 @@ func TestGitStorageReadChecksExactRefBeforeStatAndOpen(t *testing.T) {
 			svc, seed, provider, tenant, _ := storageModelFixture(t, false, "git")
 			path := gitplugin.FilePath(gitplugin.RefPath(9, []string{"group", "team"}, "repo", gitplugin.KindBranch, "feature/api"), "doc/image.png")
 			item := seed.item
-			item.Name, item.FullName = "image.png", path.StringPath()
+			item.Name, item.FullName = "image.png", path.StoragePath()
 			item.Fingerprint = commonModels.GenerateItemFingerprint(9, item.FullName)
 			item.Attributes = commonModels.JSONMap{"item": map[string]any{"data_type": "media", "format": "png", "layout": "single"}, "storage": map[string]any{"catalog_path": path, "physical_path": item.FullName}}
 			loc, err := resourcetree.LocatorFromCatalogPath(path, resourcetree.TypeFile, nil, &item.ID)
@@ -207,7 +207,7 @@ func TestGitStorageReadChecksExactRefBeforeStatAndOpen(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			provider.files[item.FullName] = "sample"
+			provider.files[path.StringPath()] = "sample"
 			checks := 0
 			svc.SetObjectSourceReadChecker(storageWholeCheck(func(_ context.Context, token string, paths []plugin.EngineCatalogPath) error {
 				checks++
