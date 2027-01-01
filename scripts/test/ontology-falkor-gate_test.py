@@ -179,7 +179,8 @@ class InfraContractTest(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('ontology_ready_change_contract', REPOSITORY / 'scripts/test/changed-gate.py')
         changed = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(changed)
-        for path in ('scripts/dev/start.sh', 'scripts/test/ontology-falkor-gate_test.py',
+        for path in ('scripts/dev/start.sh', 'scripts/dev/module-manifest.py',
+                     'console/frontend/src/config/module-manifest.json', 'scripts/test/ontology-falkor-gate_test.py',
                      'scripts/test/ontology-falkor-gate.sh'):
             with self.subTest(path=path):
                 self.assertIn('ontology', changed.affected_modules(REPOSITORY, [path]))
@@ -199,7 +200,20 @@ class InfraContractTest(unittest.TestCase):
         self.assertIn('START_ONTOLOGY_BACKEND=true', start)
         self.assertIn('START_ONTOLOGY_FRONTEND=false', start)
         self.assertIn('START_ONTOLOGY_FRONTEND=true', start)
-        self.assertIn('FRONTEND_CONFIGS+=("ontology:${ONTOLOGY_FE_PORT}:ontology/frontend")', start)
+        # Exercise just the manifest reader and configuration loop, with no process startup.
+        reader = start.index("addp_frontend_manifest_rows() {")
+        loop = start.index("FRONTEND_CONFIGS=()")
+        end = "done < <(addp_frontend_manifest_rows)"
+        config = start[reader:start.index("\n}", reader) + 2] + "\n" + start[loop:start.index(end, loop) + len(end)]
+        for enabled, expected in (("true", "ontology:15192:ontology/frontend:/"), ("false", "")):
+            result = subprocess.run(
+                ["bash", "-ec", config + '\nprintf "%s\\n" "${FRONTEND_CONFIGS[@]}"'],
+                env=dict(PATH=os.environ["PATH"], ROOT_DIR=str(REPOSITORY), SCRIPT_DIR=str(REPOSITORY / "scripts/dev"),
+                         START_ONTOLOGY_FRONTEND=enabled, ONTOLOGY_FE_PORT="15192"),
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), expected)
         services = self.render("docker-compose.yml")["services"]
         frontend = services["ontology-frontend"]
         self.assertNotIn("ports", frontend)
