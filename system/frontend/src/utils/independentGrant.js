@@ -1,5 +1,5 @@
 import { serializeEngineCatalogTarget, approvedBoundaryFields, safePickerEngineID } from '@common-ui'
-import { isGrantNodePath } from './engineApprovalCatalog'
+import { approvalPathLabel, isGrantNodePath } from './engineApprovalCatalog'
 
 function decimal(value) {
   if (typeof value === 'number' && !Number.isSafeInteger(value)) throw new Error('invalidGrant')
@@ -89,7 +89,7 @@ export function captureIndependentGrant(engineID, requirement, form, candidates,
     recipient_id: decimal(candidate.id), action: form.action, ...(form.action === 'drop' ? { confirm_drop_grant: true } : {}), expiry_mode: form.expiryMode, expires_at: expiresAt, reason }
   const encoded = JSON.stringify(fields)
   return Object.freeze({ action: fields.action, requestID: fields.request_id, payload: `${encoded.slice(0, -1)},"catalog_path":${serializeEngineCatalogTarget({ ...path, engine_id: id })}}`,
-    targetLabel: path.segments.filter(segment => segment.name).map(segment => segment.name).join(' / ') || requirement.engine_name || id, recipientLabel: candidate.name,
+    targetLabel: approvalPathLabel(path) || requirement.engine_name || id, recipientLabel: candidate.name,
     recipientType: fields.recipient_type, recipientID: fields.recipient_id, expiresAt, expiryMode: form.expiryMode,
     nodeRecursive: node ? requirement.node_recursive : undefined, engineRoot: node && path.segments.length === 1, wholeScope: !!requirement.binding?.scope,
     compositionPaths: Object.freeze((requirement.binding?.file_composition?.refs || []).map(ref => ref.target.segments.filter(segment => segment.name).map(segment => segment.name).join(' / '))) })

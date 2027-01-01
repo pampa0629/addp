@@ -3,9 +3,11 @@ package authorizationfacts
 import (
 	"errors"
 	"fmt"
-	"github.com/addp/common/engine/plugin"
 	"strings"
 	"testing"
+
+	"github.com/addp/common/engine/plugin"
+	gitplugin "github.com/addp/common/engine/plugins/git"
 )
 
 func TestIdentityQueryDistinguishesCapacityFromInvalidInput(t *testing.T) {
@@ -127,5 +129,25 @@ func TestIdentityPageRejectsNonDirectParentRows(t *testing.T) {
 	parent.Segments[1].Kind = "file"
 	if query.Validate() == nil {
 		t.Fatal("malformed parent accepted")
+	}
+}
+
+func TestGitIdentityDirectChildRequiresTypedRef(t *testing.T) {
+	for _, name := range []string{"main", "feature/%2F", strings.Repeat("字", 255)} {
+		parent := gitplugin.RefPath(49, []string{"team"}, "repo", gitplugin.KindBranch, name)
+		ref := &parent.Segments[3]
+		item := DataItemIdentity{ItemType: "file", Name: "README.md", FullName: parent.StoragePath() + "/README.md",
+			Ancestors: []IdentityNode{{NodeType: "service"}, {NodeType: "namespace", Name: "team"}, {NodeType: "repository", Name: "repo"}, {NodeType: "ref", Name: ref.GitRefNodeName()}}}
+		if !identityDirectChild(item, parent) {
+			t.Errorf("branch file rejected for %q", name)
+		}
+		ref.Kind = gitplugin.KindTag
+		if identityDirectChild(item, parent) {
+			t.Error("branch file accepted under tag")
+		}
+		item.Ancestors[3].Name = ref.GitRefNodeName()
+		if identityDirectChild(item, parent) {
+			t.Error("tag ancestry accepted with branch full name")
+		}
 	}
 }
