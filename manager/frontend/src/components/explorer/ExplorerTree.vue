@@ -42,7 +42,7 @@
           :stroke-width="6"
           :show-text="false"
         />
-        <div class="scan-status__detail">{{ activeScan.detail }}</div>
+        <div v-if="activeScan.detail" class="scan-status__detail">{{ activeScan.detail }}</div>
         <div v-for="(line, index) in scanView.lines" :key="index" class="scan-status__metric">{{ line }}</div>
         <div v-if="scanView.timing" class="scan-status__timing">{{ scanView.timing }}</div>
         <div v-if="scanView.stale" class="scan-status__stale">{{ t('manager.explorer.scanProgress.stale') }}</div>
@@ -416,7 +416,7 @@ function completeScanStatus() {
   activeScan.value = {
     visible: true,
     title: t('manager.explorer.scanCompleted'),
-    detail: t('manager.explorer.scanCompleted'),
+    detail: '',
     percent: 100,
     status: 'success'
   }

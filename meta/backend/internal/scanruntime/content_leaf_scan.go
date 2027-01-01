@@ -139,13 +139,13 @@ func (s *FilesystemCatalogRuntime) ScanLeaf(ctx context.Context, resource *commo
 		return scanflow.DispatchResult{}, err
 	}
 	scanDepth = scanflow.ScanDepthOrDefault(scanDepth, "deep")
-	_, persisted, extraction, err := s.scanSingleFileItem(fileSingleItemScanInput{
+	scanned := s.scanSingleFileItem(fileSingleItemScanInput{
 		ctx: ctx, contentReader: scanresource.BoundRefreshReader(ctx, resource, contentReader), connInfo: plugin.ConnectionInfo(resource.ConnectionInfo), resource: resource, tenantID: tenantID,
 		parentNode: parent, file: file, itemTerm: scanflow.EngineCatalogLeafTermForPlugin(enginePlugin, plugin.EngineCatalogTermFile), scanDepth: scanDepth, force: force, isDeepScan: strings.EqualFold(scanDepth, "deep"),
 	})
-	result := scanflow.DispatchResult{Extraction: extraction}
-	if persisted {
+	result := scanflow.DispatchResult{Extraction: scanned.extraction}
+	if scanned.persisted {
 		result.Items = 1
 	}
-	return result, err
+	return result, scanned.err
 }

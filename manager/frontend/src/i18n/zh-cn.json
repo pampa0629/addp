@@ -1298,6 +1298,10 @@
       "scanSubmitted": "后台扫描已提交，正在等待完成",
       "scanRunning": "后台扫描进行中",
       "scanProgress": {
+        "gitTotal": "共 {total} 个文件",
+        "gitChanges": "新增 {added}，变更 {modified}，删除 {deleted}，未变化 {unchanged}",
+        "gitUncompared": "无法比较 {uncompared} 个文件",
+        "gitElapsed": "耗时 {seconds} 秒",
         "rangeReads": "属性范围读取 {read}，已读取 {ranges} 个范围",
         "cleanup": "清理旧组件索引：成功 {completed}/{total}，未确认 {failed}",
         "totalPending": "总量待确定",

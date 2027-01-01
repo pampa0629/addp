@@ -1,3 +1,6 @@
+import { createI18n } from 'vue-i18n'
+import zh from '../../src/i18n/zh-cn.json'
+import en from '../../src/i18n/en.json'
 import { describe, expect, it } from 'vitest'
 import { scanProgressView, formatScanBytes } from '../../src/utils/scanProgress.js'
 
@@ -58,5 +61,38 @@ describe('scan progress observations', () => {
     expect(empty.totalKnown).toBe(true)
     expect(empty.indeterminate).toBe(true)
     expect(empty.percent).toBe(0)
+  })
+})
+
+describe('Git scan results', () => {
+  const run = {
+    status: 'success', execution_time_ms: 2788,
+    started_at: '2026-10-14T07:59:57.000Z', completed_at: '2026-10-14T08:00:00Z',
+    scan_progress: {
+      phase: 'finalizing', files_total_known: true, files_discovered: 0, directories_discovered: 1,
+      items_total_known: true, items_planned: 0, items_completed: 0, items_failed: 0, items_succeeded: 0,
+      git_changes: { added: 0, modified: 0, deleted: 0, unchanged: 71 }
+    }
+  }
+  const translate = (locale) => createI18n({ legacy: false, locale, messages: { zh, en } }).global.t
+  it('shows the verified inventory and execution time even when no files need reading', () => {
+    const view = scanProgressView(run, translate('zh'), now)
+    expect(view.percent).toBe(100)
+    expect(view.lines).toEqual(['共 71 个文件', '新增 0，变更 0，删除 0，未变化 71'])
+    expect(view.timing).toBe('耗时 2.79 秒')
+    expect(scanProgressView(run, translate('en')).lines.join(' ')).toContain('71 unchanged')
+  })
+  it('excludes deleted paths and explicitly reports files without a comparison baseline', () => {
+    const scan_progress = { ...run.scan_progress, git_changes: { added: 2, modified: 1, deleted: 5, unchanged: 3, uncompared: 1 } }
+    const view = scanProgressView({ ...run, scan_progress, execution_time_ms: undefined }, translate('zh'))
+    expect(view.lines).toEqual(['共 7 个文件', '新增 2，变更 1，删除 5，未变化 3', '无法比较 1 个文件'])
+    expect(view.timing).toBe('耗时 3.00 秒')
+  })
+  it('keeps failed, unfinished and older scans on the progress view', () => {
+    for (const status of ['running', 'failed', 'cancelled']) {
+      expect(scanProgressView({ ...run, status }, translate('zh')).lines.join(' ')).not.toContain('未变化')
+    }
+    const legacy = { ...run.scan_progress, git_changes: undefined }
+    expect(scanProgressView({ ...run, scan_progress: legacy }, translate('zh')).lines.join(' ')).toContain('文件总数')
   })
 })

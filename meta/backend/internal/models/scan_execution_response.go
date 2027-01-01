@@ -33,7 +33,12 @@ func NewScanExecutionResponse(item *commonExecution.TaskExecution) *ScanExecutio
 			}
 		}
 	}
-	return &ScanExecutionResponse{Observation: commonExecution.Observe(item), TenantID: item.TenantID, ScanContext: context, ScanProgress: ObserveScanProgress(item.Metadata)}
+	progress := ObserveScanProgress(item.Metadata)
+	// A final progress report can precede a cancellation or a failed completion.
+	if progress != nil && item.Status != commonExecution.ExecutionStatusSuccess {
+		progress.GitChanges = nil
+	}
+	return &ScanExecutionResponse{Observation: commonExecution.Observe(item), TenantID: item.TenantID, ScanContext: context, ScanProgress: progress}
 }
 
 func NewScanExecutionResponses(items []*commonExecution.TaskExecution) []*ScanExecutionResponse {

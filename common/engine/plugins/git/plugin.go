@@ -7,15 +7,53 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/addp/common/engine/plugin"
 )
 
 type Plugin struct {
 	httpClient *http.Client
+	scan       *repositorySnapshot
+}
+
+// ForScan returns an isolated provider for one catalog traversal. Only the
+// fully filtered repository inventory is shared. All remote reads still use
+// the caller's credential, including reads of pinned commits.
+func (p *Plugin) ForScan() *Plugin {
+	return &Plugin{httpClient: p.httpClient, scan: &repositorySnapshot{}}
+}
+
+type repositorySnapshot struct {
+	once     sync.Once
+	engineID uint
+	config   gitConfig
+	repos    []repository
+	err      error
+}
+
+func (p *Plugin) repositories(ctx context.Context, api *apiClient, engineID uint) ([]repository, error) {
+	s := p.scan
+	if s == nil {
+		return api.listRepositories(ctx)
+	}
+	s.once.Do(func() {
+		s.engineID, s.config = engineID, api.config
+		s.repos, s.err = api.listRepositories(ctx)
+	})
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	c := api.config
+	if s.engineID != engineID || s.config.provider != c.provider || s.config.baseURL.String() != c.baseURL.String() ||
+		s.config.token != c.token || s.config.accountScope != c.accountScope || !maps.Equal(s.config.repositoryAllowlist, c.repositoryAllowlist) {
+		return nil, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorInvalidPath, fmt.Errorf("Git scan connection changed"))
+	}
+	return s.repos, s.err
 }
 
 func init() { plugin.Register(&Plugin{}) }
@@ -147,7 +185,7 @@ func (p *Plugin) listChildren(ctx context.Context, api *apiClient, parent plugin
 
 func (p *Plugin) listChildrenOnce(ctx context.Context, api *apiClient, parent plugin.EngineCatalogPath) ([]plugin.EngineCatalogEntry, error) {
 	if isRoot(parent) {
-		repositories, err := api.listRepositories(ctx)
+		repositories, err := p.repositories(ctx, api, parent.EngineID)
 		if err != nil {
 			return nil, err
 		}
@@ -156,7 +194,7 @@ func (p *Plugin) listChildrenOnce(ctx context.Context, api *apiClient, parent pl
 	kind := pathKind(parent)
 	switch kind {
 	case KindNamespace:
-		repositories, err := api.listRepositories(ctx)
+		repositories, err := p.repositories(ctx, api, parent.EngineID)
 		if err != nil {
 			return nil, err
 		}
@@ -282,7 +320,7 @@ func (p *Plugin) resolveRepository(ctx context.Context, api *apiClient, target p
 	if len(namespace) == 0 || name == "" {
 		return repository{}, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorInvalidPath, fmt.Errorf("git repository path is invalid"))
 	}
-	repositories, err := api.listRepositories(ctx)
+	repositories, err := p.repositories(ctx, api, target.EngineID)
 	if err != nil {
 		return repository{}, err
 	}
@@ -328,7 +366,7 @@ func (p *Plugin) ResolvePath(ctx context.Context, info plugin.ConnectionInfo, ta
 	}
 	switch pathKind(target) {
 	case KindNamespace:
-		repositories, err := api.listRepositories(ctx)
+		repositories, err := p.repositories(ctx, api, target.EngineID)
 		if err != nil {
 			return nil, err
 		}

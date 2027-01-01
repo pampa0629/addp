@@ -112,10 +112,10 @@ func (s *DatabaseRuntime) ScanNativeTables(ctx context.Context, p plugin.EngineP
 		if !recursive {
 			return nil
 		}
-		if err = s.repo.SoftDeleteItemsByNodeExceptFullNames(node.ID, items); err != nil {
+		if _, err = s.repo.SoftDeleteItemsByNodeExceptFullNames(node.ID, items); err != nil {
 			return err
 		}
-		if err = s.repo.SoftDeleteChildNodesExceptFullNames(ctx, node, nodes); err != nil {
+		if _, err = s.repo.SoftDeleteChildNodesExceptFullNames(ctx, node, nodes); err != nil {
 			return err
 		}
 		result.CatalogNodes++
