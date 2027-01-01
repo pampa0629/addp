@@ -305,6 +305,39 @@ async function pickFolder(page, nestedResponse) {
   return { state, picker, calls }
 }
 
+test('folder review preserves navigation through a non-selectable NFS root', async ({ page }) => {
+  const state = await visit(page, [read, meta, 'knowledge.library.update'])
+  const rootLocator = 'addp://engine/6/path/share?type=root&node_id=42'
+  const dirLocator = 'addp://engine/6/path/share/reports?type=dir&node_id=43'
+  const share = { id: rootLocator, locator: rootLocator, type: 'root', label: '共享根', hasChildren: true, metadata: { item_count: 0 } }
+  const reports = { id: dirLocator, locator: dirLocator, type: 'dir', label: '周报', children: [], metadata: { item_count: 0 } }
+  const calls = []
+  await page.route('**/api/v1/meta/resource-tree/6**', route => {
+    const target = new URL(route.request().url()).searchParams.get('locator')
+    if (!target) return route.fulfill({ json: { id: 'engine', locator: 'addp://engine/6/path/?type=root',
+      label: 'NFS 文档', type: 'root', children: [share], hasChildren: true } })
+    calls.push(target)
+    if (target === rootLocator) return route.fulfill({ json: { ...share, children: [reports] } })
+    return route.fulfill({ json: reports })
+  })
+  await button(page, '从文件夹关联').click()
+  const picker = page.getByRole('dialog', { name: '从文件夹关联' })
+  const expand = name => picker.locator('.el-tree-node__content').filter({ has: page.getByText(name, { exact: true }) })
+    .locator('.el-tree-node__expand-icon').click()
+  await expand('NFS 文档')
+  await picker.getByText('共享根', { exact: true }).click()
+  await expect(button(picker, '核对文件夹文档')).toBeDisabled()
+  await expand('共享根')
+  await picker.getByText('周报', { exact: true }).click()
+  expect(calls).toEqual([rootLocator])
+  await button(picker, '核对文件夹文档').click()
+  await expect(picker).toContainText('没有可见且支持的文档')
+  expect(calls).toEqual([rootLocator, dirLocator])
+  expect(state.calls.filter(call => call.startsWith('POST'))).toEqual([])
+  expect(state.previewRefs).toEqual([])
+  expect(state.unexpected).toEqual([])
+})
+
 test('folder review enumerates only after explicit action and links only after confirmation', async ({ page }) => {
   const writes = []
   const { state, calls } = await pickFolder(page)

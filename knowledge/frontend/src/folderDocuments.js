@@ -52,7 +52,8 @@ export async function discoverFolderDocuments(library, selection, readNode, sign
         visited.add(locator.nodeId)
         const count = countItems(child)
         observed += count
-        if (!count || !selectableFolder(child, { locator })) continue
+        if (!count) continue
+        verify(selectableFolder(child, { locator }))
         if (folders.length >= batchLimit) throw new Error('folderLimit')
         folders.push(child)
       } else {

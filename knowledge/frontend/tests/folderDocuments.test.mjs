@@ -52,6 +52,7 @@ test('rejects short responses, count drift, repeated identities and targets outs
   const root = directory(7, 'docs', 2)
   const first = item(11, 'docs/one.pdf')
   for (const second of [null, first, item(12, 'docs-other/foreign.pdf'), directory(7, 'docs/loop', 1),
+    directory(8, 'docs/unknown', 1, 'unknown'),
     { ...first, locator: 'addp://engine/5/path/docs/two.pdf?type=object&item_id=12' }]) {
     await assert.rejects(discover(root, () => ({ ...root, children: [first, second].filter(Boolean) })), /incompleteFolder/)
   }

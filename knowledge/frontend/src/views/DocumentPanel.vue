@@ -209,7 +209,9 @@ const directoryFilterTreeProps = { value: 'id', label: 'name', children: 'childr
 let previewObjectUrl = ''
 const documentEngine = engine => isDocumentReadableStorageEngine(engine)
 const documentNodeVisible = (node, context) => {
-  if (folderMode.value) return selectableFolder(node, context)
+  // A visible ancestor (e.g. a Git ref or NFS root) can be expanded without
+  // itself being eligible for a recursive review.
+  if (folderMode.value) return Boolean(context.locator.nodeId)
   return !['object', 'file'].includes(context.locator.type) || selectableDocument(node, context)
 }
 const selectionFormat = item => item.raw?.node ? documentCapabilityFacts(item.raw.node).format : item.resource.format
