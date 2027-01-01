@@ -7,6 +7,7 @@ import (
 
 	"github.com/addp/common/infra/database"
 	"github.com/lib/pq"
+	driver "gorm.io/driver/postgres"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
@@ -72,6 +73,45 @@ func TestDatabaseSelection(t *testing.T) {
 			defer pool.Close()
 			if db.Dialector.Name() != "postgres" {
 				t.Fatal("incorrect driver selected")
+			}
+		})
+	}
+}
+
+func TestOpenPostgreSQLDSN(t *testing.T) {
+	const keyword = "host=db.invalid port=6543 user=operator dbname=platform sslmode=require search_path=manager"
+	const uri = "postgresql://operator@db.invalid:6543/platform?sslmode=require&search_path=manager"
+	for _, tc := range []struct {
+		name, provider, dsn string
+		wantErr             bool
+	}{
+		{"keyword", "postgres", keyword, false},
+		{"url", "", uri, false},
+		{"blank", "postgres", "  ", true},
+		{"mysql", "mysql", keyword, true},
+		{"oceanbase", "oceanbase", uri, true},
+		{"unknown", "other", keyword, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ADDP_INFRA_DATABASE_PROVIDER", tc.provider)
+			db, err := OpenPostgreSQLDSN(tc.dsn, &gorm.Config{DisableAutomaticPing: true})
+			if tc.wantErr {
+				if db != nil || err == nil {
+					t.Fatal("expected refusal before opening a database")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			pool, err := db.DB()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pool.Close()
+			d, ok := db.Dialector.(*driver.Dialector)
+			if !ok || d.DSN != tc.dsn {
+				t.Fatal("explicit PostgreSQL connection settings changed")
 			}
 		})
 	}
