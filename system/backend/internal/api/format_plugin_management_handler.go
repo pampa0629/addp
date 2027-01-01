@@ -83,7 +83,7 @@ func (h *FormatPluginHandler) ListTenantFormatCapabilities(c *gin.Context) {
 
 // ListFormatPluginHosts godoc
 // @Summary 查询格式插件核准宿主 | List hosts for format plugin approval
-// @Description 返回可作为格式插件部署证据的活动内置 geopython 宿主，不包含连接信息 | Returns active built-in geopython hosts that can provide deployment evidence without connection details
+// @Description 返回活动 GeoPython 和独立格式宿主及其报告的唯一发布和可选清单，独立宿主显示公开 HTTPS 地址。发现结果仍需核准。 | Returns active GeoPython and independent format hosts with unique reported releases and optional manifests, including public HTTPS origins for independent hosts. Discovery does not grant approval.
 // @Tags 格式插件 | Format plugins
 // @Security BearerAuth
 // @Produce json

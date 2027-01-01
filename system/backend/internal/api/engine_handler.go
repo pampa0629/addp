@@ -356,7 +356,7 @@ func (h *EngineHandler) SemanticInference(c *gin.Context) {
 
 // GetRuntimeDescriptor godoc
 // @Summary      获取引擎运行时描述 | Get engine runtime descriptor
-// @Description  返回单个同 Tenant Engine Instance 的脱敏控制面投影，不返回数据引擎明文连接 | Return one same-tenant masked Engine Instance control-plane projection without data-engine plaintext connection details
+// @Description  返回可见引擎的脱敏投影。独立格式引擎仅对具有有效绑定的租户返回端点。 | Return a masked descriptor. Independent format endpoints require an active tenant binding.
 // @Tags         运行时控制面 | Runtime Control Plane
 // @Produce      json
 // @Security     BearerAuth

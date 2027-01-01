@@ -241,6 +241,21 @@ addp_dev_resolve_ports() {
   addp_dev_apply_endpoints
 }
 
+# Backend-only reloads must keep every existing proxy endpoint. The selected
+# port is temporarily unbound, so normal dynamic port allocation is unsafe.
+addp_dev_restore_port_map() {
+  local name variable preferred saved
+  while read -r name variable preferred; do
+    saved=$(addp_dev_saved_port "$variable")
+    if ! [[ "$saved" =~ ^[1-9][0-9]{0,4}$ && "$saved" -le 65535 ]]; then
+      echo "无法复用开发端口 $variable" >&2
+      return 1
+    fi
+    export "$variable=$saved"
+  done < <(addp_dev_port_specs)
+  addp_dev_apply_endpoints
+}
+
 addp_dev_load_saved_ports() {
   local name variable preferred saved
   while read -r name variable preferred; do

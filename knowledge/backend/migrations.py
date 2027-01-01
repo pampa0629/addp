@@ -78,7 +78,9 @@ def grant_runtime_privileges(db, role: str = "addp_knowledge") -> None:
     """Grant only the current Knowledge runtime table and sequence privileges."""
     identifier = sql.Identifier(role)
     db.execute(sql.SQL("GRANT USAGE ON SCHEMA knowledge TO {} ").format(identifier))
-    db.execute(sql.SQL("GRANT SELECT, INSERT ON library TO {} ").format(identifier))
+    # PostgreSQL requires UPDATE on at least one column for SELECT ... FOR UPDATE.
+    # Membership changes lock this row. Only rename may change a library column.
+    db.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE (name) ON library TO {} ").format(identifier))
     db.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON library_member TO {} ").format(identifier))
     db.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE ON library_join_request TO {} ").format(identifier))
     db.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON library_directory TO {} ").format(identifier))

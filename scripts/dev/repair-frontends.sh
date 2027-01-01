@@ -102,6 +102,7 @@ fi
 failures=()
 while IFS=$'\t' read -r name port_env directory route; do
   [ -n "$name" ] || continue
+  [[ " ${ADDP_STOPPED_FRONTENDS:-} " == *" $name "* ]] && continue
   port="${!port_env:-}"
   if ! [[ "$port" =~ ^[0-9]+$ ]]; then
     echo "${name}: ${port_env} is not a valid port" >&2

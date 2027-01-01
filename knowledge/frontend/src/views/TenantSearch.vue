@@ -56,6 +56,7 @@ import { createLatestRequestScope } from '@common-ui'
 import { libraries } from '../api/libraries'
 import { tenantCitationPath, tenantHitKey } from '../tenantSearch'
 import { buildSearchPayload } from '../searchFilters'
+import { invalidatesSearchResults, searchErrorMessage } from '../errorMessages'
 
 const props = defineProps({ libraries: { type: Array, default: () => [] } })
 const { t } = useI18n()
@@ -81,6 +82,16 @@ function sourceLabel(hit) {
   return `${name} · ${t('knowledge.engineNumber', { id: hit.engine_id })} · ${t('knowledge.itemNumber', { id: hit.item_id })}`
 }
 
+function showFailure(error) {
+  if (invalidatesSearchResults(error)) {
+    hits.value = []
+    searchCursor.value = ''
+    closeCitation()
+  }
+  failed.value = true
+  message.value = searchErrorMessage(error)
+}
+
 async function search() {
   const value = query.value.trim()
   if (!value || busy.value) return
@@ -102,9 +113,7 @@ async function search() {
     if (!hits.value.length) message.value = 'tenantSearchNoHits'
   } catch (error) {
     if (!scope.current(ticket)) return
-    failed.value = true
-    const status = error.response?.status
-    message.value = status === 403 ? 'denied' : status === 409 ? 'conflict' : status === 410 ? 'searchExpired' : 'error'
+    showFailure(error)
   } finally {
     if (scope.current(ticket)) busy.value = false
   }
@@ -127,9 +136,7 @@ async function loadMore() {
     searchCursor.value = result?.page?.next_cursor || ''
   } catch (error) {
     if (!scope.current(ticket)) return
-    failed.value = true
-    const status = error.response?.status
-    message.value = status === 403 ? 'denied' : status === 409 ? 'conflict' : status === 410 ? 'searchExpired' : 'error'
+    showFailure(error)
   } finally {
     if (scope.current(ticket)) busy.value = false
   }
@@ -161,9 +168,7 @@ async function open(hit) {
     }
   } catch (error) {
     if (!scope.current(ticket)) return
-    failed.value = true
-    const status = error.response?.status
-    message.value = status === 403 ? 'denied' : status === 409 ? 'conflict' : 'error'
+    showFailure(error)
   } finally {
     if (scope.current(ticket)) busy.value = false
   }

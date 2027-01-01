@@ -105,7 +105,7 @@ System PostgreSQL 迁移 361/367 或 MySQL IAM 版本 50/54 登记默认禁用�
 )
 ```
 
-- 安装在一个 PostgreSQL 事务中创建 `knowledge` Schema、初始私有表和专用登录角色 `addp_knowledge`。角色只获当前操作需要的表和序列权限。若继承了数据库或 Schema 的创建权，安装会停止，不改公共权限。
+- 安装在一个 PostgreSQL 事务中创建 `knowledge` Schema、初始私有表和专用登录角色 `addp_knowledge`。角色只获当前操作需要的表和序列权限。对 `library` 表，仅 `name` 列可更新，供重命名及成员申请、审批、撤销时的 `SELECT … FOR UPDATE` 行锁使用。已有环境需运行下方增量迁移以同步运行角色权限。若继承了数据库或 Schema 的创建权，安装会停止，不改公共权限。
 - 已有 Knowledge 库升级必须使用同一安装入口的增量迁移，不能直接手工改表。先按实际 Infra 端口核对容器归属，再仅注入 `POSTGRES_USER` 和 `POSTGRES_PASSWORD` 执行：
 
   ```bash

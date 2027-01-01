@@ -506,6 +506,7 @@ addp_delegate_keepalive_operation() {
   for arg in "$@"; do
     printf '%s\n' "$arg" >> "$request_dir/args"
   done
+  printf '%s\n' "$owner_pid:$owner_start_token" > "$request_dir/owner"
   : > "$request_dir/pending"
 
   ADDP_LIFECYCLE_DELEGATED=1
@@ -534,6 +535,12 @@ addp_process_keepalive_requests() {
     [ -d "$request_dir" ] || continue
     [ -f "$request_dir/pending" ] || continue
     rm -f "$request_dir/pending"
+    # A request queued during a full stop must not be replayed by the next owner.
+    if [ "$(cat "$request_dir/owner" 2>/dev/null || true)" != "$$:$(addp_lifecycle_process_start_token "$$")" ]; then
+      echo '原 keepalive 已退出，未执行旧请求' > "$request_dir/stderr"
+      printf '1\n' > "$request_dir/result"
+      continue
+    fi
     operation=$(cat "$request_dir/operation" 2>/dev/null || true)
     case "$operation" in
       start|restart|stop) ;;
@@ -546,12 +553,28 @@ addp_process_keepalive_requests() {
       request_args+=("$arg")
     done < "$request_dir/args"
     set +e
-    ADDP_LIFECYCLE_REQUEST_PROCESSING=1 "$ROOT_DIR/scripts/dev/$operation.sh" "${request_args[@]}" >"$request_dir/stdout" 2>"$request_dir/stderr"
+    ADDP_LIFECYCLE_REQUEST_PROCESSING=1 "$ROOT_DIR/scripts/dev/$operation.sh" ${request_args[@]+"${request_args[@]}"} >"$request_dir/stdout" 2>"$request_dir/stderr"
     exit_code=$?
     set -e
     printf '%s\n' "$exit_code" > "$request_dir/result"
-    if [ "$operation" = stop ] && [ "$exit_code" -eq 0 ]; then
-      ADDP_KEEPALIVE_STOP_REQUESTED=1
+    [ "$exit_code" -eq 0 ] || continue
+    if [ "$operation" = stop ]; then
+      if [ "${#request_args[@]}" -eq 0 ] || [[ "${request_args[*]}" == -all ]]; then
+        ADDP_KEEPALIVE_STOP_REQUESTED=1
+        return 0
+      fi
+      for arg in "${request_args[@]}"; do
+        ADDP_STOPPED_FRONTENDS="${ADDP_STOPPED_FRONTENDS:-} ${arg#-}"
+      done
+    elif [[ "${request_args[0]:-}" == --frontend ]]; then
+      local remaining=''
+      for arg in ${ADDP_STOPPED_FRONTENDS:-}; do
+        [[ "$arg" == "${request_args[1]}" ]] || remaining="$remaining $arg"
+      done
+      ADDP_STOPPED_FRONTENDS="$remaining"
+    elif [[ "${request_args[0]:-}" != --retire-frontend && "${request_args[0]:-}" != --backend ]]; then
+      # Normal start/restart enables the full Console manifest.
+      ADDP_STOPPED_FRONTENDS=''
     fi
   done
 }
@@ -679,4 +702,14 @@ addp_release_lifecycle_lock() {
     rm -rf "$ADDP_LIFECYCLE_LOCK_DIR"
   fi
   return "$exit_code"
+}
+
+# Internal stop/start argument. The parent restart has already acquired the
+# lifecycle lock and checked the candidate against the running database.
+addp_validate_backend_reload() {
+  [[ $# == 2 && "$1" == --backend-only && ( "$2" == -system || "$2" == -asset ) &&
+     "${ADDP_ONLINE_HOST:-0}" != 1 && "${ADDP_ONLINE_HOSTED:-0}" != 1 &&
+     -n "${ADDP_LIFECYCLE_OWNER_PID:-}" &&
+     "$(addp_read_lifecycle_lock_field pid "$ROOT_DIR/.dev-state/lifecycle.lock/owner")" == "$ADDP_LIFECYCLE_OWNER_PID" ]] &&
+    addp_process_is_descendant_of "$$" "$ADDP_LIFECYCLE_OWNER_PID"
 }

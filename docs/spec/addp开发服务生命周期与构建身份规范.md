@@ -6,15 +6,21 @@
 
 ## 1. 生命周期互斥
 
-同一工作区只能有一套受生命周期锁保护的 ADDP 服务。`start.sh`、`stop.sh`、`restart.sh` 和 `keepalive.sh` 必须通过标准脚本获取锁、核实际进程归属和监听端口。已有 `keepalive.sh` 持锁时，外部 `start.sh`、`restart.sh` 或 `stop.sh` 的请求必须写入受锁保护的请求队列，由 keepalive 所有者串行执行并把结果返回调用方，不能绕过锁直接并行操作。只有显式 `stop.sh` 请求可以清理受管服务。`Ctrl+C`、宿主回收、TERM 或脚本异常退出时只释放锁并保留服务，不能因托管会话结束把整套服务停掉。keepalive 退出原因、退出码、PID 和托管范围追加记录到 `.dev-state/keepalive-exit.log`。锁记录不完整或持有 PID 存活但身份不符时，拒绝接管并保留现场。已确认持有进程退出的失效锁先原子隔离到 `.dev-state/lifecycle-stale/`，确认无活动持有者后才允许接管。无参数全量托管的显式停止范围为整套服务。
+同一工作区只能有一套受生命周期锁保护的 ADDP 服务。`start.sh`、`stop.sh`、`restart.sh` 和 `keepalive.sh` 必须通过标准脚本获取锁、核实际进程归属和监听端口。已有 `keepalive.sh` 持锁时，外部 `start.sh`、`restart.sh` 或 `stop.sh` 的请求必须写入受锁保护的请求队列，由 keepalive 所有者串行执行并把结果返回调用方，不能绕过锁直接并行操作。只有显式 `stop.sh` 请求可以清理受管服务。`Ctrl+C`、宿主回收、TERM 或脚本异常退出时只释放锁并保留服务，不能因托管会话结束把整套服务停掉。keepalive 退出原因、退出码、PID 和托管范围追加记录到 `.dev-state/keepalive-exit.log`。锁记录不完整或持有 PID 存活但身份不符时，拒绝接管并保留现场。已确认持有进程退出的失效锁先原子隔离到 `.dev-state/lifecycle-stale/`，确认无活动持有者后才允许接管。`stop.sh --help` 只显示帮助，不入队。局部停止保留 keepalive，巡检不自动拉起明确停用的前端，直到显式重启该前端或重新启动完整前端清单。只有无参数或 `-all` 的全量停止成功才结束保活，退出前不执行补起，也不向下一任保活进程转交积压请求。
 
 纯前端换载使用 `bash scripts/dev/restart.sh --frontend manager`，参数为 `module-manifest.json` 中的单个 `key`。沿用生命周期锁和 keepalive 请求队列，按 `.dev-state/ports.env` 的实际端口核对 PID 文件、进程关系、前端目录与唯一 Vite 监听者。仅向目标 Vite 发送 TERM，归属不明或退出超时即失败。目标已缺失时只补起该前端。换载后核对新监听者与 Console 入口页面。该入口不执行模块停启、后端构建、Runtime 或基础设施操作，不用于后端或跨模块换载。
 
 开发前端的动态端口只能解决端口占用。标准入口启动的同一目录 Vite 实例共享依赖与缓存。模块换载前核对所选目录的 Vite 进程和 PID 归属，已有未受管实例时保留现场并报告 PID。启动和补起不得通过更换端口重复启动同一目录，停止后目录仍有 Vite 进程时保留缓存。
 
+已通过原启动记录确认旧进程归属后，可由生命周期负责人逐项执行 `bash scripts/dev/restart.sh --retire-frontend <模块> <旧端口> <旧PID> <旧PGID>`。仅用于已有另一套健康受管监听的模块前端。锁内复核受管 PID、动态端口和 Console 入口，核对旧进程用户、独立进程组、工作目录、命令、启动时间和唯一空闲回环监听。仅向指定旧 PID 发送 TERM，保留缓存和 PID 文件，不按进程组清理。连接检查是瞬时快照，应避开在途验收。
+
 全量启动顺序为基础设施 → System/IAM → Gateway → 业务后端 → Worker/Runtime → 前端与可选观测。局部启动只能在依赖已健康且选择器明确时执行；Runtime 必须显式选择，Gateway 的选择器例外保持现行脚本规则。GeoPython、Spark、DuckDB、Document、Model3D、PointCloud、Jupyter、Math、SuperMap 和 AI Workflow 属于可选 Runtime。它们的准备或健康失败必须写入 `.dev-state/runtime-failures` 并在启动输出中明确报告，随后仍允许 Gateway 与前端启动。Copilot、Agent、Knowledge 等应用后端失败继续阻断后续启动。存在失败记录时不能宣称对应 Runtime 就绪，必须按记录逐项修复或显式停用。停止时先停业务与 Worker，最后停 System 和基础设施。任一停止失败都要保留现场、报告进程归属和未停止项，不能强杀无归属进程。
 
 重启不是简写的 `stop + start`：标准入口必须保留 Swagger 预检、停止失败边界、锁和进程复核。脚本只操作当前工作区及其登记的项目，不接管其他会话或生产容器。
+
+本机单独重启运行中的 System 时，`restart.sh -system` 在停止前确认核心 Infra、端口、数据库配置与 Swagger。日志启动器和后端按启动入口的 Go 环境与指纹预构建，候选文件在停止成功后发布。启动仍复核指纹、按原流程准备数据库并等待 ready。
+
+只换载运行中的 System 或 Asset 后端时，使用 `bash scripts/dev/restart.sh --backend system` 或 `--backend asset`。此入口要求现有端口表完整，资产模块另需 System 已就绪。在同一生命周期锁内，先核对 PostgreSQL 归属、映射和库名，再以候选程序的 `check-database` 和运行账号只读检查模块及 Common 版本。System 同时校验迁移历史。预检失败保留旧服务，版本不符须另行完成正式迁移。通过后只向已核实的后端 PID 发送 TERM，复用端口表，保留前端、Worker 和其他服务。该入口不执行安装、授权或基础设施更新。停止到新实例 ready 之间仍可能短暂不可用，不适用于首次部署、迁移、共享依赖或多模块变更。
 
 ### 模块迁移与 Worker 顺序
 

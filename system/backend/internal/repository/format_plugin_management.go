@@ -3,9 +3,13 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"net"
+	"strconv"
 	"strings"
 
+	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/format"
+	"github.com/addp/common/format/external"
 	"github.com/addp/system/internal/models"
 	"gorm.io/gorm"
 )
@@ -52,11 +56,14 @@ type TenantFormatChoice struct {
 }
 
 // FormatPluginHost is the safe host projection used by platform approval.
-// Connection details and capability declarations stay server-side.
+// Connection details and raw capability declarations stay server-side.
 type FormatPluginHost struct {
-	ID               uint   `json:"id"`
-	Name             string `json:"name"`
-	ConnectionStatus string `json:"connection_status"`
+	Origin           string                  `json:"origin,omitempty" gorm:"-"`
+	EngineType       string                  `json:"engine_type"`
+	Releases         []ReportedFormatRelease `json:"releases" gorm:"-"`
+	ID               uint                    `json:"id"`
+	Name             string                  `json:"name"`
+	ConnectionStatus string                  `json:"connection_status"`
 }
 
 // RuntimeFormatCapability is the read-only inventory of registered format
@@ -162,6 +169,7 @@ type formatReleaseRow struct {
 }
 
 type formatReleaseDeploymentRow struct {
+	Declaration      string
 	PluginID         string
 	FormatID         string
 	ReleaseVersion   string
@@ -194,10 +202,29 @@ func formatHosts(ctx context.Context, db *gorm.DB) *gorm.DB {
 
 // ListFormatPluginHosts only exposes active deployment candidates for approval.
 func ListFormatPluginHosts(ctx context.Context, db *gorm.DB) ([]FormatPluginHost, error) {
-	hosts := make([]FormatPluginHost, 0)
-	err := formatHosts(ctx, db).Select("id, name, connection_status").
-		Where("lifecycle_state = ?", models.EngineLifecycleActive).Find(&hosts).Error
-	return hosts, err
+	var rows []struct {
+		FormatPluginHost
+		ConnectionInfo models.ConnectionInfo
+		Capabilities   string
+	}
+	if err := formatDeploymentHosts(db.WithContext(ctx).Table("engines AS e")).Order("name, id").Select("id, name, engine_type, connection_status, capabilities, connection_info").
+		Where("lifecycle_state = ?", models.EngineLifecycleActive).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	hosts := make([]FormatPluginHost, 0, len(rows))
+	for _, row := range rows {
+		if row.EngineType == external.RuntimeEngineType {
+			info := plugin.ConnectionInfo(row.ConnectionInfo)
+			origin := "https://" + net.JoinHostPort(plugin.GetString(info, "host"), strconv.Itoa(plugin.GetInt(info, "port")))
+			if _, _, err := external.RuntimeOrigin(origin); err != nil {
+				continue
+			}
+			row.Origin = origin
+		}
+		row.Releases = reportedFormatReleases(row.Capabilities)
+		hosts = append(hosts, row.FormatPluginHost)
+	}
+	return hosts, nil
 }
 
 // Include disabled instances for diagnostics. Never return this projection over HTTP.
@@ -288,27 +315,27 @@ func listFormatReleaseDeployments(ctx context.Context, db *gorm.DB, releases []f
 	}
 	var rows []formatReleaseDeploymentRow
 	err := db.WithContext(ctx).Table("format_plugin_deployments AS d").
-		Joins("JOIN engines AS e ON e.id = d.engine_id").
+		Joins("JOIN engines AS e ON e.id = d.engine_id AND e.tenant_id IS NULL AND e.runtime_registrar = d.registrar").
 		Joins("JOIN format_plugin_releases AS r ON r.plugin_id = d.plugin_id AND r.release_version = d.release_version AND r.format_id = d.format_id").
 		Where("d.plugin_id IN ? AND d.release_version IN ? AND d.format_id IN ?", plugins, versions, formats).
-		Select("d.plugin_id, d.format_id, d.release_version, r.manifest_digest, e.id AS engine_id, e.name AS engine_name, e.lifecycle_state, e.connection_status, e.engine_type, e.runtime_registrar, e.is_builtin, e.capabilities").
+		Select("d.plugin_id, d.format_id, d.release_version, r.manifest_digest, r.declaration, e.id AS engine_id, e.name AS engine_name, e.lifecycle_state, e.connection_status, e.engine_type, e.runtime_registrar, e.is_builtin, e.capabilities").
 		Order("d.format_id, d.plugin_id, d.release_version, e.name, e.id").Find(&rows).Error
 	if err != nil {
 		return nil, err
 	}
 	for _, row := range rows {
-		status, available := runtimeAvailability(row.EngineType, row.RuntimeRegistrar, row.IsBuiltin, row.LifecycleState, row.ConnectionStatus, row.Capabilities, row.PluginID, row.ReleaseVersion, row.ManifestDigest)
+		status, available := runtimeAvailability(row.EngineType, row.RuntimeRegistrar, row.IsBuiltin, row.LifecycleState, row.ConnectionStatus, row.Capabilities, row.PluginID, row.ReleaseVersion, row.ManifestDigest, row.Declaration)
 		key := formatReleaseKey(row.PluginID, row.FormatID, row.ReleaseVersion)
 		result[key] = append(result[key], FormatRuntimeHost{EngineID: row.EngineID, EngineName: row.EngineName, LifecycleState: row.LifecycleState, ConnectionStatus: row.ConnectionStatus, Status: status, Available: available})
 	}
 	return result, nil
 }
 
-func runtimeAvailability(engineType, registrar string, builtin bool, lifecycle, connection, capabilities, plugin, version, digest string) (string, bool) {
+func runtimeAvailability(engineType, registrar string, builtin bool, lifecycle, connection, capabilities, plugin, version, digest, declaration string) (string, bool) {
 	if engineType == "" && registrar == "" && lifecycle == "" && connection == "" {
 		return "missing", false
 	}
-	if !builtin || engineType != "geopython_workflow" || registrar != "addp-geopython" {
+	if !validFormatHost(engineType, registrar, builtin) {
 		return "invalid_host", false
 	}
 	if lifecycle != models.EngineLifecycleActive {
@@ -320,7 +347,7 @@ func runtimeAvailability(engineType, registrar string, builtin bool, lifecycle, 
 		}
 		return "unknown", false
 	}
-	if !reportsFormatRelease(capabilities, plugin, version, digest) {
+	if !reportsFormatRelease(engineType, capabilities, plugin, version, digest, declaration) {
 		return "not_reported", false
 	}
 	return "online", true
@@ -371,8 +398,8 @@ func ListTenantFormatChoices(ctx context.Context, db *gorm.DB, tenant uint, page
 
 		activeDeployment := availableFormatDeployments(tx).Select("1").Where(exactChoice)
 		selections := tx.Table("format_plugin_activations AS a").
-			Joins("LEFT JOIN engines AS host ON host.id = a.engine_id AND host.tenant_id IS NULL AND host.is_builtin = ?", true).
 			Joins("LEFT JOIN format_plugin_deployments AS current_binding ON current_binding.engine_id = a.engine_id AND current_binding.format_id = a.format_id AND current_binding.plugin_id = a.plugin_id").
+			Joins("LEFT JOIN engines AS host ON host.id = a.engine_id AND host.tenant_id IS NULL AND host.runtime_registrar = current_binding.registrar").
 			Joins("LEFT JOIN format_plugin_releases AS registered ON registered.plugin_id = current_binding.plugin_id AND registered.release_version = current_binding.release_version AND registered.format_id = current_binding.format_id").
 			Where("a.tenant_id = ?", tenant).
 			Select("a.format_id, a.plugin_id, a.engine_id, COALESCE(host.name, '') AS engine_name, COALESCE(current_binding.release_version, '') AS release_version, COALESCE(registered.manifest_digest, '') AS manifest_digest, COALESCE(registered.declaration, '') AS declaration, host.capabilities, COALESCE(host.lifecycle_state, '') AS lifecycle_state, COALESCE(host.connection_status, '') AS connection_status, COALESCE(host.engine_type, '') AS engine_type, COALESCE(host.runtime_registrar, '') AS runtime_registrar, COALESCE(host.is_builtin, FALSE) AS is_builtin, TRUE AS selected, EXISTS (?) AS available", activeDeployment)
@@ -391,7 +418,7 @@ func ListTenantFormatChoices(ctx context.Context, db *gorm.DB, tenant uint, page
 	}
 	choices := make([]TenantFormatChoice, 0, len(rows))
 	for _, row := range rows {
-		status, runtimeAvailable := runtimeAvailability(row.EngineType, row.RuntimeRegistrar, row.IsBuiltin, row.LifecycleState, row.ConnectionStatus, row.Capabilities, row.PluginID, row.ReleaseVersion, row.ManifestDigest)
+		status, runtimeAvailable := runtimeAvailability(row.EngineType, row.RuntimeRegistrar, row.IsBuiltin, row.LifecycleState, row.ConnectionStatus, row.Capabilities, row.PluginID, row.ReleaseVersion, row.ManifestDigest, row.Declaration)
 		row.RuntimeStatus = status
 		row.RuntimeReason = status
 		row.RuntimeAvailable = runtimeAvailable

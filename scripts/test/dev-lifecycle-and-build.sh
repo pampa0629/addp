@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-(cd "$ROOT_DIR" && python3 -m unittest scripts/test/dev-metrics-certificates_test.py scripts/test/restart-frontend_test.py)
+(cd "$ROOT_DIR" && python3 -m unittest scripts/test/dev-metrics-certificates_test.py scripts/test/restart-frontend_test.py scripts/test/restart-backend_test.py)
 LOCK_SCRIPT="${ROOT_DIR}/scripts/dev/lifecycle-lock.sh"
 BUILD_SCRIPT="${ROOT_DIR}/scripts/dev/build-identity.sh"
 PORT_SCRIPT="${ROOT_DIR}/scripts/dev/ports.sh"
@@ -119,15 +119,23 @@ for name in ('keepalive.sh', 'lifecycle-lock.sh'):
     '#!/bin/bash\n'
     'printf "%s\\n" "$*" > "$ROOT_DIR/start-args"\n'
 )
-(dev / 'stop.sh').write_text(
-    '#!/bin/bash\n'
-    'source "$ROOT_DIR/scripts/dev/lifecycle-lock.sh"\n'
-    'if addp_delegate_keepalive_operation stop "$@"; then\n'
-    '  exit "${ADDP_LIFECYCLE_DELEGATED_RESULT:-1}"\n'
-    'fi\n'
-    'printf "%s\\n" "$*" > "$ROOT_DIR/stop-args"\n'
-    'addp_acquire_lifecycle_lock stop "$@"\n'
-)
+# Exercise the real stop parser, delegation and lock, without any shutdown code.
+stop = (repository / 'scripts/dev/stop.sh').read_text().split('# Commit the planned stop')[0]
+assert 'stop_workspace_launchd_jobs' not in stop and 'addp_acquire_lifecycle_lock' in stop
+(dev / 'stop.sh').write_text(stop + """
+echo "$*" >> "$ROOT_DIR/stop-args"
+[[ "$*" != -asset ]]
+""")
+shutil.copy2(repository / 'scripts/dev/ports.sh', dev / 'ports.sh')
+(utils / 'colors.sh').touch()
+(root / 'logs').mkdir()
+# Force a reconciliation on every pass so a post-stop repair cannot hide behind the timer.
+keepalive = dev / 'keepalive.sh'
+keepalive.write_text(keepalive.read_text().replace('-ge 30', '-ge 0'))
+(dev / 'frontend-readiness.py').write_text('raise SystemExit(1)')
+repair = dev / 'repair-frontends.sh'
+repair.write_text('#!/bin/bash\necho "repair $ADDP_STOPPED_FRONTENDS" >> "$ROOT_DIR/repairs"\n')
+repair.chmod(0o755)
 for path in (dev / 'start.sh', dev / 'stop.sh'):
     path.chmod(0o755)
 
@@ -193,14 +201,33 @@ for _ in range(100):
 else:
     process.kill()
     raise AssertionError('keepalive did not start for stop delegation')
-stop_process = subprocess.run(
-    ['bash', str(dev / 'stop.sh'), '-knowledge'], cwd=root, env=env,
-    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=5,
-)
-assert stop_process.returncode == 0, (stop_process.returncode, stop_process.stdout, stop_process.stderr)
-stdout, stderr = process.communicate(timeout=5)
-assert process.returncode == 0, (process.returncode, stdout, stderr)
-assert (root / 'stop-args').read_text().strip() == '-knowledge', (stdout, stderr)
+def request(*args):
+    return subprocess.run(['bash', str(dev / 'stop.sh'), *args], cwd=root, env=env,
+                          capture_output=True, text=True, timeout=5)
+
+try:
+    for flag in ('-h', '--help'):
+        help_result = request(flag)
+        assert help_result.returncode == 0 and '用法' in help_result.stdout, help_result
+    assert not (root / '.dev-state/lifecycle-requests').exists()
+    assert request('-asset').returncode != 0 and process.poll() is None
+    assert request('-knowledge').returncode == 0
+    assert process.poll() is None and (root / '.dev-state/lifecycle.lock').exists()
+    for _ in range(100):
+        if 'knowledge' in (root / 'repairs').read_text(): break
+        time.sleep(.02)
+    else: raise AssertionError('partial stop lost the repair exclusion')
+    assert 'asset' not in (root / 'repairs').read_text()
+    # Detect repair after full stop in the same ordered event log.
+    repair.write_text('#!/bin/bash\necho repair >> "$ROOT_DIR/stop-args"\n')
+    assert request('-all').returncode == 0
+    stdout, stderr = process.communicate(timeout=5)
+    assert process.returncode == 0, (process.returncode, stdout, stderr)
+    assert (root / 'stop-args').read_text().splitlines()[-1] == '-all', (stdout, stderr)
+finally:
+    if process.poll() is None:
+        process.terminate()
+        process.communicate(timeout=5)
 assert not (root / '.dev-state/lifecycle.lock').exists(), (stdout, stderr)
 assert 'reason=explicit-stop-request' in (root / '.dev-state/keepalive-exit.log').read_text(), stdout
 print('PASS: keepalive preserves services on session exit, records reasons, and cleans through explicit stop requests')

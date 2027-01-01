@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test'
 const root = '/api/v1/knowledge/libraries'
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 
-test('tenant-wide search returns hits from readable libraries and opens a citation', async ({ page }) => {
+async function visitTenantSearch(page, denial) {
   const calls = []
   const context = { type: 'tenant', tenant_id: '3', tenant_membership_id: '24' }
   const rows = [{ id: '2', name: '水利工程档案' }]
@@ -17,10 +17,14 @@ test('tenant-wide search returns hits from readable libraries and opens a citati
     if (req.headers().authorization !== 'Bearer isolated-knowledge') return reply({}, 401)
     calls.push(method + ' ' + path)
     if (path === root && method === 'GET') return reply({ data: rows, page: 1, page_size: 10, total: rows.length, total_pages: 1 })
+    if (path === root + '/search/page' && method === 'POST' && req.postDataJSON().cursor === 'next-tenant') {
+      return reply({ error_code: 'forbidden' }, 403)
+    }
     if (path === root + '/search/page' && method === 'POST') return reply({ data: [
       { library_id: 2, engine_id: 39, item_id: 49869, generation: 'generation-1', part: 0, page: 2, text: '跨库检索命中的巡检片段。', format: 'pdf' }
-    ], page: { limit: 20, has_more: false, next_cursor: null } })
+    ], page: { limit: 20, has_more: !!denial, next_cursor: denial ? 'next-tenant' : null } })
     if (path === root + '/2/engines/39/items/49869/generations/generation-1/citations/0' && method === 'GET') {
+      if (denial === 'citation') return reply({}, 403)
       return route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4\n%%EOF' })
     }
     return reply({}, 403)
@@ -29,11 +33,28 @@ test('tenant-wide search returns hits from readable libraries and opens a citati
   await page.goto('/module-ui/knowledge/libraries')
   const input = page.getByPlaceholder('输入关键词，检索全部可读知识库')
   await input.fill('巡检')
-  await button(page, '检索').click()
+  await button(page.locator('.tenant-search'), '检索').click()
   await expect(page.getByText('跨库检索命中的巡检片段。')).toBeVisible()
   await expect(page.locator('.tenant-search .hit-source')).toContainText('水利工程档案')
+  return calls
+}
+
+test('tenant-wide search returns hits from readable libraries and opens a citation', async ({ page }) => {
+  const calls = await visitTenantSearch(page)
   await button(page, '回看原文').click()
   await expect(page.locator('.tenant-search iframe')).toHaveAttribute('src', /#page=2$/)
   expect(calls).toContain('POST ' + root + '/search/page')
   expect(calls).toContain('GET ' + root + '/2/engines/39/items/49869/generations/generation-1/citations/0')
 })
+
+for (const [denial, action] of [['continuation', '加载更多检索结果'], ['citation', '回看原文']]) {
+  test(`tenant ${denial} denial clears prior passages and cursor`, async ({ page }) => {
+    await visitTenantSearch(page, denial)
+    const panel = page.locator('.tenant-search')
+    await expect(button(panel, '加载更多检索结果')).toBeVisible()
+    await button(panel, action).click()
+    await expect(panel.getByText('操作未获授权或文档版本已变化。')).toBeVisible()
+    await expect(panel.locator('.hit, iframe')).toHaveCount(0)
+    await expect(button(panel, '加载更多检索结果')).toHaveCount(0)
+  })
+}

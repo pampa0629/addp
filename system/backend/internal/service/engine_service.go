@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"reflect"
 	"slices"
 	"sort"
@@ -24,6 +25,7 @@ import (
 	trinoplugin "github.com/addp/common/engine/plugins/trino"
 	engineselection "github.com/addp/common/engine/selection"
 	"github.com/addp/common/events"
+	"github.com/addp/common/format/external"
 	"github.com/addp/common/logger"
 	secretcipher "github.com/addp/common/secretcipher"
 	"github.com/addp/system/internal/models"
@@ -60,10 +62,11 @@ var disallowedSystemEngineTypes = map[string]struct{}{
 }
 
 type EngineService struct {
-	repo           *repository.EngineRepository
-	encryptionKey  []byte
-	eventPublisher *events.EngineEventPublisher
-	cleanup        EngineCleanupOrchestrator
+	formatDiscovery func(context.Context, string) (*http.Response, error)
+	repo            *repository.EngineRepository
+	encryptionKey   []byte
+	eventPublisher  *events.EngineEventPublisher
+	cleanup         EngineCleanupOrchestrator
 }
 
 type EngineCleanupOrchestrator interface {
@@ -119,7 +122,7 @@ func (s *EngineService) create(req *models.EngineCreateRequest, createdBy, tenan
 	if isDorisReplica(req.EngineType, req.ConnectionInfo) {
 		return nil, false, ErrDorisReplica
 	}
-	if strings.EqualFold(strings.TrimSpace(req.EngineType), nativeserving.Type) {
+	if strings.EqualFold(strings.TrimSpace(req.EngineType), nativeserving.Type) || strings.EqualFold(strings.TrimSpace(req.EngineType), external.RuntimeEngineType) {
 		return nil, false, ErrResourceForbidden
 	}
 	switch kind := strings.ToLower(strings.TrimSpace(req.EngineType)); kind {
@@ -405,7 +408,15 @@ func (s *EngineService) GetRuntimeDescriptor(id, tenantID uint) (*models.EngineR
 		}
 		return nil, err
 	}
-	if err := s.authorizeResourceAccess(engine, tenantID); err != nil {
+	if isFormatRuntime(engine) {
+		allowed, err := s.repo.HasActiveFormatRuntime(tenantID, id)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return nil, ErrResourceForbidden
+		}
+	} else if err := s.authorizeResourceAccess(engine, tenantID); err != nil {
 		return nil, err
 	}
 	descriptor, err := s.buildRuntimeDescriptor(engine)
@@ -427,7 +438,12 @@ func (s *EngineService) buildRuntimeDescriptor(engine *models.Engine) (*models.E
 		LifecycleState: engine.LifecycleState, IsBuiltin: engine.IsBuiltin,
 		Capabilities: engine.Capabilities, ConnectionStatus: engine.ConnectionStatus,
 	}
-	if !engineselection.SupportsComputeEntrypoint(engine, "workflow") &&
+	if isFormatRuntime(engine) {
+		// Tenant bindings already carry the approved manifest. Do not expose
+		// unpublished releases from the platform inventory.
+		descriptor.Capabilities = nil
+	}
+	if !isFormatRuntime(engine) && !engineselection.SupportsComputeEntrypoint(engine, "workflow") &&
 		!engineselection.SupportsComputeEntrypoint(engine, "script") &&
 		!engineselection.SupportsComputeEntrypoint(engine, "inference") &&
 		!supportsFederatedQueryRuntime(engine) {
@@ -1649,6 +1665,9 @@ func (s *EngineService) probeAndRecordConnection(engineID uint, forceCapabilityR
 		return false, false
 	}
 
+	if engine.EngineType == external.RuntimeEngineType {
+		return s.checkFormatRuntime(engine), false
+	}
 	// 2. 跳过模块 API 类型资源（api.xxx）的连接检测。
 	// 这类记录不属于外部数据/计算引擎，不能通过 EnginePlugin 做连接检测。
 	if strings.HasPrefix(engine.EngineType, "api.") {
@@ -1848,6 +1867,9 @@ func (s *EngineService) RecordConnectionStatusForAddress(engineID uint, addressK
 func (s *EngineService) CreateEngine(engine *models.Engine) (*models.Engine, bool, error) {
 	if engine == nil {
 		return nil, false, errors.New("无效的引擎数据")
+	}
+	if strings.EqualFold(strings.TrimSpace(engine.EngineType), external.RuntimeEngineType) {
+		return nil, false, ErrResourceForbidden
 	}
 	if isDorisReplica(engine.EngineType, engine.ConnectionInfo) || strings.EqualFold(strings.TrimSpace(engine.EngineType), icebergrest.Type) || projectMapPublisher(engine.EngineType) {
 		return nil, false, ErrResourceForbidden
