@@ -123,6 +123,59 @@ def require_user(access: Access, doc: Document):
 MATCH = "tenant=%s AND library=%s AND engine=%s AND item=%s"
 
 
+async def parse_index_parts(parser, doc, source_format, source_data, digest, check, protect):
+    """Parse one authorized snapshot and bind its protected citations, without publishing."""
+    async def read_authorized_source():
+        return source_data
+
+    if source_format == "pdf":
+        parts = await parser(check, read_authorized_source, digest)
+    else:
+        parts = parse_document_text(
+            source_data,
+            digest,
+            FormatFacts(source_format, "document", "single"),
+        )
+        await check()
+    if protect is not None:
+        parts = await protect(
+            doc,
+            parts,
+            "index",
+            PARSER_VERSION if source_format == "pdf" else TEXT_PARSER_VERSION,
+            NORMALIZATION_PROFILE,
+        )
+    if not parts:
+        raise ValueError("empty document")
+    for part in parts:
+        loc = part["location"]
+        if not part["text"].strip() or loc["type"] != source_format or loc["source_hash"] != digest:
+            raise ValueError("unbound document citation")
+        if source_format == "pdf":
+            bbox = loc.get("bbox")
+            if (
+                type(loc["page"]) is not int
+                or loc["page"] < 1
+                or (
+                    bbox is not None
+                    and (
+                        len(bbox) != 4
+                        or not 0 <= bbox[0] < bbox[2] <= 1
+                        or not 0 <= bbox[1] < bbox[3] <= 1
+                    )
+                )
+            ):
+                raise ValueError("unbound PDF citation")
+        elif (
+            type(loc.get("line_start")) is not int
+            or type(loc.get("line_end")) is not int
+            or loc["line_start"] < 1
+            or loc["line_end"] < loc["line_start"]
+        ):
+            raise ValueError("unbound text citation")
+    return parts
+
+
 class Knowledge:
     def __init__(self, db, parser, inference: InferenceClient | None, profile: str, index):
         self.db, self.parser, self.inference = db, parser, inference
@@ -315,54 +368,9 @@ class Knowledge:
             await self._require(access, doc, generation, digest, "building", source_format)
 
         try:
-            async def read_authorized_source():
-                return source_data
-
-            if source_format == "pdf":
-                parts = await self.parser(check, read_authorized_source, digest)
-            else:
-                parts = parse_document_text(
-                    source_data,
-                    digest,
-                    FormatFacts(source_format, "document", "single"),
-                )
-                await check()
-            if hasattr(access, "protect_parts"):
-                parts = await access.protect_parts(
-                    doc,
-                    parts,
-                    "index",
-                    PARSER_VERSION if source_format == "pdf" else TEXT_PARSER_VERSION,
-                    NORMALIZATION_PROFILE,
-                )
-            if not parts:
-                raise ValueError("empty document")
-            for part in parts:
-                loc = part["location"]
-                if not part["text"].strip() or loc["type"] != source_format or loc["source_hash"] != digest:
-                    raise ValueError("unbound document citation")
-                if source_format == "pdf":
-                    bbox = loc.get("bbox")
-                    if (
-                        type(loc["page"]) is not int
-                        or loc["page"] < 1
-                        or (
-                            bbox is not None
-                            and (
-                                len(bbox) != 4
-                                or not 0 <= bbox[0] < bbox[2] <= 1
-                                or not 0 <= bbox[1] < bbox[3] <= 1
-                            )
-                        )
-                    ):
-                        raise ValueError("unbound PDF citation")
-                elif (
-                    type(loc.get("line_start")) is not int
-                    or type(loc.get("line_end")) is not int
-                    or loc["line_start"] < 1
-                    or loc["line_end"] < loc["line_start"]
-                ):
-                    raise ValueError("unbound text citation")
+            parts = await parse_index_parts(
+                self.parser, doc, source_format, source_data, digest, check, getattr(access, "protect_parts", None)
+            )
             model = None
             if self.inference is not None and source_format == "pdf":
                 await check()
