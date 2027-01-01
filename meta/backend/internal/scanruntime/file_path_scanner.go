@@ -59,7 +59,7 @@ func scanFilePathsWithCatalogPaths(
 			scoped := provider.ForScan()
 			catalogProvider, contentReader = scoped, scoped
 		}
-		snapshot = &gitSnapshot{EngineCatalogProvider: catalogProvider, runtime: runtime, tenant: tenantID, depth: scanDepth, force: force, objects: map[string]string{}, reused: map[string]bool{}}
+		snapshot = &gitSnapshot{EngineCatalogProvider: catalogProvider, runtime: runtime, tenant: tenantID, depth: scanDepth, force: force, objects: map[string]string{}, reused: map[string]*models.MetaNode{}}
 		catalogProvider = snapshot
 		contentReader = gitSnapshotReader{contentReader, snapshot}
 	}
@@ -110,10 +110,28 @@ func scanFilePathsWithCatalogPaths(
 
 		if directory.listingErr != nil {
 			failures.Add(rootPath, directory.listingErr)
+			// Discovery failed before normal scan setup. Only mark the exact
+			// existing target; never create a missing path or reset its parents.
+			if snapshot != nil && ctx.Err() == nil {
+				node, err := snapshot.storedNode(ctx, directory.catalogPath)
+				if err == nil && node != nil {
+					err = repo.FinalizeNodeState(node, "failed", directory.listingErr.Error())
+				}
+				if err != nil {
+					failures.Add(rootPath, err)
+				}
+			}
 			continue
 		}
 
-		if snapshot != nil && snapshot.reused[rootKey] {
+		if snapshot != nil && snapshot.reused[rootKey] != nil {
+			if err := ctx.Err(); err != nil {
+				return result, err
+			}
+			if err := repo.FinalizeNodeStateWithDepth(snapshot.reused[rootKey], "completed", "", scanDepth); err != nil {
+				failures.Add(rootPath, err)
+				continue
+			}
 			if reporter != nil {
 				reporter.Advance(rootPath, i+1, len(resolvedPaths), map[string]interface{}{"items": 0, "unchanged": true})
 			}

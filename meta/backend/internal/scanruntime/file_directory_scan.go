@@ -264,7 +264,7 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 		subdirAttrs := scanresource.FileDirectoryNodeAttributesWithCatalogPath(subdir.Path, subdir.EngineCatalogPath)
 		subdirFullName := metapath.JoinFSPath(parentNode.FullName, subdirName)
 		scannedSubdirFullNames[subdirFullName] = true
-		if snapshot != nil && snapshot.reused[catalogPathKey(subdir.EngineCatalogPath)] {
+		if snapshot != nil && snapshot.reused[catalogPathKey(subdir.EngineCatalogPath)] != nil {
 			continue
 		}
 		nodeType := "dir"

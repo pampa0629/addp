@@ -23,7 +23,7 @@ type gitSnapshot struct {
 	depth   string
 	force   bool
 	objects map[string]string // typed path -> commit, tree or blob object ID
-	reused  map[string]bool
+	reused  map[string]*models.MetaNode
 	changes models.GitFileChanges
 }
 
@@ -84,7 +84,6 @@ func (g *gitSnapshot) ListChildren(ctx context.Context, conn plugin.ConnectionIn
 				return nil, err
 			}
 			if matched {
-				g.reused[key] = true
 				return nil, nil
 			}
 		}
