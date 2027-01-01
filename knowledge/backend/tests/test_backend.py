@@ -298,9 +298,21 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         return {"change_id": str(number), "operation": "upsert", "projection": {
             **identity, "revision": "00000000000000000001", "consumer_owner": "knowledge",
             "schema_version": "addp.protection_projection/v5", "state": "active",
+            "target_engine_id": 4, "valid_from": "2020-01-01T00:00:00Z",
             "source_snapshot_hash": snapshot_hash("Friday", False, PARSER_VERSION, NORMALIZATION_PROFILE),
             "rules": [{"action": "index", "component": {"key": "$document.text"}, "decision": {"effect": "allow"}}],
         }}
+
+    async def test_batch_policy_detects_release_between_source_checks(self):
+        store, calls = await self.projection_feed([
+            self.protection_page("active", self.projection_change()),
+            self.protection_page("end", self.projection_change(release=True)),
+        ])
+        projection = await store.require_index_policy(1, item()["fingerprint"], 4)
+        self.assertEqual(projection.state, "active")
+        with self.assertRaises(PermissionError):
+            await store.require_index_policy(1, item()["fingerprint"], 4)
+        self.assertEqual(calls, [("get", None), ("ack", "active"), ("get", "active"), ("ack", "end")])
 
     async def test_security_release_after_first_200_blocks_document(self):
         pages = [

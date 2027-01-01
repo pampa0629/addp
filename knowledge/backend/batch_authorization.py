@@ -17,6 +17,7 @@ from access import RequestAccess, require_library_member
 from batch_state import BatchRecord
 from batch_store import BatchStore
 from batch_worker import BatchClaim, BatchWorkerConflict
+from common_json import common_json_digest
 from source import read_document_response
 
 
@@ -43,11 +44,7 @@ def _manifest(raw: bytes, record: BatchRecord) -> tuple[str, list[dict]]:
                 or item["item_id"] != source.item or item.get("relative_path") != source.relative_path
                 or item.get("source_digest") != source.source_digest):
             raise ValueError("batch plan mismatch")
-    # Common executionConfigObject marshals sorted maps with Go JSON HTML escaping.
-    canonical = json.dumps(config, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    for char in "<>&\u2028\u2029":
-        canonical = canonical.replace(char, f"\\u{ord(char):04x}")
-    return sha256(canonical.encode()).hexdigest(), config["entries"]
+    return common_json_digest(config, sort_keys=True), config["entries"]
 
 
 @dataclass(frozen=True)

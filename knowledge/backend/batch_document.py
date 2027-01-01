@@ -79,10 +79,20 @@ async def prepare_batch_document(
     if protection is None or type(protection.enabled) is not bool or protection.db is not db:
         raise PermissionError("missing protection configuration")
     binding = None
+    policy = None
+
+    async def guard_read(current_claim, current_lease, current_grant):
+        nonlocal policy
+        current = await protection.require_index_policy(doc.tenant, entry["fingerprint"], doc.engine)
+        if policy is not None and current != policy:
+            raise PermissionError("index protection changed during read")
+        policy = current
+        await require_current(current_claim, current_lease, current_grant)
 
     async def consume(operation):
+        guard = guard_read if protection.enabled and operation == "read" else require_current
         return await access_batch_document(
-            origin, tokens, grant, lease, claim, config, operation, db=db, require_current=require_current,
+            origin, tokens, grant, lease, claim, config, operation, db=db, require_current=guard,
         )
 
     async def check():
@@ -93,6 +103,10 @@ async def prepare_batch_document(
         result, binding = await protect_document_parts(
             protection, target.tenant, entry["fingerprint"], parts, action, parser_version, normalization,
         )
+        if (policy is None or policy.projection_id != binding["projection_id"]
+                or policy.revision != binding["protection_revision"]
+                or policy.source_snapshot_hash != binding["text_snapshot_hash"]):
+            raise PermissionError("index protection changed during parsing")
         return result
 
     source = await consume("read")

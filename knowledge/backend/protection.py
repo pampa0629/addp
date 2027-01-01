@@ -8,12 +8,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from hashlib import sha256
 import json
 import re
 from typing import TYPE_CHECKING, Any
 
 import httpx
+
+from common_json import common_json_digest
 
 if TYPE_CHECKING:
     from addp_common.client.service_token import OAuthServiceTokenSource
@@ -46,17 +47,24 @@ def snapshot_hash(text: str, truncated: bool, parser_version: str, normalization
         "parser_version": parser_version,
         "normalization_profile": normalization_profile,
     }
-    return "sha256:" + sha256(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+    return "sha256:" + common_json_digest(payload, sort_keys=False)
 
 
-def _mask_phone(text: str, decision: dict[str, Any]) -> str:
-    params = decision.get("parameters") or {}
-    exact = params.get("exact_runes")
-    prefix = params.get("prefix_runes")
-    suffix = params.get("suffix_runes")
-    replacement = params.get("replacement")
-    if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in (exact, prefix, suffix)) or not isinstance(replacement, str):
-        raise PermissionError("invalid phone protection parameters")
+def _mask_parameters(decision: dict) -> tuple[int, int, str, int | None]:
+    params = decision.get("parameters")
+    algorithm = decision.get("algorithm")
+    if not isinstance(params, dict) or algorithm not in (PHONE, KEEP):
+        raise PermissionError("unsupported document protection algorithm")
+    prefix, suffix = params.get("prefix_runes"), params.get("suffix_runes")
+    exact = params.get("exact_runes") if algorithm == PHONE else None
+    replacement = params.get("replacement", "*" if algorithm == KEEP else None)
+    if (not all(type(v) is int and v >= 0 for v in (prefix, suffix)) or not isinstance(replacement, str)
+            or (algorithm == PHONE and (type(exact) is not int or exact <= 0))):
+        raise PermissionError("invalid document protection parameters")
+    return prefix, suffix, replacement, exact
+
+
+def _mask_phone(text: str, prefix: int, suffix: int, replacement: str, exact: int) -> str:
     pattern = re.compile(r"(?<![0-9])[0-9]{%d}(?![0-9])" % exact)
     def replace(match: re.Match[str]) -> str:
         value = match.group(0)
@@ -64,26 +72,27 @@ def _mask_phone(text: str, decision: dict[str, Any]) -> str:
     return pattern.sub(replace, text)
 
 
-def _mask_keep(text: str, decision: dict[str, Any]) -> str:
-    params = decision.get("parameters") or {}
-    prefix = params.get("prefix_runes")
-    suffix = params.get("suffix_runes")
-    replacement = params.get("replacement", "*")
-    if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in (prefix, suffix)) or not isinstance(replacement, str):
-        raise PermissionError("invalid keep-prefix-suffix parameters")
+def _mask_keep(text: str, prefix: int, suffix: int, replacement: str) -> str:
     value = list(text)
     if len(value) <= prefix + suffix:
         return text
     return "".join(value[:prefix]) + replacement * (len(value) - prefix - suffix) + "".join(value[len(value)-suffix:])
 
 
-def apply_projection(text: str, projection: Projection, action: str, expected_hash: str) -> str:
-    if projection.state != "active" or projection.source_snapshot_hash != expected_hash:
+def _document_decision(projection: Projection, action: str) -> dict:
+    if projection.state != "active":
         raise PermissionError("document protection projection is stale")
-    selected = [r for r in projection.rules if r.get("action") == action and r.get("component", {}).get("key") == "$document.text"]
-    if len(selected) != 1:
+    selected = [r for r in projection.rules if r.get("action") == action
+                and isinstance(r.get("component"), dict) and r["component"].get("key") == "$document.text"]
+    if len(selected) != 1 or not isinstance(selected[0].get("decision"), dict):
         raise PermissionError("document protection action is missing")
-    decision = selected[0].get("decision") or {}
+    return selected[0]["decision"]
+
+
+def apply_projection(text: str, projection: Projection, action: str, expected_hash: str) -> str:
+    if projection.source_snapshot_hash != expected_hash:
+        raise PermissionError("document protection projection is stale")
+    decision = _document_decision(projection, action)
     effect = decision.get("effect")
     if effect == "allow":
         return text
@@ -93,12 +102,10 @@ def apply_projection(text: str, projection: Projection, action: str, expected_ha
         return ""
     if effect != "mask":
         raise PermissionError("unsupported document protection effect")
-    algorithm = decision.get("algorithm")
-    if algorithm == PHONE:
-        return _mask_phone(text, decision)
-    if algorithm == KEEP:
-        return _mask_keep(text, decision)
-    raise PermissionError("unsupported document protection algorithm")
+    prefix, suffix, replacement, exact = _mask_parameters(decision)
+    if exact is not None:
+        return _mask_phone(text, prefix, suffix, replacement, exact)
+    return _mask_keep(text, prefix, suffix, replacement)
 
 
 class ProjectionStore:
@@ -246,7 +253,7 @@ class ProjectionStore:
         if not row:
             raise PermissionError("protected generation projection changed before publication")
 
-    async def require(self, tenant: int, fingerprint: str, text: str, truncated: bool, parser_version: str, normalization_profile: str) -> Projection:
+    async def _current(self, tenant: int, fingerprint: str) -> tuple[Projection, dict]:
         if not self.enabled:
             raise PermissionError("Knowledge protection is not enabled for this deployment")
         await self.sync(tenant)
@@ -282,7 +289,37 @@ class ProjectionStore:
                 expiry = expiry.replace(tzinfo=UTC)
             if expiry <= datetime.now(UTC):
                 raise PermissionError("Knowledge protection projection is expired")
-        projection = Projection(projection_id, revision, state, source_snapshot_hash, tuple(rules), expires_at)
+        return Projection(projection_id, revision, state, source_snapshot_hash, tuple(rules), expires_at), payload
+
+    async def require_index_policy(self, tenant: int, fingerprint: str, engine: int) -> Projection:
+        """Check the source policy before opening bytes. Only the later
+        full-text check can establish that the actual snapshot matches.
+        """
+        projection, payload = await self._current(tenant, fingerprint)
+        target = payload.get("target")
+        if (payload.get("schema_version") != "addp.protection_projection/v5"
+                or payload.get("consumer_owner") != OWNER or type(payload.get("target_engine_id")) is not int
+                or payload["target_engine_id"] != engine
+                or target != {"owner_module": "meta", "resource_type": "data_item", "resource_identity": fingerprint}
+                or not re.fullmatch("[0-9]{20}", projection.revision)
+                or not re.fullmatch("sha256:[0-9a-f]{64}", projection.source_snapshot_hash)):
+            raise PermissionError("invalid Knowledge index protection target")
+        try:
+            start = datetime.fromisoformat(payload["valid_from"])
+        except (KeyError, TypeError, ValueError):
+            raise PermissionError("invalid protection validity") from None
+        if start.tzinfo is None or start > datetime.now(UTC):
+            raise PermissionError("protection projection not yet valid")
+        decision = _document_decision(projection, INDEX)
+        if decision.get("effect") == "allow":
+            return projection
+        if decision.get("effect") != "mask":
+            raise PermissionError("document indexing is not permitted")
+        _mask_parameters(decision)
+        return projection
+
+    async def require(self, tenant: int, fingerprint: str, text: str, truncated: bool, parser_version: str, normalization_profile: str) -> Projection:
+        projection, _ = await self._current(tenant, fingerprint)
         expected = snapshot_hash(text, truncated, parser_version, normalization_profile)
         if projection.source_snapshot_hash != expected:
             raise PermissionError("Knowledge protection snapshot mismatch")

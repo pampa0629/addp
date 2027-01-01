@@ -1,6 +1,7 @@
 import unittest
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from protection import KEEP, PHONE, Projection, ProjectionStore, apply_projection, snapshot_hash
 
@@ -56,6 +57,35 @@ class TestProjectionStore(unittest.IsolatedAsyncioTestCase):
 
         store.sync = no_sync
         return await store.require(1, "fingerprint-1", "secret", False, "reader/v1", "nfc/v1")
+
+    async def test_index_policy_requires_current_knowledge_document_before_read(self):
+        target = {"owner_module": "meta", "resource_type": "data_item", "resource_identity": "f" * 64}
+        rule = {"action": "index", "component": {"key": "$document.text"}, "decision": {"effect": "allow"}}
+        payload = {
+            "projection_id": "p", "revision": "00000000000000000001", "state": "active",
+            "schema_version": "addp.protection_projection/v5", "consumer_owner": "knowledge",
+            "target": target, "target_engine_id": 4, "rules": [rule],
+            "source_snapshot_hash": snapshot_hash("secret", False, "reader/v1", "nfc/v1"),
+            "valid_from": (datetime.now(UTC) - timedelta(minutes=1)).isoformat(),
+        }
+        store = ProjectionStore(self._Database(payload), "", None, True)
+        store.sync = AsyncMock()
+        projection = await store.require_index_policy(1, "f" * 64, 4)
+        self.assertEqual(projection.projection_id, "p")
+        store.sync.assert_awaited_once_with(1)
+        for change in (
+            {"consumer_owner": "manager"}, {"state": "enrolling"}, {"target_engine_id": 5},
+            {"target": dict(target, resource_identity="a" * 64)}, {"source_snapshot_hash": "invalid"},
+            {"valid_from": (datetime.now(UTC) + timedelta(hours=1)).isoformat()},
+            {"expires_at": datetime.now(UTC).isoformat()}, {"rules": [rule, rule]},
+            {"rules": [dict(rule, action="read")]}, {"rules": [dict(rule, decision={"effect": "deny"})]},
+            {"rules": [dict(rule, decision={"effect": "suppress"})]},
+            {"rules": [dict(rule, decision={"effect": "mask", "algorithm": "unknown"})]},
+            {"rules": [dict(rule, decision={"effect": "mask", "algorithm": PHONE, "parameters": {}})]},
+        ):
+            with self.subTest(change=change), self.assertRaises(PermissionError):
+                store.db.payload = dict(payload, **change)
+                await store.require_index_policy(1, "f" * 64, 4)
 
     async def test_malformed_projection_payload_fails_closed(self):
         for payload in ("{invalid", [], {"projection_id": "p"}, {
