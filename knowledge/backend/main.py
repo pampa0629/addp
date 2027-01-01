@@ -537,8 +537,7 @@ def _decode_document_cursor(settings, cursor, *, user, library, limit, status, f
 
 
 async def _require_batch_access(access: RequestAccess, library: int, *, write: bool) -> None:
-    await access.library(library, write)
-    await access.require_permission("meta.catalog.read")
+    await access.library(library, write, "meta.catalog.read")
 
 
 async def _visible_batch_items(access: RequestAccess, library: int, plans: list[BatchPlan]) -> set[int]:
@@ -852,7 +851,8 @@ async def create_batch(library: ID, body: BatchCreateInput, ctx: Current) -> dic
     sources = tuple(BatchSource.from_payload(entry.model_dump()) for entry in body.entries)
     plan = build_batch_plan(access.user.tenant_id, library, sources)
     await _require_visible_plan(access, library, plan, write=True)
-    record = await BatchStore(access.db, access.user.tenant_id, library).create(plan)
+    store = BatchStore(access.db, access.user.tenant_id, library)
+    record = await store.create(plan, member=access.user.tenant_membership_id)
     return record.to_payload()
 
 
@@ -912,7 +912,7 @@ async def cancel_batch(library: ID, batch: UUID, ctx: Current) -> dict[str, obje
     record = await store.get(batch)
     await _require_visible_plan(access, library, record.plan, write=True)
     try:
-        updated = await store.cancel(record)
+        updated = await store.cancel(record, member=access.user.tenant_membership_id)
     except BatchWorkerConflict as exc:
         raise Conflict("batch is already terminal") from exc
     return updated.to_payload()

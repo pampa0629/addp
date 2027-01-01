@@ -16,7 +16,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import psycopg
-from access import RequestAccess, authenticate, pdf_target
+from access import RequestAccess, authenticate, pdf_target, require_library_member
 from authorization_permissions_generated import PERMISSION_KEYS
 from batch_authorization import BatchLease, access_batch_document, issue_batch_grant
 from batch_snapshot import freeze_batch_config
@@ -678,7 +678,7 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             await freeze_batch_config(access, library, batch)
         self.assertEqual(self.reads, reads)
         await store.require_new_item(initial, 4, 9)
-        await store.cancel(initial)
+        await store.cancel(initial, member=actor.tenant_membership_id)
         with self.assertRaises(BatchWorkerConflict):
             await store.require_new_item(initial, 4, 9)
         self.assertEqual(self.reads, reads)
@@ -809,7 +809,7 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(PermissionError):
                 await foreign.get(batch)
             with self.assertRaises(PermissionError):
-                await foreign.create(initial.plan)
+                await foreign.create(initial.plan, member=1)
             with self.assertRaises(PermissionError):
                 await foreign.claim(initial, first)
         different = await store.get(UUID(await self.create_test_batch(7)))
@@ -863,6 +863,68 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             self.final_meta_status = None
             await self.call(1, "GET", path + "/" + batch, 403)
         self.assertEqual(self.reads, 0)
+
+    async def test_batch_delivery_rejects_member_removed_during_final_catalog_check(self):
+        path = self.library + "/batches"
+        batch = await self.create_test_batch(7)
+        original = RequestAccess.require_permission
+        for url in (path, path + "/" + batch):
+            with self.subTest(url=url):
+                await self.call(1, "PUT", self.library + "/readers/2", 204)
+                self.meta_item_requests = 0
+
+                async def revoke(access, *permissions):
+                    await original(access, *permissions)
+                    if "meta.catalog.read" in permissions and self.meta_item_requests:
+                        await self.call(1, "DELETE", self.library + "/readers/2", 204)
+
+                with patch.object(RequestAccess, "require_permission", revoke):
+                    result = await self.call(2, "GET", url, 403)
+                self.assertNotIn("test/7.pdf", result.text)
+                self.assertNotIn("7" * 64, result.text)
+        self.assertEqual(self.reads, 0)
+
+    async def test_batch_mutations_roll_back_on_editor_downgrade_before_commit(self):
+        path = self.library + "/batches"
+        batch = await self.create_test_batch(7)
+        before = (await self.call(1, "GET", path, 200)).json()
+        body = {"entries": [{"item": 8, "source_digest": "8" * 64, "relative_path": "b.pdf"}]}
+        for action, url, kwargs in (("_insert", path, {"json": body}),
+                                    ("_save", path + "/" + batch + "/cancel", {})):
+            with self.subTest(action=action):
+                await self.call(1, "PUT", self.library + "/members/2", 204, json={"role": "editor"})
+                original = getattr(BatchStore, action)
+
+                async def downgrade(store, *args):
+                    result = await original(store, *args)
+                    await self.call(1, "PUT", self.library + "/members/2", 204, json={"role": "viewer"})
+                    return result
+
+                with patch.object(BatchStore, action, downgrade):
+                    await self.call(2, "POST", url, 403, **kwargs)
+                self.assertEqual((await self.call(1, "GET", path, 200)).json(), before)
+        self.assertEqual(self.reads, 0)
+
+    async def test_batch_create_and_cancel_hold_member_lock_through_commit(self):
+        await self.call(1, "PUT", self.library + "/members/2", 204, json={"role": "editor"})
+        path = self.library + "/batches"
+        lock = "SELECT role FROM library_member WHERE membership=2 FOR UPDATE NOWAIT"
+        visible = []
+
+        async def observe(*args, **kwargs):
+            await require_library_member(*args, **kwargs)
+            with self.assertRaises(psycopg.errors.LockNotAvailable):
+                await self.db.execute(lock)
+            visible.append(await (await self.db.execute("SELECT state FROM knowledge_batch")).fetchall())
+
+        with patch("batch_store.require_library_member", observe):
+            response = await self.call(2, "POST", path, 201, json={
+                "entries": [{"item": 7, "source_digest": "7" * 64, "relative_path": "a.pdf"}],
+            })
+            await self.call(2, "POST", path + "/" + response.json()["batch"] + "/cancel", 200)
+        self.assertEqual(visible, [[], [("planned",)]])
+        self.assertEqual(await (await self.db.execute(lock)).fetchone(), ("editor",))
+        self.assertEqual(await (await self.db.execute("SELECT state FROM knowledge_batch")).fetchone(), ("canceled",))
 
     async def test_batch_catalog_checks_are_bounded_and_reject_unrequested_items(self):
         path = self.library + "/batches"
