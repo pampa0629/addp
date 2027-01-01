@@ -257,6 +257,104 @@ test('maintainer creates, selects a Meta item, indexes, searches, opens, refresh
   expect(state.unexpected).toEqual([])
 })
 
+async function pickFolder(page, nestedResponse) {
+  const state = await visit(page, [read, meta, 'knowledge.library.update'])
+  const calls = []
+  const node = (label, path, type, id, count) => {
+    const folder = count !== undefined
+    const locator = 'addp://engine/4/path/business/' + path + '?type=' + type +
+      (folder ? '&node_id=' : '&item_id=') + id
+    return { id: locator, locator, label, type, hasChildren: folder, children: [],
+      metadata: folder ? { node_id: id, item_count: count }
+        : { item_id: id, layout: 'single', format: 'markdown', data_type: 'document' } }
+  }
+  const folder = node('资料', 'docs', 'prefix', 12, 3)
+  const sub = node('历史', 'docs/older', 'prefix', 13, 1)
+  const pdf = node('说明.pdf', 'docs/a.pdf', 'object', 7)
+  pdf.metadata.format = 'pdf'
+  const unsupported = node('其他.pdf', 'docs/b.pdf', 'object', 8)
+  unsupported.metadata.format = 'csv'
+  const md = node('历史.md', 'docs/older/archive.md', 'object', 9)
+  await page.route('**/api/v1/meta/resource-tree/4**', route => {
+    const url = new URL(route.request().url())
+    const target = url.searchParams.get('locator')
+    if (route.request().headers().authorization !== 'Bearer isolated-knowledge') state.unexpected.push('missing auth')
+    if (!target) return route.fulfill({ json: { id: 'root', locator: 'addp://engine/4/path/?type=root',
+      label: 'RustFS 文档', type: 'root', hasChildren: true, children: [folder] } })
+    if (target === folder.locator) {
+      calls.push('docs')
+      return route.fulfill({ json: { ...folder, children: [pdf, unsupported, sub] } })
+    }
+    if (target === sub.locator) {
+      calls.push('older')
+      const reply = { json: { ...sub, children: [md] } }
+      return nestedResponse ? nestedResponse(route, reply) : route.fulfill(reply)
+    }
+    state.unexpected.push(target)
+    return route.fulfill({ status: 404 })
+  })
+  await button(page, '从文件夹关联').click()
+  const picker = page.getByRole('dialog', { name: '从文件夹关联' })
+  await expect(button(picker, '核对文件夹文档')).toBeDisabled()
+  await picker.locator('.el-tree-node').filter({ hasText: 'RustFS 文档' }).first().locator('.el-tree-node__expand-icon').click()
+  await expect(picker.getByText('说明.pdf', { exact: true })).toHaveCount(0)
+  await picker.getByText('资料', { exact: true }).click()
+  await expect(button(picker, '核对文件夹文档')).toBeEnabled()
+  expect(calls).toEqual([])
+  await button(picker, '核对文件夹文档').click()
+  return { state, picker, calls }
+}
+
+test('folder review enumerates only after explicit action and links only after confirmation', async ({ page }) => {
+  const writes = []
+  const { state, calls } = await pickFolder(page)
+  const review = page.getByRole('region', { name: '批量关联' })
+  await expect(review.getByText('历史.md', { exact: true })).toBeVisible()
+  await expect(review.getByText('其他.pdf', { exact: true })).toHaveCount(0)
+  expect(calls).toEqual(['docs', 'older'])
+  expect(state.previewRefs).toEqual([])
+  expect(state.calls.filter(call => call.startsWith('POST'))).toEqual([])
+  await button(review, '文档预览').last().click()
+  await expect(page.getByRole('dialog', { name: '历史.md' })).toBeVisible()
+  await expect.poll(() => state.previewRefs).toEqual(['business/docs/older/archive.md'])
+  await page.keyboard.press('Escape')
+  await page.route('**/api/v1/knowledge/libraries/2/engines/**', route => {
+    writes.push(route.request().method() + ' ' + new URL(route.request().url()).pathname)
+    return route.fulfill({ status: 201, json: { generation: revision } })
+  })
+  await button(review, '确认关联（2）').click()
+  await expect(review.getByText('关联成功')).toHaveCount(2)
+  expect(writes).toEqual(['POST ' + root + '/2/engines/4/items/7', 'POST ' + root + '/2/engines/4/items/9/text-link'])
+  expect(state.unexpected).toEqual([])
+})
+
+test('folder review drops the entire draft when a subfolder loses metadata visibility', async ({ page }) => {
+  const { state, picker } = await pickFolder(page, route => route.fulfill({ status: 403, json: {} }))
+  await expect(picker).toHaveCount(0)
+  await expect(page.getByText(/无法核对完整清单/)).toBeVisible()
+  await expect(page.getByRole('region', { name: '批量关联' })).toHaveCount(0)
+  await expect(button(page, '申请原件读取权限')).toHaveCount(0)
+  expect(state.previewRefs).toEqual([])
+  expect(state.calls.filter(call => call.startsWith('POST'))).toEqual([])
+  expect(state.unexpected).toEqual([])
+})
+
+test('cancelling a pending folder review cannot resurrect a checklist', async ({ page }) => {
+  const pending = Promise.withResolvers()
+  const { state, picker } = await pickFolder(page, (route, reply) => pending.resolve({ route, reply }))
+  const { route, reply } = await pending.promise
+  await button(picker, '取消').click()
+  await expect(picker).toHaveCount(0)
+  await route.fulfill(reply)
+  await button(page, '从文件夹关联').click()
+  await expect(button(picker, '核对文件夹文档')).toBeDisabled()
+  await expect(picker).not.toContainText('无法核对完整清单')
+  await expect(page.getByRole('region', { name: '批量关联' })).toHaveCount(0)
+  expect(state.previewRefs).toEqual([])
+  expect(state.calls.filter(call => call.startsWith('POST'))).toEqual([])
+  expect(state.unexpected).toEqual([])
+})
+
 async function reviewDocuments(page, labels) {
   await button(page, '批量关联').click()
   const picker = page.getByRole('dialog', { name: '批量关联' })
@@ -400,6 +498,7 @@ test('reader cannot index and a denied citation discards prior passages', async 
   await choose(page)
   await expect(button(page, '关联文档')).toHaveCount(0)
   await expect(button(page, '批量关联')).toHaveCount(0)
+  await expect(button(page, '从文件夹关联')).toHaveCount(0)
   await page.getByPlaceholder('输入关键词，检索当前知识库').fill('巡检')
   await button(page, '检索').click()
   state.denied = true
