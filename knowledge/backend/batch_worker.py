@@ -1,9 +1,8 @@
 """Pure batch worker transitions for Knowledge folder ingestion.
 
 This module deliberately does not start a task, read a source, access a storage
-provider or write a database.  A future executor must load a ``BatchRecord``
-under a row lock, call these transitions, persist the returned record, and then
-invoke the existing single-document generation flow.  Keeping transitions pure
+provider or write a database.  The batch store serializes transitions under a row lock.
+Source operations run outside that transaction.  Keeping transitions pure
 prevents a second document lifecycle from being introduced while still making
 claim, completion, recovery and failed-item retry semantics testable.
 """
@@ -55,6 +54,8 @@ def claim_next(record: BatchRecord, *, item_key: str | None = None) -> BatchClai
     if record.cancel_requested:
         raise BatchWorkerConflict("batch cancellation requested")
 
+    if record.unknown_remote_writes:
+        raise BatchWorkerConflict("batch has unresolved writes")
     pending = [key for key in _entry_keys(record) if record.item_states[key] == "pending"]
     if item_key is None:
         if not pending:
@@ -71,6 +72,18 @@ def claim_next(record: BatchRecord, *, item_key: str | None = None) -> BatchClai
     states[selected] = "building"
     updated = replace(record, item_states=states, state="running")
     return BatchClaim(updated, selected)
+
+
+def request_cancel(record: BatchRecord) -> BatchRecord:
+    """Cancel undispatched work without treating an in-flight writer as stopped."""
+    if record.state in _TERMINAL_BATCH_STATES:
+        raise BatchWorkerConflict("batch is already terminal")
+    states = {key: "canceled" if state == "pending" else state for key, state in record.item_states.items()}
+    unknown = record.unknown_remote_writes or "building" in states.values()
+    state = aggregate_batch_state(
+        states.values(), started=True, cancel_requested=True, unknown_remote_writes=unknown,
+    )
+    return replace(record, item_states=states, state=state, cancel_requested=True, unknown_remote_writes=unknown)
 
 
 def complete_item(
