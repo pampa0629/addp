@@ -377,10 +377,15 @@ class Knowledge:
                 model = await self._vectors(doc, [p["text"] for p in parts], check)
             await check()
             await self.index.write(doc, generation, parts, model.vectors if model else None)
-            await check()
             protection_metadata = getattr(access, "last_protection_metadata", None)
+            protection = getattr(access, "protection", None)
+            if protection is not None and protection.enabled:
+                # Changes published during the external write must reach the
+                # local projection before lock_publication checks the binding.
+                await protection.sync(doc.tenant)
+            await check()
             async with self.db.transaction():
-                if getattr(getattr(access, "protection", None), "enabled", False):
+                if protection is not None and protection.enabled:
                     if not isinstance(protection_metadata, dict):
                         raise PermissionError("protected generation binding is missing")
                     await self.db.execute(
