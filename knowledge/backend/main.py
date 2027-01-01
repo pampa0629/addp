@@ -39,7 +39,7 @@ from search_cursor import (
     SearchCursorExpired,
 )
 from search_cursor_store import PostgresSearchCursorStateStore
-from batch_ingest import BatchSource, aggregate_batch_state, build_batch_plan
+from batch_ingest import BatchPlan, BatchSource, aggregate_batch_state, build_batch_plan
 from batch_state import BatchRecord
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from reader import read_pdf
@@ -554,8 +554,47 @@ async def _visible_meta_items(meta, item_ids):
     for item in response:
         if not isinstance(item, dict) or type(item.get("id")) is not int or item["id"] <= 0:
             raise PermissionError("invalid metadata item batch response")
+        if item["id"] not in ids or item["id"] in result:
+            raise PermissionError("unexpected metadata item")
         result[item["id"]] = item
     return result
+
+
+async def _require_batch_access(access: RequestAccess, library: int, *, write: bool) -> None:
+    await access.library(library, write)
+    await access.require_permission("meta.catalog.read")
+
+
+async def _visible_batch_items(access: RequestAccess, library: int, plans: list[BatchPlan]) -> set[int]:
+    """Resolve each distinct item once per page using the caller's current Meta projection."""
+    ids = list(dict.fromkeys(entry.item for plan in plans for entry in plan.entries))
+    visible = set()
+    if not ids:
+        return visible
+    async with MetaClient(access.settings.meta_url, user_token=access._token) as meta:
+        for start in range(0, len(ids), 100):
+            items = await _visible_meta_items(meta, ids[start:start + 100])
+            for item_id, metadata in items.items():
+                engine = metadata.get("engine_id")
+                if type(engine) is not int or engine <= 0:
+                    continue
+                try:
+                    document_target(
+                        Document(access.user.tenant_id, library, engine, item_id),
+                        metadata,
+                        ("pdf", "text", "markdown"),
+                    )
+                except PermissionError:
+                    continue
+                visible.add(item_id)
+    return visible
+
+
+async def _require_visible_plan(access: RequestAccess, library: int, plan: BatchPlan, *, write: bool) -> None:
+    visible = await _visible_batch_items(access, library, [plan])
+    if not all(entry.item in visible for entry in plan.entries):
+        raise PermissionError("batch contains an unavailable metadata item")
+    await _require_batch_access(access, library, write=write)
 
 
 def _batch_record_from_row(row, *, tenant: int, library: int) -> BatchRecord:
@@ -880,27 +919,10 @@ async def delete_directory(library: ID, directory: ID, ctx: Current) -> Response
 )
 async def create_batch(library: ID, body: BatchCreateInput, ctx: Current) -> dict[str, object]:
     access = ctx.access
-    await access.library(library, True)
-    await access.require_permission("meta.catalog.read")
+    await _require_batch_access(access, library, write=True)
     sources = tuple(BatchSource.from_payload(entry.model_dump()) for entry in body.entries)
     plan = build_batch_plan(access.user.tenant_id, library, sources)
-    # Planning is metadata-only, but every item must be visible to this user
-    # before it is persisted. The worker will recheck source authorization and
-    # digest at the actual read boundary.
-    async with MetaClient(access.settings.meta_url, user_token=access._token) as meta:
-        visible = await _visible_meta_items(meta, [entry.item for entry in plan.entries])
-    if len(visible) != len(plan.entries):
-        raise PermissionError("batch contains an unavailable metadata item")
-    for entry in plan.entries:
-        metadata = visible[entry.item]
-        engine_id = metadata.get("engine_id")
-        if type(engine_id) is not int or engine_id <= 0:
-            raise PermissionError("batch item engine is unavailable")
-        document_target(
-            Document(access.user.tenant_id, library, engine_id, entry.item),
-            metadata,
-            ("pdf", "text", "markdown"),
-        )
+    await _require_visible_plan(access, library, plan, write=True)
     batch = uuid4()
     item_states = {entry.idempotency_key: "pending" for entry in plan.entries}
     record = BatchRecord(batch=batch, plan=plan, item_states=item_states, state="planned")
@@ -926,9 +948,9 @@ async def create_batch(library: ID, body: BatchCreateInput, ctx: Current) -> dic
 
 @api.get(
     "/{library}/batches",
-    openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_READ, "meta.catalog.read"),
     summary="列出批量导入批次 | List folder-ingest batches",
-    description="只返回批次状态和规划，不读取原件或索引内容。 | Return batch status and plans without reading sources or index content.",
+    description="仅返回最近 limit 个批次中所有数据项当前均可见的完整规划及状态。 | Return only fully visible plans and statuses among the latest limit batches.",
 )
 async def list_batches(
     library: ID,
@@ -936,7 +958,7 @@ async def list_batches(
     limit: Annotated[int, QueryParam(ge=1, le=100)] = 20,
 ) -> dict[str, object]:
     access = ctx.access
-    await access.library(library, False)
+    await _require_batch_access(access, library, write=False)
     rows = await (
         await access.db.execute(
             """
@@ -947,10 +969,14 @@ async def list_batches(
             (access.user.tenant_id, library, limit),
         )
     ).fetchall()
+    records = [_batch_record_from_row(row, tenant=access.user.tenant_id, library=library) for row in rows]
+    visible = await _visible_batch_items(access, library, [record.plan for record in records])
+    await _require_batch_access(access, library, write=False)
+    # State keys and paths refer to the full plan. Never return a partial record.
     return {
         "data": [
-            _batch_record_from_row(row, tenant=access.user.tenant_id, library=library).to_payload()
-            for row in rows
+            record.to_payload() for record in records
+            if all(entry.item in visible for entry in record.plan.entries)
         ],
         "limit": limit,
     }
@@ -958,29 +984,36 @@ async def list_batches(
 
 @api.get(
     "/{library}/batches/{batch}",
-    openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_READ, "meta.catalog.read"),
     summary="查询批量导入批次 | Get a folder-ingest batch",
-    description="查询一个批次的状态和规划，不读取原件或索引内容。 | Get one batch status and plan without reading sources or index content.",
+    description="仅在所有数据项当前均可见时返回批次状态和规划。 | Return the plan and status only if all items are currently visible.",
 )
 async def get_batch(library: ID, batch: UUID, ctx: Current) -> dict[str, object]:
-    await ctx.access.library(library, False)
-    return (await _get_batch(ctx.access, library, batch)).to_payload()
+    access = ctx.access
+    await _require_batch_access(access, library, write=False)
+    record = await _get_batch(access, library, batch)
+    await _require_visible_plan(access, library, record.plan, write=False)
+    return record.to_payload()
 
 
 @api.post(
     "/{library}/batches/{batch}/cancel",
-    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE),
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE, "meta.catalog.read"),
     summary="请求取消批量导入 | Request batch cancellation",
     description=(
-        "仅记录取消请求并将尚未开始的项目标记为 canceled。正在写入的项目保持运行，直到远端写入和清理可证实结束。 | "
-        "Record cancellation and cancel only work that has not started. In-flight writes remain running until cleanup is proven."
+        "仅当所有数据项当前均可见时记录取消请求并将尚未开始的项目标记为 canceled。正在写入的项目保持运行，直到远端写入和清理可证实结束。 | "
+        "Require visibility of all items. Record cancellation and cancel only unstarted work. In-flight writes remain running until cleanup is proven."
     ),
 )
 async def cancel_batch(library: ID, batch: UUID, ctx: Current) -> dict[str, object]:
     access = ctx.access
-    await access.library(library, True)
+    await _require_batch_access(access, library, write=True)
+    plan = (await _get_batch(access, library, batch)).plan
+    await _require_visible_plan(access, library, plan, write=True)
     async with access.db.transaction():
         record = await _get_batch(access, library, batch, for_update=True)
+        if record.plan != plan:
+            raise PermissionError("batch plan changed")
         if record.state in {"succeeded", "partial_failed", "failed", "canceled"}:
             raise Conflict("batch is already terminal")
         states = {
