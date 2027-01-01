@@ -128,6 +128,10 @@ func TestDocumentHandoff(t *testing.T) {
 		t.Fatal("document linked online after claim")
 	}
 	must(t, db.Exec("UPDATE pdf_generation SET state='retired' WHERE item=?", item).Error)
+	if body, err := a.DocumentInput(ctx, db, item); !errors.Is(err, ErrScope) || body != nil {
+		t.Fatal("retired document with unsettled write")
+	}
+	must(t, db.Exec("UPDATE pdf_generation SET writer_open=false WHERE item=?", item).Error)
 	_, err = a.DocumentInput(ctx, db, item)
 	must(t, err)
 	must(t, db.Exec("UPDATE library_member SET role='viewer'").Error)
