@@ -1382,6 +1382,16 @@ def same_tree_pr_jobs():
                 }, clear=True):
                     self.assertEqual(only, MODULE.image_control_only(self.repository, head))
 
+    def test_image_only_push_cannot_hide_earlier_unverified_inputs(self):
+        baseline = self.init_history()
+        before = self.commit("meta/backend/new.go", "package meta\n")
+        head = self.commit("scripts/ci/select-image-services.py", "# image selector\n")
+        with patch.dict(os.environ, {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": before,
+                                     "GITHUB_REF": "refs/heads/main"}, clear=True):
+            self.assertTrue(MODULE.image_control_only(self.repository, head))
+            os.environ["ADDP_CI_MAIN_BASE"] = baseline
+            self.assertFalse(MODULE.image_control_only(self.repository, head))
+
     def test_image_control_scope_requires_a_main_push_with_an_ancestor(self):
         baseline = self.init_history()
         image = self.commit("scripts/ci/select-image-services.py", "# image selector\n")

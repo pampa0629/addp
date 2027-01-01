@@ -17,7 +17,7 @@ import textwrap
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 SCRIPT = Path(__file__).resolve().with_name("select-module-gate.py")
@@ -1559,6 +1559,101 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertEqual(set(owners), selected(event | {"ADDP_CI_EVENT": "schedule"}))
         self.assertEqual(set(owners), selected(event | {"ADDP_CI_EVENT": "workflow_dispatch"}))
 
+    def test_main_push_base_uses_workflow_success_on_first_parent_not_api_order(self):
+        covered = self.commit("sample/backend/checked.go")["ADDP_CI_HEAD"]
+        before = self.commit("sample/backend/unverified.go")["ADDP_CI_HEAD"]
+        head = self.commit("docs/current.md")["ADDP_CI_HEAD"]
+        output, export = (self.repository / ".git" / name for name in ("out", "env"))
+        env = dict(ADDP_CI_BEFORE=before, ADDP_CI_HEAD=head, GITHUB_EVENT_NAME="push",
+                   GITHUB_REF="refs/heads/main", GITHUB_RUN_ID="99", GITHUB_REPOSITORY="addp/test",
+                   ADDP_CI_FORCED="false", GITHUB_OUTPUT=str(output), GITHUB_ENV=str(export))
+        run = dict(event="push", status="completed", conclusion="success", head_branch="main",
+                   path=MODULE.PLATFORM_WORKFLOW, head_repository={"full_name": "addp/test"})
+        runs = [dict(run, id=1, head_sha=self.base), dict(run, id=2, head_sha=covered),
+                dict(run, id=3, head_sha=head), dict(run, id=4, head_sha="f" * 40)]
+        for invalid in (dict(event="schedule"), dict(conclusion="failure"), dict(conclusion="cancelled"),
+                        dict(status="in_progress"), dict(path=MODULE.RELEASE_WORKFLOW), dict(head_branch="topic"),
+                        dict(id=99), dict(head_repository={"full_name": "other/test"})):
+            runs.append(dict(run, head_sha=before, id=5) | invalid)
+
+        def resolve(expected, source):
+            output.write_text("")
+            export.write_text("")
+            MODULE.resolve_main_push_base(self.repository, env, "platform-ci.yml")
+            self.assertEqual(f"base={expected}\nsource_run={source}\n", output.read_text())
+            self.assertEqual(f"ADDP_CI_MAIN_BASE={expected}\n", export.read_text())
+
+        command = subprocess.check_output
+        api = Mock()
+
+        def lookup(args, **kwargs):
+            if args[:2] == ["gh", "api"]:
+                return api(args[-1])
+            return command(args, **kwargs)
+
+        with patch.object(subprocess, "check_output", side_effect=lookup):
+            api.return_value = json.dumps({"workflow_runs": runs})
+            resolve(covered, "2")
+            api.assert_called_once_with("repos/addp/test/actions/workflows/platform-ci.yml/runs"
+                                        "?branch=main&event=push&status=success&per_page=100")
+            api.return_value = json.dumps({"workflow_runs": [dict(run, id=6, head_sha=before)]})
+            resolve(before, "6")
+            api.return_value = '{"workflow_runs":[]}'
+            resolve("0" * 40, "full")
+            api.side_effect = subprocess.TimeoutExpired("gh", 15)
+            resolve("0" * 40, "full")
+            api.reset_mock()
+            env["ADDP_CI_FORCED"] = "true"
+            resolve("0" * 40, "full")
+            env["ADDP_CI_FORCED"] = "false"
+            for kind, ref in (("schedule", "refs/heads/main"), ("workflow_dispatch", "refs/heads/main"),
+                              ("push", "refs/tags/v1"), ("pull_request", "refs/pull/1/merge")):
+                export.write_text("")
+                output.write_text("")
+                MODULE.resolve_main_push_base(self.repository, dict(env, GITHUB_EVENT_NAME=kind, GITHUB_REF=ref),
+                                              "platform-ci.yml")
+                self.assertEqual(("", ""), (export.read_text(), output.read_text()))
+            api.assert_not_called()
+
+    def test_main_push_carries_prior_inputs_into_module_path_and_runtime_selection(self):
+        self.commit("sample/backend/new.go")
+        before = self.commit("scripts/dev/lifecycle-lock.sh")["ADDP_CI_HEAD"]
+        head = self.commit("docs/followup.md")["ADDP_CI_HEAD"]
+        output = self.repository / ".git" / "out"
+        gate = MODULE.load_changed_gate(self.repository)
+        for base, expected in ((before, False), (self.base, True), ("0"*40, True)):
+            env = dict(ADDP_CI_EVENT="push", ADDP_CI_BEFORE=before, ADDP_CI_HEAD=head, GITHUB_REF="refs/heads/main",
+                       ADDP_CI_MAIN_BASE=base, GITHUB_OUTPUT=str(output))
+            with self.subTest(base=base):
+                self.assertEqual(expected, MODULE.select_module(self.repository, "sample", env)[0])
+                output.write_text("")
+                subprocess.run(["bash", str(SCRIPT.with_name("select-gate-by-paths.sh")), "sample", "sample/backend/*"],
+                               cwd=self.repository, env=os.environ | env, check=True, capture_output=True)
+                self.assertEqual(f"run={str(expected).lower()}\n", output.read_text())
+                gate.select_runtime_jobs(self.repository, dict(env, ADDP_CI_PR_ai_workflow="latest-PR-only"))
+                self.assertIn(f"ai_workflow={str(expected).lower()}\n", output.read_text())
+                self.assertIn(f"jupyter={str(base == '0'*40).lower()}\n", output.read_text())
+        self.assertEqual(head, gate.ci_change_base(self.repository, dict(env, ADDP_CI_BEFORE=head,
+                                                                        ADDP_CI_MAIN_BASE=self.base)))
+
+    def test_main_push_workflows_share_one_base_before_image_and_job_selection(self):
+        for path, selector in ((MODULE.PLATFORM_WORKFLOW, "platform-build-scope"), (MODULE.RELEASE_WORKFLOW, "selection")):
+            workflow = json.loads(MODULE.parsed_workflows(((SCRIPT.parents[2] / path).read_text(),)))[0]
+            jobs = workflow["jobs"]
+            steps = jobs[selector]["steps"]
+            self.assertEqual(["main_base", "image_control"], [step["id"] for step in steps[1:3]])
+            self.assertEqual(f"python3 scripts/ci/select-module-gate.py --main-push-base {Path(path).name}", steps[1]["run"])
+            self.assertEqual("${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}",
+                             steps[1]["env"]["GH_TOKEN"])
+            if path == MODULE.PLATFORM_WORKFLOW:
+                self.assertEqual("${{ steps.main_base.outputs.base }}", jobs[selector]["outputs"]["main_base"])
+                for owner in ("platform-consistency", "execution-online-ci-runner", "frontend-ci-registration",
+                              "geopython-workflow-tests"):
+                    consumers = [step["env"] for step in jobs[owner]["steps"] if "ADDP_CI_BEFORE" in step.get("env", {})]
+                    self.assertTrue(consumers)
+                    for inputs in consumers:
+                        self.assertEqual("${{ needs.platform-build-scope.outputs.main_base }}", inputs["ADDP_CI_MAIN_BASE"])
+
     def test_release_schedule_base_uses_latest_successful_first_parent(self) -> None:
         covered = self.commit("sample/backend/checked.go")["ADDP_CI_HEAD"]
         failed = self.commit("sample/backend/failed.go")["ADDP_CI_HEAD"]
@@ -1859,6 +1954,10 @@ class SelectModuleGateTest(unittest.TestCase):
         expected = {key(gate): f"https://github.com/addp/test/actions/runs/100/job/{job['id']}"
                     for gate, job in jobs.items()}
         self.assertEqual(coverage(), expected)
+        with patch.dict(env, ADDP_CI_MAIN_BASE="b" * 40):
+            self.assertEqual(coverage(), {})
+        with patch.dict(env, ADDP_CI_MAIN_BASE=self.base):
+            self.assertEqual(coverage(), expected)
 
         # A partial rerun copies a completed Redis job while actually rerunning TiDB.
         source = jobs["common-redis"] | {
@@ -2778,6 +2877,7 @@ class SelectModuleGateTest(unittest.TestCase):
             env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
             self.assertFalse(MODULE.select_module(self.repository, "other", env, frontend=True)[0])
         for original, replacement in (
+            ("steps.main_base.outputs.base", "steps.scope.outputs.base"),
             ("steps.selection.outputs.frontend_scope", "steps.selection.outputs.system"),
             ("steps.image_control.outputs.only }}", "steps.execution_online.outputs.run }}"),
             ("--select-execution-runner", "--other-runner"),
