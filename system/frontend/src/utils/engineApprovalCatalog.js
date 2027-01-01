@@ -253,6 +253,13 @@ export function createMixedApprovalCatalogAdapter(engine, listItems, readFacts, 
         const promise = (async () => {
           const branches = await scopes.getNodeChildren(node)
           if (path.segments[0].term === 'server' && path.segments.length === 1 && !directServerItems) return current(epoch, branches.map(display))
+          // Git files are owned by a ref or directory. Service, namespace and
+          // repository nodes only expose child node identities. Querying the
+          // DataItem list at those levels violates the Git ancestry contract
+          // and turns a valid node expansion into invalidPermissionTree.
+          const gitNode = engine.engine_type === 'git' && path.segments[0]?.term === 'service'
+          const gitDataItemOwner = gitNode && path.segments.some(segment => segment.term === 'ref')
+          if (gitNode && !gitDataItemOwner) return current(epoch, branches.map(display))
           const rows = await readDataItemIdentityTree(String(id), (engineID, paging) =>
             listItems(engineID, { ...paging, parent: JSON.stringify(path) }), () => epoch === generation,
             row => { if (!direct(row, path)) throw new Error('invalidPermissionTree') })
