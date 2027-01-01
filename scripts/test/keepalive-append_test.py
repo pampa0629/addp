@@ -72,6 +72,13 @@ class KeepaliveAppendTest(unittest.TestCase):
         self.assertIn("start.sh -ai-workflow", (self.temporary / "requests").read_text())
         self.assertIn("已排队执行 start -ai-workflow", result.stdout)
 
+    def test_frontend_restart_is_one_request_with_two_arguments(self):
+        result = self.request("restart", "--frontend", "manager")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.temporary / "requests").read_text().splitlines(),
+                         [f"{self.dev}/restart.sh --frontend manager"])
+        self.assertIsNone(self.owner.poll())
+
     def test_restart_result_is_returned_to_caller(self):
         result = self.request("restart", "-fail")
         self.assertEqual(result.returncode, 7, result.stderr)

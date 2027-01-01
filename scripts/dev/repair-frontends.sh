@@ -13,7 +13,7 @@ show_usage() {
   echo "说明: 只补起 manifest 中缺失且未被占用的前端，不停止现有进程。"
 }
 
-if [ "$#" -gt 0 ]; then
+if [[ "${BASH_SOURCE[0]}" == "$0" && "$#" -gt 0 ]]; then
   case "$1" in
     -h|--help)
       show_usage
@@ -51,10 +51,11 @@ port_listeners() {
 
 start_one() {
   local name="$1" port="$2" directory="$3" route="$4"
+  shift 4
   local pidfile="${ROOT_DIR}/.dev-pids/${name}-frontend.pid" pid listeners count=0
   local root_url="http://${FRONTEND_HEALTH_HOST}:${port}/"
   local route_url="${root_url}module-ui/${route}/"
-  if check_url "$root_url" && { [ -z "$route" ] || check_url "$route_url"; }; then
+  if [ "$#" -eq 0 ] && check_url "$root_url" && { [ -z "$route" ] || check_url "$route_url"; }; then
     return 0
   fi
   if [ -f "$pidfile" ]; then
@@ -76,7 +77,7 @@ start_one() {
   (
     cd "${ROOT_DIR}/${directory}"
     addp_clear_node_service_credentials || exit 1
-    exec nohup npm run dev -- --host "$FRONTEND_BIND_HOST" --port "$port" --strictPort \
+    exec nohup npm run dev -- --host "$FRONTEND_BIND_HOST" --port "$port" --strictPort "$@" \
       < /dev/null > "${ROOT_DIR}/logs/${name}-frontend.log" 2>&1
   ) &
   pid=$!
@@ -92,6 +93,11 @@ start_one() {
   echo "${name}: repair timed out (PID ${pid})" >&2
   return 1
 }
+
+# restart.sh reuses the port map and launcher under the lifecycle lock.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  return 0
+fi
 
 failures=()
 while IFS=$'\t' read -r name port_env directory route; do
