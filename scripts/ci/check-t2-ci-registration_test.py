@@ -978,8 +978,10 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
                 step = next(step for step in steps if f"\n        id: {output}\n" in step)
                 self.assertIn(f"\n        run: python3 scripts/ci/select-module-gate.py {arguments}\n", step)
                 self.assertIn(f"{output}: ${{{{ steps.{output}.outputs.run }}}}", selection)
-                condition = "!= 'false'" if output == "system" else "== 'true'"
-                self.assertIn(f"needs.selection.outputs.{output} {condition}", jobs[consumer])
+                self.assertIn(f"needs.selection.outputs.{output} == 'true'", jobs[consumer])
+                if output == "system":
+                    self.assertIn("needs.selection.result == 'success' && needs.selection.outputs.system == 'true'",
+                                  jobs[consumer])
         for gate in ("common-ftp", "common-iceberg-rest", "common-neo4j", "common-falkordb"):
             self.assertNotIn("needs.selection.outputs.common ==", jobs[gate])
             self.assertNotIn("needs.selection.outputs.meta ==", jobs[gate])
@@ -988,6 +990,9 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
             self.assertIn(f"\n    if: needs.selection.outputs.{output} == 'true'\n", jobs[gate])
             step = next(step for step in steps if f"\n        id: {output}\n" in step)
             self.assertIn("ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}", step)
+        for gate in ("common-ftp", "common-nfs-publication", "common-starrocks"):
+            with self.subTest(cancellation=gate):
+                self.assertIn("\n    if: always() && !cancelled() && ", jobs[gate])
         ftp = jobs["common-ftp"]
         self.assertIn("inputs.release_suite == 'ftp-admission'", ftp)
         self.assertIn("arch: amd64", ftp)

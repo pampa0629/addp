@@ -1124,7 +1124,7 @@ def independent_job_inputs(workflow: dict, gate: str, *, execution_inputs: bool 
     selection = jobs.get("selection", {})
     expression = str(job.get("if", ""))
     output_condition = r"needs\.selection\.outputs\.(\w+) == 'true'"
-    condition = re.fullmatch(r"(?:always\(\) && )?" + output_condition, expression)
+    condition = re.fullmatch(r"(?:always\(\) && (?:!cancelled\(\) && )?)?" + output_condition, expression)
     if iam:
         # The required job also checks the selection result. Compare its full
         # condition and evidence steps below, retaining the failure path.
@@ -1134,7 +1134,8 @@ def independent_job_inputs(workflow: dict, gate: str, *, execution_inputs: bool 
         )
     if gate == "common-ftp":
         condition = re.fullmatch(
-            r"always\(\) && \(\(github\.event_name == 'workflow_dispatch' && inputs\.release_suite == 'ftp-admission'\) \|\| "
+            r"always\(\) && (?:!cancelled\(\) && )?"
+            r"\(\(github\.event_name == 'workflow_dispatch' && inputs\.release_suite == 'ftp-admission'\) \|\| "
             + output_condition + r"\)", expression,
         )
     if gate == "common-elasticsearch" and not condition:
