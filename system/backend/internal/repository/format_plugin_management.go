@@ -11,6 +11,7 @@ import (
 )
 
 type FormatReleaseSummary struct {
+	Operations        *FormatOperations   `json:"operations"`
 	PluginID          string              `json:"plugin_id"`
 	FormatID          string              `json:"format_id"`
 	Origin            string              `json:"origin"`
@@ -36,17 +37,18 @@ type FormatRuntimeHost struct {
 }
 
 type TenantFormatChoice struct {
-	PluginID         string   `json:"plugin_id"`
-	FormatID         string   `json:"format_id"`
-	ReleaseVersion   string   `json:"release_version"`
-	EngineID         uint     `json:"engine_id"`
-	EngineName       string   `json:"engine_name"`
-	Selected         bool     `json:"selected"`
-	Available        bool     `json:"available"`
-	Extensions       []string `json:"extensions"`
-	RuntimeStatus    string   `json:"runtime_status"`
-	RuntimeReason    string   `json:"runtime_reason,omitempty"`
-	RuntimeAvailable bool     `json:"runtime_available"`
+	Operations       *FormatOperations `json:"operations" gorm:"-"`
+	PluginID         string            `json:"plugin_id"`
+	FormatID         string            `json:"format_id"`
+	ReleaseVersion   string            `json:"release_version"`
+	EngineID         uint              `json:"engine_id"`
+	EngineName       string            `json:"engine_name"`
+	Selected         bool              `json:"selected"`
+	Available        bool              `json:"available"`
+	Extensions       []string          `json:"extensions"`
+	RuntimeStatus    string            `json:"runtime_status"`
+	RuntimeReason    string            `json:"runtime_reason,omitempty"`
+	RuntimeAvailable bool              `json:"runtime_available"`
 }
 
 // FormatPluginHost is the safe host projection used by platform approval.
@@ -63,6 +65,7 @@ type FormatPluginHost struct {
 // runtime. It deliberately does not represent an external release or tenant
 // activation.
 type RuntimeFormatCapability struct {
+	Operations            FormatOperations        `json:"operations"`
 	FormatID              string                  `json:"format_id"`
 	Descriptor            format.FormatDescriptor `json:"descriptor"`
 	Origin                string                  `json:"origin"`
@@ -124,6 +127,7 @@ func ListFormatCapabilities(ctx context.Context, db *gorm.DB) ([]RuntimeFormatCa
 		}
 		result = append(result, RuntimeFormatCapability{
 			FormatID:              string(snapshot.Descriptor.Format),
+			Operations:            registeredOperations(snapshot),
 			Descriptor:            snapshot.Descriptor,
 			Origin:                "system",
 			ManagementKind:        managementKind,
@@ -248,7 +252,7 @@ func ListFormatReleases(ctx context.Context, db *gorm.DB, page, size int, search
 	}
 	result := make([]FormatReleaseSummary, 0, len(rows))
 	for _, row := range rows {
-		extensions, err := externalReleaseExtensions(row.Declaration)
+		extensions, operations, err := externalReleaseCapabilities(row.Declaration)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -271,7 +275,7 @@ func ListFormatReleases(ctx context.Context, db *gorm.DB, page, size int, search
 			PluginID: row.PluginID, FormatID: row.FormatID, ReleaseVersion: row.ReleaseVersion,
 			Origin: "external", ManagementKind: "format_plugin", RuntimeRequired: true,
 			RegistrationScope: "platform_approved",
-			ManifestDigest:    row.ManifestDigest, Approved: row.Approved, Extensions: extensions,
+			ManifestDigest:    row.ManifestDigest, Approved: row.Approved, Extensions: extensions, Operations: operations,
 			RuntimeHosts: hosts, RuntimeStatus: status, RuntimeAvailable: available,
 		})
 	}
@@ -333,15 +337,24 @@ func runtimeAvailability(engineType, registrar string, builtin bool, lifecycle, 
 	return "online", true
 }
 
-func externalReleaseExtensions(declaration string) ([]string, error) {
+func externalReleaseCapabilities(declaration string) ([]string, *FormatOperations, error) {
 	if declaration == "" {
-		return []string{}, nil
+		return []string{}, nil, nil
 	}
 	release, err := format.ParseExternalTableRelease(strings.NewReader(declaration))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return append([]string(nil), release.Descriptor.Identification.Extensions...), nil
+	// Parsing validates addp.format.table/v1. A saved choice without a
+	// deployment has no declaration and must not inherit these capabilities.
+	ops := &FormatOperations{
+		Identify: runtimeOperation("probe"),
+		Metadata: runtimeOperation("inspect"),
+		Read:     runtimeOperation("rows"),
+		Preview:  runtimeOperation("sample"),
+		Write:    FormatOperation{Method: "unsupported"},
+	}
+	return append([]string(nil), release.Descriptor.Identification.Extensions...), ops, nil
 }
 
 // Include unavailable selections so the current tenant can still disable them.
@@ -387,11 +400,12 @@ func ListTenantFormatChoices(ctx context.Context, db *gorm.DB, tenant uint, page
 		if !row.Selected {
 			row.Available = runtimeAvailable
 		}
-		extensions, err := externalReleaseExtensions(row.Declaration)
+		extensions, operations, err := externalReleaseCapabilities(row.Declaration)
 		if err != nil {
 			return nil, 0, err
 		}
 		row.Extensions = extensions
+		row.Operations = operations
 		choices = append(choices, row.TenantFormatChoice)
 	}
 	return choices, total, nil

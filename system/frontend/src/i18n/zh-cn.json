@@ -79,6 +79,37 @@
         "unavailable": "暂不可用",
         "unknown": "状态未知"
       },
+      "operations": {
+        "identify": "识别",
+        "metadata": "元数据提取",
+        "read": "读取",
+        "preview": "预览",
+        "write": "写入",
+        "title": "格式处理能力",
+        "runtime": "Runtime",
+        "requiresRuntime": "依赖 Runtime",
+        "unavailable": "Runtime 暂不可用",
+        "writeRows": "表格",
+        "writeLayer": "子表 / 图层",
+        "note": "能力来自格式接口声明，实际执行取决于数据权限、文件布局和运行环境。预览仅列出格式接口可提供的数据，不含浏览器直接展示或独立渲染。"
+      },
+      "methods": {
+        "candidate": "规则匹配",
+        "probe": "内容探测",
+        "inspect": "可提取",
+        "rows": "连续行",
+        "sample": "样本",
+        "child_rows": "子表 / 图层",
+        "child_sample": "子表样本",
+        "text": "正文",
+        "bytes": "限量字节",
+        "slice": "切片",
+        "rows_text": "行与正文",
+        "sample_text": "样本与正文",
+        "undeclared": "未声明",
+        "unsupported": "不支持",
+        "unknown": "未知"
+      },
       "runtimeCapabilities": {
         "table": "表格读取",
         "format_detection": "格式探测",

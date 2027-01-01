@@ -70,6 +70,20 @@ System 的「格式插件」页面按当前授权上下文显示管理能力。�
 - 租户列表 `GET /api/v1/system/tenant/format-activations` 复用 Tenant User 和 `system.format_activation.update`。租户取自当前授权上下文，列表仅返回平台已核准的候选和本租户的选项，省略宿主连接配置与凭据。
 - 两个列表沿标准管理分页，默认 20 条，并支持 `search` 按格式 ID、插件 ID、版本号搜索，租户列表还匹配宿主名称。页面读取与办理复用上述授权，执行端继续走独立的 Runtime 格式绑定契约。
 
+### 五项格式能力
+
+平台和租户的发布、选项及其 `/capabilities` 接口均返回 `operations`。每项通过 `method` 描述已登记的处理方式，通过 `runtime_required` 表示该操作是否依赖 Runtime。系统目录取自格式注册快照，外部发布取自已校验的协议声明。已有选项缺失部署声明时，`operations` 为 `null`，页面显示未知。
+
+| 操作 | 依据与边界 |
+| --- | --- |
+| 识别 `identify` | `candidate` 表示可按已登记的规则匹配候选。`probe` 需要 Runtime 探测内容。扩展名相同不会自动获得内容读取能力。 |
+| 元数据提取 `metadata` | `inspect` 表示能够描述格式、数据类型或容器结构。 |
+| 读取 `read` | `rows` 为连续行，`sample` 仅样本窗口，`text` 为正文，`bytes` 为有界字节，`slice` 为网格切片。`child_rows` 和 `child_sample` 针对子表或图层，`rows_text` 同时提供表格和正文。 |
+| 预览 `preview` | 格式接口能为预览提供样本、正文、字节或切片，`sample_text` 同时提供样本和正文。浏览器直接展示、独立渲染器及派生产物不在这个清单中。 |
+| 写入 `write` | 由独立写入接口决定。`rows` 为表格写入，`child_rows` 为子表或图层写入。例如 KML 依赖 Runtime 读取图层，写出使用核心实现。 |
+
+`undeclared` 表示当前格式接口未声明该能力。`unsupported` 表示协议明确不支持，如 `addp.format.table/v1` 不支持写入。能力声明不随宿主离线或租户暂停而消失，执行仍受算子、来源、布局、租户启用及数据授权约束。宿主在线只表明连接状态。
+
 ## 外部交付与发现
 
 第三方交付独立运行的实现及 UTF-8 JSON 清单。清单沿用 FormatDescriptor 的身份字段。descriptor.id 和 descriptor.version 分别标识插件及发布，descriptor.format 是稳定格式 ID。协议版本定义操作签名和传输格式。插件 ID 使用小写字母和数字，可用点或连字符分段。格式 ID 使用小写字母开头，可含数字和下划线，保留 unknown。版本为无首尾空白的非空发布标识。候选扩展名使用小写字母或数字组成的点分段，至少一项且唯一。此版本由内容探测决定是否匹配，声明中仅使用 extensions 作为候选依据，priority 为零。平台保存经核准制品的实际摘要，服务端点来自 System。任意主流语言均可实现。首期协议为单文件、单表、只读，要求同时具备 probe、inspect、read；分页和连续读取共用 read。

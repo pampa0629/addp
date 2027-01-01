@@ -8,6 +8,7 @@ show_usage() {
   echo "用法: $0 [-all] [-system] [-manager] [-meta] [-transfer] [-orchestrator] [-develop] [-service] [-monitor] [-gateway] [-model] [-quality] [-security] [-asset] [-catalog] [-knowledge] [-ontology] [-workbench] [-portal] [-inference] [-geopython-workflow] [-math-workflow] [-model3d-workflow] [-pointcloud-workflow] [-document-workflow] [-ai-workflow] [-supermap-workflow] [-copilot] [-agent] [-spark-workflow] [-jupyter] [-duckdb]"
   echo ""
   echo "选项:"
+  echo "  --frontend <key>  仅重载一个清单前端，例如 --frontend manager，不与其他参数混用"
   echo "  无参数        等同 -all，同步文档并按完整构建指纹增量编译"
   echo "  -all         重启所有模块，按构建输入变化增量编译 Go 和容器运行时"
   echo "  -system      重启并按需编译 System 模块"
@@ -74,10 +75,34 @@ addp_require_node_runtime || exit 1
 
 cd "${ROOT_DIR}"
 source "${SCRIPT_DIR}/lifecycle-lock.sh"
+# Validate before serialization: keepalive stores one argument per line.
+for arg in "$@"; do
+  if [[ "$arg" == --frontend* ]]; then
+    if [[ "$#" != 2 || "$1" != --frontend || ! "$2" =~ ^[a-z][a-z0-9-]*$ ]]; then
+      echo "用法: $0 --frontend <key>" >&2
+      exit 2
+    fi
+    rows=$(python3 "${SCRIPT_DIR}/module-manifest.py" --repository "$ROOT_DIR" --repair-shell)
+    frontend_row=$(awk -F '\t' -v key="$2" '$1 == key' <<< "$rows")
+    if [ -z "$frontend_row" ]; then
+      echo "未知前端: $2" >&2
+      exit 2
+    fi
+  fi
+done
 if addp_delegate_keepalive_operation restart "$@"; then
   exit "${ADDP_LIFECYCLE_DELEGATED_RESULT:-1}"
 fi
 addp_acquire_lifecycle_lock restart "$@"
+
+if [[ "${1:-}" == --frontend ]]; then
+  # No module stop/start, deployment intent, build or Infra discovery.
+  source "${SCRIPT_DIR}/repair-frontends.sh"
+  source "${SCRIPT_DIR}/restart-frontend.sh"
+  IFS=$'\t' read -r name port_env directory route <<< "$frontend_row"
+  addp_restart_frontend "$name" "$port_env" "$directory" "$route"
+  exit 0
+fi
 
 # 加载 .env 配置
 if [ -f ".env" ]; then

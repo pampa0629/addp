@@ -71,20 +71,30 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column :label="t('system.formatPlugins.extensions')" min-width="110" show-overflow-tooltip>
-              <template #default="{ row }">{{ extensions(row) }}</template>
-            </el-table-column>
-            <el-table-column :label="t('system.formatPlugins.capabilityScope')" min-width="210">
+            <el-table-column :label="t('system.formatPlugins.extensions')" min-width="134" show-overflow-tooltip>
               <template #default="{ row }">
                 <div class="format-plugins__identity">
-                  <span>{{ shapeLabel(row) }}</span>
-                  <div v-if="row.runtime_capabilities?.length" class="format-plugins__capability-tags">
-                    <el-tag v-for="value in row.runtime_capabilities" :key="value" size="small" effect="plain">{{ runtimeCapabilityLabel(value) }}</el-tag>
-                  </div>
+                  <span>{{ extensions(row) }}</span>
+                  <small class="format-plugins__muted">{{ shapeLabel(row) }}</small>
                 </div>
               </template>
             </el-table-column>
-            <el-table-column :label="t('system.formatPlugins.host')" min-width="155" show-overflow-tooltip>
+            <el-table-column :label="t('system.formatPlugins.capabilityScope')" align="center">
+              <el-table-column
+                v-for="key in operationKeys" :key="key" :label="t('system.formatPlugins.operations.' + key)"
+                :min-width="key === 'metadata' ? 96 : 76" align="center" class-name="format-plugins__operation"
+              >
+                <template #default="{ row }">
+                  <div class="format-plugins__method" :title="operationDescription(row, key)">
+                    <span :class="{ 'format-plugins__muted': !hasMethod(row, key) }">{{ methodLabel(row, key) }}</span>
+                    <small v-if="row.operations?.[key]?.runtime_required" :class="{ 'is-unavailable': !row.runtime_available }">
+                      {{ t('system.formatPlugins.operations.runtime') }}
+                    </small>
+                  </div>
+                </template>
+              </el-table-column>
+            </el-table-column>
+            <el-table-column :label="t('system.formatPlugins.host')" min-width="148" show-overflow-tooltip>
               <template #default="{ row }">
                 <div class="format-plugins__identity">
                   <span>{{ runtimeHostName(row) }}</span>
@@ -92,12 +102,12 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column :label="t('system.formatPlugins.state')" min-width="145" class-name="format-plugins__state">
+            <el-table-column :label="t('system.formatPlugins.state')" min-width="128" class-name="format-plugins__state">
               <template #default="{ row }">
                 <el-tag :type="stateType(row)" size="small" effect="light">{{ t(`system.formatPlugins.states.${rowState(row)}`) }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column :label="t('system.formatPlugins.actions')" width="166" fixed="right">
+            <el-table-column :label="t('system.formatPlugins.actions')" width="150" fixed="right">
               <template #default="{ row }">
                 <div class="format-plugins__row-actions">
                   <el-button link type="primary" @click="openDetails(row)">{{ t('system.formatPlugins.details') }}</el-button>
@@ -148,6 +158,22 @@
             {{ selected.external_table_override ? t('system.formatPlugins.supported') : t('system.formatPlugins.notSupported') }}
           </el-descriptions-item>
         </el-descriptions>
+        <section class="format-plugins__detail-section" :aria-label="t('system.formatPlugins.operations.title')">
+          <h4>{{ t('system.formatPlugins.operations.title') }}</h4>
+          <dl class="format-plugins__operations">
+            <div v-for="key in operationKeys" :key="key">
+              <dt>{{ t('system.formatPlugins.operations.' + key) }}</dt>
+              <dd>
+                <strong>{{ methodLabel(selected, key) }}</strong>
+                <el-tag v-if="selected.operations?.[key]?.runtime_required" size="small" :type="selected.runtime_available ? 'primary' : 'warning'">
+                  {{ t(selected.runtime_available ? 'system.formatPlugins.operations.requiresRuntime' : 'system.formatPlugins.operations.unavailable') }}
+                </el-tag>
+                <span v-else-if="selected.runtime_required && hasMethod(selected, key)" class="format-plugins__muted">{{ t('system.formatPlugins.notRequired') }}</span>
+              </dd>
+            </div>
+          </dl>
+          <p class="format-plugins__muted">{{ t('system.formatPlugins.operations.note') }}</p>
+        </section>
         <section v-if="selected.runtime_required && selected.runtime_hosts?.length" class="format-plugins__detail-section">
           <h4>{{ t('system.formatPlugins.runtimeHosts') }}</h4>
           <div class="format-plugins__detail-hosts">
@@ -207,7 +233,7 @@ import { allowsConsoleRoute } from '@common-ui'
 import { useAuthStore } from '../store/auth'
 import { formatPluginsAPI } from '../api/formatPlugins'
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const auth = useAuthStore()
 const platform = computed(() => auth.contextType === 'platform')
 const canManage = computed(() => allowsConsoleRoute('/system/format-plugins', auth.contextType, auth.permissions))
@@ -257,6 +283,26 @@ const manifestExtensions = computed(() => {
 })
 const approvalReady = computed(() => approval.value.verified && Number.isSafeInteger(approval.value.engineID) &&
   approval.value.engineID > 0 && /^sha256:[0-9a-f]{64}$/.test(approval.value.digest) && !!approval.value.manifest.trim())
+const operationKeys = ['identify', 'metadata', 'read', 'preview', 'write']
+function hasMethod(row, key) {
+  const method = row.operations?.[key]?.method
+  return !!method && !['undeclared', 'unsupported'].includes(method) && te('system.formatPlugins.methods.' + method)
+}
+function methodLabel(row, key) {
+  const method = row.operations?.[key]?.method
+  if (!method || !te('system.formatPlugins.methods.' + method)) return t('system.formatPlugins.methods.unknown')
+  if (key === 'write' && method === 'rows') return t('system.formatPlugins.operations.writeRows')
+  if (key === 'write' && method === 'child_rows') return t('system.formatPlugins.operations.writeLayer')
+  return t('system.formatPlugins.methods.' + method)
+}
+function operationDescription(row, key) {
+  const label = methodLabel(row, key)
+  if (!hasMethod(row, key)) return label
+  const environment = row.operations[key].runtime_required
+    ? t(row.runtime_available ? 'system.formatPlugins.operations.requiresRuntime' : 'system.formatPlugins.operations.unavailable')
+    : t('system.formatPlugins.notRequired')
+  return [label, environment].join(' · ')
+}
 function catalogRow(row, kind) {
   return {
     ...row,
@@ -345,13 +391,12 @@ async function loadList() {
       pagination.external.page = last
       return
     }
-    // The only approved external protocol is addp.format.table/v1. A saved
-    // selection may outlive its deployment, in which case no version is known.
+    // Only validated addp.format.table/v1 declarations have operations.
     rows.value = response.data.map(row => ({
       ...row, kind: 'external', runtime_required: true,
-      dataType: row.release_version ? 'table' : undefined,
-      layouts: row.release_version ? ['single'] : [],
-      runtime_capabilities: row.release_version ? ['external_read'] : []
+      dataType: row.operations ? 'table' : undefined,
+      layouts: row.operations ? ['single'] : [],
+      runtime_capabilities: row.operations ? ['external_read'] : []
     }))
   } catch (error) {
     if (!request.signal.aborted && ticket === requestID) listError.value = message(error)
@@ -664,6 +709,45 @@ async function submitApproval() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.format-plugins__table :deep(.format-plugins__operation .cell) {
+  padding: 0 4px;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+.format-plugins__method {
+  display: grid;
+  justify-items: center;
+  font-size: 13px;
+  line-height: 20px;
+}
+.format-plugins__method small {
+  color: var(--el-color-primary);
+  font-size: 12px;
+}
+.format-plugins__method small.is-unavailable {
+  color: var(--el-color-warning);
+}
+.format-plugins__operations,
+.format-plugins__detail-section p {
+  margin: 0;
+  line-height: 1.6;
+}
+.format-plugins__operations > div {
+  display: grid;
+  grid-template-columns: 30% minmax(0, 1fr);
+  align-items: center;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+  font-size: 13px;
+}
+.format-plugins__operations dd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
 }
 .format-plugins__capability-tags {
   display: flex;

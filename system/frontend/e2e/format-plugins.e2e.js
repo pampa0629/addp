@@ -8,7 +8,13 @@ const hostsEndpoint = `${platformEndpoint}/hosts`
 const formatID = 'well_log_las'
 const pluginID = 'geology.well-log-las'
 const digest = 'sha256:' + 'a'.repeat(64)
+const core = method => ({ method, runtime_required: false })
+const host = method => ({ method, runtime_required: true })
+const tableOperations = {
+  identify: core('candidate'), metadata: host('inspect'), read: host('rows'), preview: host('sample'), write: core('undeclared')
+}
 const release = {
+  operations: { ...tableOperations, identify: host('probe'), write: core('unsupported') },
   plugin_id: pluginID,
   format_id: formatID,
   release_version: '1.0.0',
@@ -34,6 +40,7 @@ async function fixture(page, scope, permissions, initialChoice, extraCatalog = [
   let platformRelease = null
   const capability = {
     format_id: 'feather',
+    operations: tableOperations,
     descriptor: { id: 'builtin-feather', data_type: 'table', layouts: ['single'], identification: { extensions: ['.feather', '.arrow'] } },
     runtime_bound: true,
     runtime_capabilities: ['table'],
@@ -44,6 +51,9 @@ async function fixture(page, scope, permissions, initialChoice, extraCatalog = [
   }
   const builtinCapability = {
     format_id: 'csv',
+    operations: {
+      identify: core('candidate'), metadata: core('inspect'), read: core('rows'), preview: core('sample'), write: core('rows')
+    },
     descriptor: { id: 'builtin-csv', identification: { extensions: ['.csv'] }, data_type: 'table', layouts: ['single'] },
     origin: 'system',
     management_kind: 'builtin',
@@ -157,7 +167,7 @@ test('unified search filters every format tab', async ({ page }) => {
   await page.getByRole('tab', { name: /内置格式/ }).click()
   await expect(page.getByRole('region', { name: '内置格式', exact: true }).getByText('csv', { exact: true })).toHaveCount(0)
   await page.getByRole('tab', { name: /系统插件/ }).click()
-  await expect(page.getByRole('region', { name: '系统插件', exact: true }).getByText(formatID, { exact: true })).toHaveCount(0)
+  await expect(page.getByRole('region', { name: '系统插件', exact: true }).getByText('feather', { exact: true })).toHaveCount(0)
 })
 
 test('all tabs share the same columns, format details and action placement', async ({ page }) => {
@@ -171,24 +181,36 @@ test('all tabs share the same columns, format details and action placement', asy
   ]) {
     await page.getByRole('tab', { name }).click()
     const panel = page.getByRole('tabpanel')
-    await expect(panel.getByRole('columnheader')).toHaveText(['格式 ID', '扩展名', '能力范围', '运行环境', '状态', '操作'])
+    await expect(panel.getByRole('columnheader')).toHaveText([
+      '格式 ID', '扩展名', '能力范围', '运行环境', '状态', '操作', '识别', '元数据提取', '读取', '预览', '写入'
+    ])
     const row = panel.getByRole('row').filter({ has: page.getByText(id, { exact: true }) })
     for (const text of [extensions, '表格 · 单文件', runtime, state]) {
       await expect(row.getByText(text, { exact: true })).toBeVisible()
     }
+    const operations = row.getByRole('cell').filter({ has: page.locator('[title].format-plugins__method') })
+    const expected = {
+      csv: ['规则匹配', '可提取', '连续行', '样本', '表格'],
+      feather: ['规则匹配', '可提取Runtime', '连续行Runtime', '样本Runtime', '未声明'],
+      well_log_las: ['内容探测Runtime', '可提取Runtime', '连续行Runtime', '样本Runtime', '不支持']
+    }
+    await expect(operations).toHaveText(expected[id])
     await expect(row.getByRole('button', { name: /启动|暂停|撤回/ })).toHaveCount(name === '用户插件' ? 1 : 0)
     const measure = () => row.getByRole('cell').evaluateAll(cells => cells.map(cell => {
       const { x, width, height } = cell.getBoundingClientRect()
       return [x, width, height]
     }))
     firstLayout ??= await measure()
-    expect(firstLayout).toHaveLength(6)
+    expect(firstLayout).toHaveLength(10)
     await expect.poll(measure).toEqual(firstLayout)
     await row.getByRole('button', { name: '查看详情' }).click()
     const drawer = page.getByRole('dialog')
     await expect(drawer.getByText('格式详情 · ' + id)).toBeVisible()
     await expect(drawer.getByText(extensions, { exact: true })).toBeVisible()
     await expect(drawer.getByText(runtime, { exact: true })).toBeVisible()
+    const summary = drawer.getByRole('region', { name: '格式处理能力' })
+    await expect(summary.getByRole('term')).toHaveText(['识别', '元数据提取', '读取', '预览', '写入'])
+    await expect(summary.getByText('依赖 Runtime')).toHaveCount({ csv: 0, feather: 3, well_log_las: 4 }[id])
     if (name === '内置格式') await expect(drawer.getByText(/GeoPython/)).toHaveCount(0)
     await drawer.getByRole('button', { name: '关闭此对话框' }).click()
     await expect(drawer).toBeHidden()
@@ -237,6 +259,7 @@ test('user plugins keep server pagination and reset to the first search page', a
 
 test('system plugin without a host stays listed and cannot be activated', async ({ page }) => {
   await fixture(page, 'tenant', ['system.format_activation.update'], {}, [{
+    operations: { ...tableOperations, read: host('slice'), preview: host('slice') },
     format_id: 'netcdf', origin: 'system', management_kind: 'format_plugin', runtime_required: true,
     descriptor: { id: 'builtin-netcdf', data_type: 'container', layouts: ['single'] },
     runtime_hosts: [], runtime_available: false, runtime_status: 'unavailable', runtime_capabilities: ['container_slice']
@@ -252,6 +275,27 @@ test('system plugin without a host stays listed and cannot be activated', async 
   await expect(row.getByRole('button')).toHaveCount(1)
   await expect(row.getByRole('button', { name: '查看详情' })).toBeVisible()
   await expect(panel.getByText('feather', { exact: true })).toHaveCount(0)
+  await row.getByRole('button', { name: '查看详情' }).click()
+  const summary = page.getByRole('region', { name: '格式处理能力' })
+  await expect(summary.getByText('切片', { exact: true })).toHaveCount(2)
+  await expect(summary.getByText('Runtime 暂不可用', { exact: true })).toHaveCount(3)
+  await expect(summary.getByText('ADDP 核心', { exact: true })).toHaveCount(1)
+})
+
+test('a missing deployment does not inherit table operations from the extension or version', async ({ page }) => {
+  await fixture(page, 'tenant', ['system.format_activation.update'], {
+    operations: null, selected: true, available: false, runtime_available: false, runtime_status: 'missing'
+  })
+  await page.goto(path)
+  await page.getByRole('tab', { name: /用户插件/ }).click()
+  const panel = page.getByRole('tabpanel')
+  await expect(panel.getByText('未知', { exact: true })).toHaveCount(5)
+  await expect(panel.getByText('表格 · 单文件')).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: '暂停' })).toBeVisible()
+  await panel.getByRole('button', { name: '查看详情' }).click()
+  const drawer = page.getByRole('dialog')
+  await expect(drawer.getByText('未知', { exact: true })).toHaveCount(5)
+  await expect(drawer.getByText('识别与只读访问')).toHaveCount(0)
 })
 
 test('system plugins can be narrowed by capability', async ({ page }) => {
@@ -287,6 +331,7 @@ test('platform approval submits the verified image digest and withdrawal uses th
   await dialog.getByLabel('插件清单（JSON）').fill(JSON.stringify(manifest))
   await approve.click()
   await expect(page.getByText('已核准', { exact: true })).toBeVisible()
+  await expect(page.getByRole('tabpanel').getByText('不支持', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: '撤回', exact: true }).click()
   await page.getByRole('dialog').getByRole('button', { name: '撤回', exact: true }).click()
   await expect(page.getByText('已撤回', { exact: true })).toBeVisible()

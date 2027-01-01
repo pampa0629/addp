@@ -79,6 +79,37 @@
         "unavailable": "Unavailable",
         "unknown": "Unknown"
       },
+      "operations": {
+        "identify": "Identify",
+        "metadata": "Metadata",
+        "read": "Read",
+        "preview": "Preview",
+        "write": "Write",
+        "title": "Format operations",
+        "runtime": "Runtime",
+        "requiresRuntime": "Requires runtime",
+        "unavailable": "Runtime unavailable",
+        "writeRows": "Table",
+        "writeLayer": "Table / layer",
+        "note": "Declared capabilities depend on access, layout and runtime at execution. Preview covers data supplied by format interfaces, excluding browser viewers and separate renderers."
+      },
+      "methods": {
+        "candidate": "Rule match",
+        "probe": "Probe",
+        "inspect": "Inspect",
+        "rows": "Rows",
+        "sample": "Sample",
+        "child_rows": "Table / layer",
+        "child_sample": "Child sample",
+        "text": "Text",
+        "bytes": "Byte range",
+        "slice": "Slice",
+        "rows_text": "Rows & text",
+        "sample_text": "Sample & text",
+        "undeclared": "Undeclared",
+        "unsupported": "Unsupported",
+        "unknown": "Unknown"
+      },
       "runtimeCapabilities": {
         "table": "Table read",
         "format_detection": "format detection",
