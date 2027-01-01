@@ -234,6 +234,37 @@ describe('mixed PG authorization tree', () => {
 })
 
 
+describe('Git node scopes keep DataItem enumeration below refs', () => {
+  it('queries files only at ref or directory owners', async () => {
+    const root = { version: 'catalog.path/v1', engine_id: 49, segments: [{ term: 'service', kind: 'service', name: '' }] }
+    const namespace = { ...root, segments: [...root.segments, { term: 'namespace', kind: 'namespace', name: 'pampa0629' }] }
+    const repository = { ...namespace, segments: [...namespace.segments, { term: 'repository', kind: 'repository', name: 'gischain' }] }
+    const ref = { ...repository, segments: [...repository.segments, { term: 'ref', kind: 'branch', name: 'main' }] }
+    const directory = { ...ref, segments: [...ref.segments, { term: 'directory', kind: 'directory', name: 'docs' }] }
+    const fact = target => ({ tenant_id: 7, target, exists: true })
+    const nodes = vi.fn(async (_, query) => {
+      const target = query.target
+      const children = target.segments.length === 1 ? [fact(namespace)]
+        : target.segments.length === 2 ? [fact(repository)]
+          : target.segments.length === 3 ? [fact(ref)]
+            : target.segments.length === 4 ? [fact(directory)] : []
+      return { parent: fact(target), nodes: children, total: children.length, page: 1, page_size: 100 }
+    })
+    const list = vi.fn(async (_, query) => ({ data: [], total: 0, page: query.page, page_size: query.page_size, total_pages: 0 }))
+    const adapter = createMixedApprovalCatalogAdapter({ id: '49', name: 'Git', engine_type: 'git', node_grant_root: root }, list, vi.fn(), nodes)
+    const tree = await adapter.getTreeRoot()
+    const namespaceNode = (await adapter.getNodeChildren(tree))[0]
+    const repositoryNode = (await adapter.getNodeChildren(namespaceNode))[0]
+    const refNode = (await adapter.getNodeChildren(repositoryNode))[0]
+    const directoryNode = (await adapter.getNodeChildren(refNode))[0]
+    expect(await adapter.getNodeChildren(directoryNode)).toEqual([])
+    expect(nodes).toHaveBeenCalledTimes(5)
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(list.mock.calls.map(([, query]) => JSON.parse(query.parent))).toEqual([ref, directory])
+  })
+})
+
+
 describe('NFS ordinary nodes and exact whole items share one picker', () => {
   it('lazily proves ordinary directories and keeps a whole FileGDB as one leaf', async () => {
     const root = { ...path, segments: path.segments.slice(0, 1) }
