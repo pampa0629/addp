@@ -194,6 +194,7 @@ jobs:
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          ADDP_CI_MAIN_BASE: ${{ needs.platform-build-scope.outputs.main_base }}
         run: |
           make check-node-runtime
           python3 scripts/ci/check-online-ci-registration.py --repository "." --run-execution-checks
@@ -279,6 +280,7 @@ jobs:
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          ADDP_CI_MAIN_BASE: ${{ needs.platform-build-scope.outputs.main_base }}
         run: python3 scripts/ci/check-frontend-ci-registration.py --select-matrix
 
       - name: Summarize Frontend CI registration
@@ -309,6 +311,7 @@ jobs:
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          ADDP_CI_MAIN_BASE: ${{ needs.platform-build-scope.outputs.main_base }}
           ADDP_CI_PLATFORM_SWAGGER_TARGETS: "true"
         run: python3 scripts/test/changed-gate.py --platform-ci
 
@@ -326,6 +329,7 @@ jobs:
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          ADDP_CI_MAIN_BASE: ${{ needs.platform-build-scope.outputs.main_base }}
         run: python3 scripts/ci/select-image-services.py --image-control-scope
 
       - name: Run platform consistency preflight
@@ -747,6 +751,7 @@ jobs:
       contents: read
       actions: read
     outputs:
+      main_base: ${{ steps.main_base.outputs.base }}
       scope: ${{ steps.scope.outputs.scope }}
       images: ${{ steps.images.outputs.services }}
       documentation_checked: ${{ steps.scope.outcome == 'success' && steps.scope.outputs.scope == 'documentation' && steps.scope.outputs.platform_checks == 'documentation' && steps.scope.outputs.base != '' && steps.scope.outputs.documentation_checked == 'true' }}
@@ -782,6 +787,15 @@ jobs:
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge') && 2 || 0 }}
           persist-credentials: false
+
+      - name: Resolve cumulative main push base
+        id: main_base
+        env:
+          GH_TOKEN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_FORCED: ${{ github.event.forced }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+        run: python3 scripts/ci/select-module-gate.py --main-push-base platform-ci.yml
 
       - name: Select image-only CI scope
         id: image_control
@@ -1550,6 +1564,7 @@ jobs:
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          ADDP_CI_MAIN_BASE: ${{ needs.platform-build-scope.outputs.main_base }}
         run: python3 scripts/test/changed-gate.py --platform-ci
 
       - name: Install GDAL system libraries

@@ -148,6 +148,15 @@ jobs:
           fetch-depth: ${{ github.event_name == 'pull_request' && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge') && 2 || 0 }}
           persist-credentials: false
 
+      - name: Resolve cumulative main push base
+        id: main_base
+        env:
+          GH_TOKEN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_FORCED: ${{ github.event.forced }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+        run: python3 scripts/ci/select-module-gate.py --main-push-base release-and-t2-gates.yml
+
       - name: Select image-only CI scope
         id: image_control
         env:
