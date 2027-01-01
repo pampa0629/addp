@@ -69,7 +69,7 @@ scripts/dev/
 1. 检查 Go 依赖（`go mod tidy`，可跳过）。
 2. 检查核心 Infra；未就绪时调用 `scripts/infra/up.sh`，已就绪则复用。所选观测能力异常单独报告，业务继续启动但命令返回非零；显式执行 `up.sh` 才应用设施配置或修复观测设施。
 3. 解析实际开发端口并保存到 `.dev-state/ports.env`；启动 System 和所选模块 Backend，各模块 Backend `/health/ready` 成功后启动其 Worker。
-4. 启动显式选择的 Runtime、Copilot 和 Agent。Copilot、Agent、Knowledge 等应用后端失败会阻断 Gateway 与前端；GeoPython、Spark、DuckDB、Document、Model3D、PointCloud、Jupyter、Math、SuperMap 和 AI Workflow 等可选 Runtime 失败时保留失败记录并继续启动 Gateway 与前端，便于页面诊断其他模块。失败记录写入 `.dev-state/runtime-failures`，不能把该文件存在视为 Runtime 就绪。无参数全量启动包含默认 Runtime；Engine Runtime 按各自协议检查 `/health`。
+4. 启动显式选择的 Runtime、Copilot 和 Agent。Copilot、Agent、Knowledge 等应用后端失败会阻断 Gateway 与前端；GeoPython、Spark、DuckDB、Document、Model3D、PointCloud、Jupyter、Math、SuperMap 和 AI Workflow 等可选 Runtime 失败时保留失败记录并继续启动 Gateway 与前端，便于页面诊断其他模块。发生可选失败时，启动汇总列出未就绪的 Runtime，退出码写入 `.dev-state/runtime-failures`。Gateway 和前端启动成功不代表这些 Runtime 可用。无参数全量启动包含默认 Runtime；Engine Runtime 按各自协议检查 `/health`。
 5. 输出本次服务清单、实际访问地址与 PID。
 
 本地无参数或 `-all` 启动只恢复符合条件的既有采集来源，并输出只读监控摘要。局部模块启动和 Hosted 精确进程入口跳过采集恢复与摘要。单独恢复主机来源须显式选择主机作用域并核验安装证明。启动阶段报错时按当次原输出排查，实际采样与主机关联须在 Monitor 核对。[采集恢复与监控摘要](../../docs/guide/addp部署和开发步骤.md#startup-source-recovery) · [启动观测失败排查](../infra/docs/指标中心与来源.md#startup-observation-stage-failures)
@@ -133,7 +133,7 @@ PointCloud Workflow 使用独立 Conda 前缀中的 Python/PDAL 原生进程；�
 
 Document Workflow 使用独立 Python 3.12 venv、私有官方 LibreOffice 和固定中文字体；局部重启先通过 stop.sh 停止所选服务，再由 start.sh 准备依赖、检查完整性和版本并启动，核对 PID、监听归属及 HTTP 健康状态。真实三页中文 PDF 转换由 `make test-document-native` 和 CI 独立验证。开发态只处理可信文件，检测到同名 `document-workflow-engine` 容器或外部监听者时拒绝启动；生产保留容器隔离。完整约束见[Document README](../../engines/document-workflow/README.md)。
 
-SuperMap Workflow 首次使用或升级 iObjects C++ SDK、许可时，通过 `SUPERMAP_CPP_SDK_PATH` 指向完整 SDK 母版并运行 `bash scripts/build/build-supermap-workflow-base.sh` 构建稳定基础镜像。之后 `restart.sh -supermap-workflow` 和 `restart.sh -all` 根据构建指纹决定是否重新编译当前 C++ 源码并替换 8103 容器，不需要 rebuild 开关，也不挂载宿主机源码或 SDK 目录。
+SuperMap Workflow 首次使用或升级 iObjects C++ SDK、许可时，通过 `SUPERMAP_CPP_SDK_PATH` 指向完整 SDK 母版并运行 `bash scripts/build/build-supermap-workflow-base.sh` 构建稳定基础镜像。之后 `restart.sh -supermap-workflow` 和 `restart.sh -all` 根据构建指纹决定是否重新编译当前 C++ 源码并替换 8103 容器，不需要 rebuild 开关，也不挂载宿主机源码或 SDK 目录。启动时按本次容器 ID 检查状态，容器退出即记录退出码与日志，不再等满健康检查窗口。若日志为 `SuperMap C++ Core license is unavailable`，请核对[受控许可与基础镜像](../../engines/supermap-workflow/README.md#许可边界)。
 
 **Infra 处理**：开发重启保留健康的核心 Infra；启动入口只在核心未就绪时调用 `scripts/infra/up.sh`。所选观测能力异常单独报告，不触发健康核心设施重建，业务继续启动但命令返回非零。设施配置应用或故障处理见[Infra 生命周期指南](../infra/docs/生命周期脚本.md)，按实际问题选择操作。
 
