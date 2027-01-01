@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -148,6 +149,7 @@ func TestOceanBaseSystemInstallation(t *testing.T) {
 	if err := migration.CheckMySQLSystemStartup(runtime); err != nil {
 		t.Fatal(err)
 	}
+	checkAdministratorBindings(t, runtime)
 	settings := infraconfig.New(&config.Config{InfraDatabaseProvider: os.Getenv("ADDP_INFRA_DATABASE_PROVIDER")}, runtime)
 	component := settings.Read(t.Context())[0]
 	if component.Provider != "oceanbase" || component.Status != "available" || len(component.Parameters) != 3 {
@@ -786,9 +788,10 @@ func TestOceanBaseIAM49Upgrade(t *testing.T) {
 		t.Fatal("expected OceanBase installer")
 	}
 	nodes := oceanBaseIAMNodes(t)
-	revision := func(db *gorm.DB, want, pending int) {
+	const target = migration.MySQLIAMFoundationVersion
+	revision := func(db *gorm.DB, want, pending int64) {
 		t.Helper()
-		var v, p int
+		var v, p int64
 		if err := db.Raw("SELECT version,pending_version FROM startup_schema_revision WHERE owner='system_iam_foundation'").Row().Scan(&v, &p); err != nil || v != want || p != pending {
 			t.Fatalf("IAM revision %d/%d, expected %d/%d: %v", v, p, want, pending, err)
 		}
@@ -818,7 +821,7 @@ func TestOceanBaseIAM49Upgrade(t *testing.T) {
  (SELECT COUNT(*) FROM oauth_clients WHERE client_id IN ('addp-knowledge','addp-knowledge-publisher'))+
  (SELECT COUNT(*) FROM roles WHERE role_key IN ('tenant.knowledge_runtime','platform.knowledge_runtime'))+
  (SELECT COUNT(*) FROM permissions WHERE owner_module='knowledge' OR permission_key IN
- ('develop.prompt_execution.read','inference.prompt_profile.read','inference.prompt_segment.execute'))`).Row().Scan(&found); err != nil || found != 0 {
+ ('develop.prompt_execution.read','inference.prompt_profile.read','inference.prompt_segment.execute','iam.api_consumer_credential.update'))`).Row().Scan(&found); err != nil || found != 0 {
 			t.Fatalf("unexpected upgrade catalog rows: %d %v", found, err)
 		}
 	}
@@ -837,18 +840,24 @@ func TestOceanBaseIAM49Upgrade(t *testing.T) {
 		t.Fatalf("missing IAM completion interruption: %v", err)
 	}
 	for _, db := range nodes {
-		revision(db, 49, 52)
+		revision(db, 49, target)
 		noUpgradeRows(db)
 		if !slices.Equal(original, admins(db)) {
 			t.Fatal("interrupted upgrade changed tenant administrators")
 		}
-		if err := migration.CheckMySQLSystemStartup(db); err == nil || !strings.Contains(err.Error(), "system_iam_foundation has unfinished MySQL migration to version 52") {
+		if err := migration.CheckMySQLSystemStartup(db); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("system_iam_foundation has unfinished MySQL migration to version %d", target)) {
 			t.Fatalf("runtime must refuse incomplete IAM upgrade: %v", err)
 		}
 	}
-	t.Log("IAM 49/0 -> 49/52: all three nodes rejected startup, no Knowledge or prompt rows, administrators unchanged")
+	t.Logf("IAM 49/0 -> 49/%d: all three nodes rejected startup, no upgrade rows, administrators unchanged", target)
 	if err := deploy.Exec("DROP TRIGGER addp_test_interrupt_iam_upgrade").Error; err != nil {
 		t.Fatal(err)
+	}
+	// Revisions 54 and 56 each insert one administrator binding. The role
+	// trigger bumps a principal once per binding, even across two tenants.
+	upgraded := slices.Clone(original)
+	for i := range upgraded {
+		upgraded[i].Version += 2
 	}
 	var stable []knowledgeBinding
 	for pass := 1; pass <= 2; pass++ {
@@ -856,13 +865,14 @@ func TestOceanBaseIAM49Upgrade(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, db := range nodes {
-			revision(db, 52, 0)
+			revision(db, target, 0)
 			if err := migration.CheckMySQLSystemStartup(db); err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(original, admins(db)) {
-				t.Fatal("IAM upgrade changed tenant administrators")
+			if got := admins(db); !slices.Equal(upgraded, got) {
+				t.Fatalf("unexpected administrators after upgrade: got %v want %v", got, upgraded)
 			}
+			checkAdministratorBindings(t, db)
 			bindings := checkKnowledgeRuntime(t, db, []int64{original[0].Tenant, original[1].Tenant})
 			var prompts []string
 			if err := db.Raw(`SELECT CONCAT(r.role_key,'/',p.permission_key,'/',rp.source_type)
@@ -882,7 +892,20 @@ func TestOceanBaseIAM49Upgrade(t *testing.T) {
 				t.Fatal("Knowledge identity or binding changed across nodes or repeat installation")
 			}
 		}
-		t.Logf("IAM 52/0 pass %d: three nodes, two existing tenants, restricted Knowledge role, disabled client, no default library grants, exact prompt grants", pass)
+		t.Logf("IAM %d/0 pass %d: three nodes, two existing tenants, restricted Knowledge role, disabled client, no default library grants, exact prompt grants", target, pass)
+	}
+}
+
+func checkAdministratorBindings(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	var keys []string
+	if err := db.Raw(`SELECT p.permission_key FROM role_permissions b
+		JOIN roles r ON r.id=b.role_id JOIN permissions p ON p.id=b.permission_id
+		WHERE b.source_type='product' AND r.tenant_id IS NULL AND r.role_key='tenant.administrator'
+		  AND r.status='active' AND p.status='active'
+		  AND p.permission_key IN ('asset.entry.read','iam.api_consumer_credential.update')
+		ORDER BY p.permission_key`).Scan(&keys).Error; err != nil || !slices.Equal(keys, []string{"asset.entry.read", "iam.api_consumer_credential.update"}) {
+		t.Fatalf("tenant administrator upgrade bindings: %v %v", keys, err)
 	}
 }
 
@@ -927,7 +950,7 @@ func checkKnowledgeRuntime(t *testing.T, db *gorm.DB, tenants []int64) []knowled
 			keys = append(keys, row.PermissionKey)
 		}
 		slices.Sort(keys)
-		if !slices.Equal(keys, []string{"inference.runtime.execute", "system.engine_descriptor.read"}) {
+		if !slices.Equal(keys, []string{"inference.runtime.execute", "security.protection_projection.read", "security.protection_projection.update", "system.engine_descriptor.read"}) {
 			t.Fatalf("unexpected Knowledge role permissions: %v", keys)
 		}
 	}

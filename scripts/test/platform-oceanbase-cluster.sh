@@ -790,6 +790,22 @@ SQL
   fi
 done
 
+stage=system-published-catalog
+# The resumed installation is the final clean System schema, before source-plan fixtures.
+for manifest in */authorization/permissions.yaml system/authorization/builtin_roles.yaml; do
+  [[ -f "$manifest" && ! -L "$manifest" ]]
+  mkdir -p "$work/iam-manifests/$(dirname "$manifest")"
+  cp "$manifest" "$work/iam-manifests/$manifest"
+done
+docker cp "$work/iam-manifests" "${nodes[0]}:$observer_home/iam-manifests"
+ADDP_DATABASE_RUNTIME_PASSWORD="$system_runtime_password" docker exec \
+  -e "ADDP_TEST_OCEANBASE_IAM_MANIFESTS=$observer_home/iam-manifests" -e TZ=Asia/Shanghai -e ADDP_INFRA_DATABASE_PROVIDER=oceanbase \
+  -e "ADDP_MYSQL_HOST=${addresses[0]}" -e ADDP_MYSQL_PORT=2881 -e ADDP_MYSQL_SSLMODE=disable \
+  -e "ADDP_DATABASE_RUNTIME_USER=$runtime_user@addp_platform" -e ADDP_DATABASE_RUNTIME_PASSWORD \
+  "${nodes[0]}" "$observer_home/oceanbase-iam-migration.test" \
+  -test.run '^TestOceanBasePublishedCatalog$' -test.v -test.timeout 60s >"$work/system-published-catalog.log" 2>&1
+grep -F -- '--- PASS: TestOceanBasePublishedCatalog ' "$work/system-published-catalog.log"
+
 stage=source-plans
 docker cp "$work/engineaccess.test" "${nodes[0]}:$observer_home/engineaccess.test"
 ADDP_DATABASE_RUNTIME_PASSWORD="$system_runtime_password" docker exec \
