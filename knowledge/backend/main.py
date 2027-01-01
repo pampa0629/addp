@@ -14,7 +14,7 @@ from uuid import UUID
 
 import httpx
 import psycopg
-from access import RequestAccess, authenticate, document_target, pdf_target, text_target
+from access import RequestAccess, authenticate, document_target, pdf_target, text_target, visible_meta_items
 from addp_common import live_response
 from addp_common.client.inference import InferenceClient, InferenceError
 from addp_common.client.meta import MetaClient
@@ -536,31 +536,6 @@ def _decode_document_cursor(settings, cursor, *, user, library, limit, status, f
     return payload["engine"], payload["item"]
 
 
-async def _visible_meta_items(meta, item_ids):
-    """Read a bounded visible item batch from Meta.
-
-    Meta applies the current user's catalog projection once for the batch and
-    omits hidden or missing identities. Knowledge still validates each returned
-    item against its generation's engine and canonical format before use.
-    """
-    ids = list(item_ids)
-    if not ids:
-        return {}
-    if len(ids) > 100 or any(type(item_id) is not int or item_id <= 0 for item_id in ids):
-        raise PermissionError("invalid metadata item batch")
-    response = await meta.get_items_by_ids(ids)
-    if not isinstance(response, list):
-        raise PermissionError("invalid metadata item batch response")
-    result = {}
-    for item in response:
-        if not isinstance(item, dict) or type(item.get("id")) is not int or item["id"] <= 0:
-            raise PermissionError("invalid metadata item batch response")
-        if item["id"] not in ids or item["id"] in result:
-            raise PermissionError("unexpected metadata item")
-        result[item["id"]] = item
-    return result
-
-
 async def _require_batch_access(access: RequestAccess, library: int, *, write: bool) -> None:
     await access.library(library, write)
     await access.require_permission("meta.catalog.read")
@@ -574,7 +549,7 @@ async def _visible_batch_items(access: RequestAccess, library: int, plans: list[
         return visible
     async with MetaClient(access.settings.meta_url, user_token=access._token) as meta:
         for start in range(0, len(ids), 100):
-            items = await _visible_meta_items(meta, ids[start:start + 100])
+            items = await visible_meta_items(meta, ids[start:start + 100])
             for item_id, metadata in items.items():
                 engine = metadata.get("engine_id")
                 if type(engine) is not int or engine <= 0:
@@ -1004,7 +979,7 @@ async def documents(
             if not rows:
                 exhausted = True
                 break
-            metadata_by_id = await _visible_meta_items(meta, [item for _, item, _, _, _, _ in rows])
+            metadata_by_id = await visible_meta_items(meta, [item for _, item, _, _, _, _ in rows])
             for engine, item, generation, state, directory, directory_name in rows:
                 last_engine, last_item = engine, item
                 examined += 1
@@ -1079,7 +1054,7 @@ async def documents(
     # longer visible or no longer satisfy the canonical format contract.
     visible: list[DocumentSummary] = []
     async with MetaClient(access.settings.meta_url, user_token=access._token) as final_meta:
-        final_metadata = await _visible_meta_items(final_meta, [candidate.item_id for candidate in output])
+        final_metadata = await visible_meta_items(final_meta, [candidate.item_id for candidate in output])
         for candidate in output:
             try:
                 metadata = final_metadata.get(candidate.item_id)

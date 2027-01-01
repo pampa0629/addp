@@ -15,12 +15,14 @@ from uuid import UUID, uuid4
 
 import httpx
 import psycopg
-from access import RequestAccess, pdf_target
+from access import RequestAccess, authenticate, pdf_target
 from authorization_permissions_generated import PERMISSION_KEYS
+from batch_snapshot import freeze_batch_config
 from batch_store import BatchStore
 from batch_worker import BatchWorkerConflict
 from flow import Document, Knowledge
 from main import app
+from source import InternalSourceReader
 from migrations import migrate_database
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
@@ -77,6 +79,7 @@ def item(item_id=7, item_type="object"):
         "engine_id": 4,
         "item_type": item_type,
         "full_name": path,
+        "fingerprint": sha256(f"4:{path}".encode()).hexdigest(),
         "attributes": {
             "schema_version": 1,
             "item": {"format": "pdf", "layout": "single", "data_type": "document"},
@@ -91,6 +94,7 @@ def markdown_file_item():
         "engine_id": 4,
         "item_type": "file",
         "full_name": TEXT_PATH,
+        "fingerprint": sha256(f"4:{TEXT_PATH}".encode()).hexdigest(),
         "attributes": {
             "schema_version": 1,
             "item": {"format": "markdown", "layout": "single", "data_type": "document"},
@@ -556,6 +560,40 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                         for n in items],
         })
         return response.json()["batch"]
+
+    async def test_batch_freeze_preserves_plan_and_rejects_existing_link_and_cancel(self):
+        library = int(self.library.split("/")[-1])
+        response = await self.call(1, "POST", self.library + "/batches", 201, json={
+            "entries": [
+                {"item": 7, "source_digest": sha256(self.data).hexdigest(), "relative_path": "a.pdf"},
+                {"item": 9, "source_digest": sha256(TEXT_DATA).hexdigest(), "relative_path": "b.md"},
+            ],
+        })
+        batch = UUID(response.json()["batch"])
+        token = next(key.split()[1] for key, member in self.tokens.items() if member == 1)
+        settings = app.state.settings
+        actor = await authenticate(settings.system_url, token)
+        access = RequestAccess(self.db, settings, token, actor, InternalSourceReader(settings.system_url))
+        store = BatchStore(self.db, self.tenant, library)
+        initial = await store.get(batch)
+        raw = await freeze_batch_config(access, library, batch)
+        self.assertEqual([e["item_id"] for e in json.loads(raw)["entries"]], [7, 9])
+        self.assertEqual((self.source_requests, self.reads), (2, 2))
+        self.assertEqual(await store.get(batch), initial)
+        self.assertNotIn(token.encode(), raw)
+        self.assertFalse(self.index)
+        self.assertFalse(self.sent)
+
+        await self.call(1, "POST", self.path, 201)
+        reads = self.reads
+        with self.assertRaises(BatchWorkerConflict):
+            await freeze_batch_config(access, library, batch)
+        self.assertEqual(self.reads, reads)
+        await store.require_new_item(initial, 4, 9)
+        await store.cancel(initial)
+        with self.assertRaises(BatchWorkerConflict):
+            await store.require_new_item(initial, 4, 9)
+        self.assertEqual(self.reads, reads)
 
     async def test_batch_claim_is_atomic_and_retry_does_not_replay_success(self):
         batch = UUID(await self.create_test_batch(7, 8))

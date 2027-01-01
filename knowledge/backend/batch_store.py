@@ -69,6 +69,18 @@ class BatchStore:
         )).fetchone()
         return self._decode(row)
 
+    async def require_new_item(self, expected: BatchRecord, engine: int, item: int) -> None:
+        """Stop before the next read without fetching a full plan for every entry."""
+        row = await (await self.db.execute(
+            "SELECT 1 FROM knowledge_batch b WHERE tenant=%s AND library=%s AND batch=%s "
+            "AND updated_at=%s AND state='planned' AND NOT cancel_requested AND NOT unknown_remote_writes "
+            "AND NOT EXISTS (SELECT 1 FROM pdf_generation g WHERE g.tenant=b.tenant AND g.library=b.library "
+            "AND g.engine=%s AND g.item=%s AND g.state IN ('building','active'))",
+            (self.tenant, self.library, expected.batch, expected.updated_at, engine, item),
+        )).fetchone()
+        if row is None:
+            raise BatchWorkerConflict("batch or document changed during confirmation")
+
     async def _locked(self, expected: BatchRecord) -> BatchRecord:
         current = await self.get(expected.batch, for_update=True)
         if current.plan != expected.plan:

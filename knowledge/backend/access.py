@@ -97,6 +97,31 @@ def text_target(doc, item):
     return document_target(doc, item, ("text", "markdown"))
 
 
+async def visible_meta_items(meta, item_ids):
+    """Read a bounded visible item batch from Meta.
+
+    Meta applies the current user's catalog projection once for the batch and
+    omits hidden or missing identities. Knowledge still validates each returned
+    item against its generation's engine and canonical format before use.
+    """
+    ids = list(item_ids)
+    if not ids:
+        return {}
+    if len(ids) > 100 or any(type(item_id) is not int or item_id <= 0 for item_id in ids):
+        raise PermissionError("invalid metadata item batch")
+    response = await meta.get_items_by_ids(ids)
+    if not isinstance(response, list):
+        raise PermissionError("invalid metadata item batch response")
+    result = {}
+    for item in response:
+        if not isinstance(item, dict) or type(item.get("id")) is not int or item["id"] <= 0:
+            raise PermissionError("invalid metadata item batch response")
+        if item["id"] not in ids or item["id"] in result:
+            raise PermissionError("unexpected metadata item")
+        result[item["id"]] = item
+    return result
+
+
 class RequestAccess:
     def __init__(self, db, settings, token: str, actor: AuthorizationContext, source_reader: SourceReader, protection: ProjectionStore | None = None):
         self.db, self.settings, self._token, self.user = db, settings, token, actor
@@ -262,6 +287,9 @@ class RequestAccess:
         async with MetaClient(self.settings.meta_url, user_token=self._token) as meta:
             item = await meta.get(f"/api/v1/meta/items/{doc.item}")
         target = document_target(doc, item, allowed_formats)
+        return await self._read_target(doc, operation, target)
+
+    async def _read_target(self, doc, operation, target):
         data = await self.source_reader.read(
             token=self._token,
             locator=target["locator"],
@@ -270,6 +298,12 @@ class RequestAccess:
         )
         await self.require_library(doc, operation)
         return data
+
+    async def batch_source_digest(self, doc: Document, metadata: dict, source_format: str) -> str:
+        """Read exactly the projected item, using the same protected stream as single links."""
+        await self.require_library(doc, "index")
+        target = document_target(doc, metadata, (source_format,))
+        return sha256(await self._read_target(doc, "index", target)).hexdigest()
 
     async def current_digest(self, doc, operation):
         return sha256(await self._source(doc, operation)).hexdigest()
