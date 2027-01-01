@@ -78,6 +78,32 @@ SQL
   pg -c 'GRANT SELECT ON system.schema_migration_checksums TO addp_system_runtime'
   "${verify[@]}"
   echo 'System private runtime preflight, checksum access withdrawal and restoration passed.'
+  # Only the IAM paths exercised here. This is not a production provisioning script.
+  pg <<'SQL'
+SET search_path = system;
+GRANT SELECT ON principals, users, local_accounts, tenants, tenant_memberships, roles, permissions,
+  role_assignments, role_permissions, departments, department_memberships, project_groups,
+  project_group_memberships, service_principals, engines, mfa_credentials, iam_security_policy,
+  refresh_token_families, access_tokens, refresh_tokens, resource_access_tickets, execution_authorizations,
+  execution_authorization_engine_accesses TO addp_system_runtime;
+GRANT INSERT ON audit_logs, refresh_token_families, access_tokens, refresh_tokens, resource_access_tickets,
+  execution_authorizations, execution_authorization_engine_accesses TO addp_system_runtime;
+GRANT SELECT (id, created_at) ON audit_logs TO addp_system_runtime;
+GRANT USAGE ON SEQUENCE audit_logs_id_seq, refresh_token_families_id_seq, access_tokens_id_seq, resource_access_tickets_id_seq,
+  refresh_tokens_id_seq, execution_authorizations_id_seq TO addp_system_runtime;
+GRANT UPDATE (authorization_version, updated_at) ON principals TO addp_system_runtime;
+GRANT UPDATE (last_authenticated_at, updated_at) ON local_accounts TO addp_system_runtime;
+GRANT UPDATE (status, revoked_by_principal_id, revoked_at, revoked_reason, updated_at) ON role_assignments TO addp_system_runtime;
+GRANT UPDATE (sealed_at) ON execution_authorizations TO addp_system_runtime;
+GRANT UPDATE (revoked_at) ON access_tokens TO addp_system_runtime;
+-- PostgreSQL row locking requires UPDATE on at least one column.
+GRANT UPDATE (updated_at) ON roles, tenants, tenant_memberships, refresh_token_families TO addp_system_runtime;
+SQL
+  (cd "$repo/system/backend" && GOWORK=off go test -c -o "$work/iam.test" ./internal/iam)
+  ADDP_TEST_SYSTEM_PREPARED_RUNTIME=1 ADDP_DATABASE_RUNTIME_USER=addp_system_runtime ADDP_DATABASE_RUNTIME_PASSWORD="$password" \
+    ADDP_SYSTEM_POSTGRES_TEST_DSN="postgres://$POSTGRES_USER:$POSTGRES_PASSWORD@127.0.0.1:$POSTGRES_PORT/$POSTGRES_DB?sslmode=disable" \
+    "$work/iam.test" -test.run '^TestSystemPreparedRuntime$' -test.count=1 -test.timeout=2m -test.v | tee "$work/iam.log"
+  grep -q '^--- PASS: TestSystemPreparedRuntime ' "$work/iam.log"
 )
 # Manager has a useful keyword-only configuration on the stock PostgreSQL image.
 (cd "$repo/manager/backend" && GOWORK=off go build -o "$work/.dev-bins/addp-manager" ./cmd/server)
@@ -189,6 +215,42 @@ CREATE ROLE addp_transfer_runtime LOGIN PASSWORD '$password';
 SQL
   addp_dev_prepare_database transfer
   [[ "$ADDP_DATABASE_RUNTIME_USER" == platform_run_gate ]]
+  check_isolation() {
+    pg -v peer=addp_transfer_runtime < "$repo/scripts/infra/check-system-isolation.sql"
+  }
+  expect_acl_rejection() {
+    if check_isolation >"$work/isolation.log" 2>&1; then
+      echo "System isolation missed: $1" >&2
+      exit 1
+    fi
+    grep -Fq "$1" "$work/isolation.log" || { cat "$work/isolation.log" >&2; exit 1; }
+  }
+  check_isolation
+  # No schema USAGE: dormant ACLs must still be reported before a future switch.
+  pg -c 'GRANT SELECT (password_hash) ON system.local_accounts TO addp_transfer_runtime'
+  expect_acl_rejection 'System relation or column access'
+  pg -c 'REVOKE SELECT (password_hash) ON system.local_accounts FROM addp_transfer_runtime'
+  pg -c 'GRANT USAGE ON SEQUENCE system.audit_logs_id_seq TO PUBLIC'
+  expect_acl_rejection 'System relation or column access'
+  pg -c 'REVOKE USAGE ON SEQUENCE system.audit_logs_id_seq FROM PUBLIC'
+  pg <<'SQL'
+CREATE ROLE runtime_group NOLOGIN;
+ALTER ROLE addp_transfer_runtime NOINHERIT;
+GRANT runtime_group TO addp_transfer_runtime;
+ALTER DEFAULT PRIVILEGES IN SCHEMA system GRANT SELECT ON TABLES TO runtime_group;
+SQL
+  expect_acl_rejection 'System default table or sequence access'
+  pg -c 'ALTER DEFAULT PRIVILEGES IN SCHEMA system REVOKE SELECT ON TABLES FROM runtime_group'
+  pg -c 'ALTER DEFAULT PRIVILEGES GRANT USAGE ON SEQUENCES TO PUBLIC'
+  expect_acl_rejection 'System default table or sequence access'
+  pg -c 'ALTER DEFAULT PRIVILEGES REVOKE USAGE ON SEQUENCES FROM PUBLIC'
+  pg -c 'GRANT USAGE ON SCHEMA system TO runtime_group'
+  expect_acl_rejection 'System schema access'
+  pg -c 'REVOKE USAGE ON SCHEMA system FROM runtime_group'
+  pg -c 'REVOKE runtime_group FROM addp_transfer_runtime'
+  pg -c 'ALTER ROLE addp_transfer_runtime INHERIT'
+  check_isolation
+  echo 'System isolation rejected dormant column, PUBLIC, role membership and default grants.'
   # Stand in only for the receiver. Authenticate with the launcher's actual child environment.
   cat > "$work/receiver" <<'RECEIVER'
 #!/bin/bash
@@ -206,6 +268,15 @@ RECEIVER
 [[ $(pg_runtime -c "SELECT NOT has_schema_privilege('transfer','CREATE') AND NOT has_table_privilege('transfer.startup_schema_revision','UPDATE')") == t ]]
 pg_runtime -c "BEGIN; INSERT INTO transfer.upgrade_probe (value) VALUES ('private'); ROLLBACK"
 [[ $(pg_runtime -c 'SELECT count(*) FROM transfer.upgrade_probe') == 1 ]]
+for statement in 'SELECT password_hash FROM system.local_accounts LIMIT 0' \
+                 'SELECT token_hash FROM system.access_tokens LIMIT 0' \
+                 'UPDATE system.principals SET authorization_version=1 WHERE false' \
+                 'INSERT INTO system.role_assignments SELECT * FROM system.role_assignments LIMIT 0' \
+                 'DELETE FROM system.audit_logs WHERE false'; do
+  if pg_runtime -v VERBOSITY=verbose -c "$statement" >"$work/denied.log" 2>&1; then exit 1; fi
+  grep -q '42501:' "$work/denied.log"
+done
+echo 'Transfer runtime rejected IAM account/token reads, authorization changes and audit deletion (42501).'
 RECEIVER
   chmod 700 "$work/receiver"
   python3 "$repo/scripts/dev/process-metrics-launch.py" transfer-bounded-worker-1 transfer worker "$work/receiver" probe
