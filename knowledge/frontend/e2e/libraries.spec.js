@@ -79,6 +79,7 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membersh
       return reply(rows[0], 201)
     }
     if (method === 'GET' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/documents$/.test(path)) {
+      if (state.catalogDenied) return reply({}, 403)
       return reply({ data: linked ? [
         format === 'markdown'
           ? { engine_id: 4, item_id: 9, name: 'manual.md', locator: textLocator, format, status: 'active', generation: textRevision }
@@ -588,6 +589,31 @@ test('library search stays library-scoped after selecting one document', async (
   expect(state.calls.some(call => call.includes('/engines/4/items/'))).toBe(false)
   expect(state.unexpected).toEqual([])
 })
+
+for (const denied of [false, true]) {
+  test(`refresh clears stale document selection and hits on ${denied ? 'catalog denial' : 'item withdrawal'}`, async ({ page }) => {
+    const state = await visit(page, [read, meta], 'zh-cn', 'pdf', '24')
+    state.setLinked(true)
+    state.previewDenied = true
+    await page.getByRole('button', { name: 'manual.pdf' }).click()
+    await expect(page.getByRole('dialog', { name: 'manual.pdf' })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('heading', { name: 'manual.pdf', level: 3 })).toBeVisible()
+    await page.getByPlaceholder('输入关键词，检索当前知识库').fill('巡检')
+    await button(page, '检索').click()
+    await expect(page.getByText(/汛期应增加巡检/)).toBeVisible()
+
+    state.catalogDenied = denied
+    state.setLinked(false)
+    await button(page, '刷新文档').click()
+    await expect(page.getByText(denied ? '库内文档加载失败，请刷新重试。' : '当前没有可见的关联文档。')).toBeVisible()
+    await expect(page.getByText(/manual\.pdf|design\.pdf/)).toHaveCount(0)
+    await expect(page.locator('article')).toHaveCount(0)
+    await expect(button(page, '回看原文')).toHaveCount(0)
+    await expect(button(page, '加载更多检索结果')).toHaveCount(0)
+    expect(state.unexpected).toEqual([])
+  })
+}
 
 test('a library member can search every linked document without selecting one', async ({ page }) => {
   const state = await visit(page, [read, meta], 'zh-cn', 'pdf', '24')
