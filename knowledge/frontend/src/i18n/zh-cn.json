@@ -109,6 +109,8 @@
     "batchSkipped": "已关联、处理中或重复，已跳过",
     "batchInvalid": "定位无效，已跳过",
     "batchStopped": "未提交",
+    "batchRetryItem": "重试此文档",
+    "batchResume": "继续关联（{count}）",
     "batchLinked": "关联成功",
     "batchFailed": "关联失败",
     "batchUnknown": "结果未确认，请刷新文档列表",
