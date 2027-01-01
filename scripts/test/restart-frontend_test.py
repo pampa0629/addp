@@ -138,6 +138,14 @@ touch "$FIX/new"
                 self.assertTrue((self.root / "old").exists())
                 self.assertEqual(self.events.read_text(), "")
 
+    def test_unpublished_lock_owner_blocks_restart(self):
+        lock = self.root / ".dev-state/lifecycle.lock"
+        lock.mkdir()
+        result = self.invoke("--frontend", "manager")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(lock.exists())
+        self.assertEqual(self.events.read_text(), "")
+
     def test_stop_timeout_does_not_escalate_or_launch(self):
         result = self.invoke("--frontend", "manager", mode="stuck")
         self.assertIn("释放超时", result.stderr)

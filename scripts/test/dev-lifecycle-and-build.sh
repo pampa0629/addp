@@ -480,9 +480,9 @@ test_lifecycle_lock_records_owner_identity_and_rejects_pid_reuse() {
   local workspace="${TEST_ROOT}/lock-owner-identity"
   mkdir -p "$workspace"
 
-  ROOT_DIR="$workspace" bash -c 'source "$1"; addp_acquire_lifecycle_lock holder; cat "$ADDP_LIFECYCLE_LOCK_METADATA"; sleep 3' _ "$LOCK_SCRIPT" > "$workspace/metadata" &
+  ROOT_DIR="$workspace" bash -c 'source "$1"; addp_acquire_lifecycle_lock holder && touch "$ROOT_DIR/acquired"; sleep 3' _ "$LOCK_SCRIPT" &
   local holder_pid=$!
-  wait_for_path "$workspace/.dev-state/lifecycle.lock/owner" || fail "owner metadata not created"
+  wait_for_path "$workspace/acquired" || fail "owner metadata not created"
   grep -q '^pid_start=' "$workspace/.dev-state/lifecycle.lock/owner" || fail "owner start token missing"
   grep -q '^command=' "$workspace/.dev-state/lifecycle.lock/owner" || fail "owner command missing"
   grep -q '^workspace=' "$workspace/.dev-state/lifecycle.lock/owner" || fail "owner workspace missing"
