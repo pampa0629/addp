@@ -2,7 +2,6 @@
   <section v-if="scope" class="format-plugins">
     <header class="format-plugins__header">
       <div class="format-plugins__heading">
-        <span class="format-plugins__eyebrow">{{ t('system.formatPlugins.eyebrow') }}</span>
         <h2>{{ t('system.formatPlugins.title') }}</h2>
         <p>{{ t('system.formatPlugins.subtitle') }}</p>
       </div>
@@ -22,11 +21,12 @@
         :placeholder="t('system.formatPlugins.search')"
         :aria-label="t('system.formatPlugins.search')"
         clearable
+        @clear="resetSearch"
         maxlength="128"
         class="format-plugins__search"
       />
       <el-button native-type="submit" type="primary">{{ t('common.search') }}</el-button>
-      <el-button :disabled="!search && !searchDraft" @click="resetSearch">{{ t('common.reset') }}</el-button>
+      <el-button :disabled="!search && !searchDraft && !hasCapabilityFilters" @click="resetSearch">{{ t('common.reset') }}</el-button>
       <span class="format-plugins__result-count" role="status" aria-live="polite">
         {{ t('system.formatPlugins.unifiedSummary', { total: visibleTotal }) }}
       </span>
@@ -34,286 +34,130 @@
 
     <el-alert v-if="listError" :title="listError" type="error" :closable="false" show-icon />
 
-    <section class="format-plugins__overview" :aria-label="t('system.formatPlugins.overview')">
-      <article class="format-plugins__stat-card format-plugins__stat-card--blue">
-        <span class="format-plugins__stat-label">{{ t('system.formatPlugins.runtimeHealth') }}</span>
-        <strong>{{ runtimeAvailableCount }}/{{ systemCapabilityRows.length || 0 }}</strong>
-        <small>{{ t('system.formatPlugins.runtimeHealthHint') }}</small>
-      </article>
-      <article class="format-plugins__stat-card format-plugins__stat-card--green">
-        <span class="format-plugins__stat-label">{{ t('system.formatPlugins.availableFormats') }}</span>
-        <strong>{{ availableFormatCount }}</strong>
-        <small>{{ t('system.formatPlugins.availableFormatsHint') }}</small>
-      </article>
-      <article class="format-plugins__stat-card format-plugins__stat-card--purple">
-        <span class="format-plugins__stat-label">{{ t('system.formatPlugins.releaseCount') }}</span>
-        <strong>{{ total }}</strong>
-        <small>{{ t('system.formatPlugins.releaseCountHint') }}</small>
-      </article>
-      <article class="format-plugins__stat-card format-plugins__stat-card--orange">
-        <span class="format-plugins__stat-label">{{ t('system.formatPlugins.enabledCount') }}</span>
-        <strong>{{ enabledCount }}</strong>
-        <small>{{ t('system.formatPlugins.enabledCountHint') }}</small>
-      </article>
-    </section>
-
-    <el-tabs v-model="activeTab" class="format-plugins__tabs" stretch>
-    <el-tab-pane name="builtin">
-      <template #label>
-        <span class="format-plugins__tab-label">{{ t('system.formatPlugins.builtinTitle') }}<el-tag size="small" effect="plain">{{ builtinSearchRows.length }}</el-tag></span>
-      </template>
-    <section class="format-plugins__panel format-plugins__builtins" aria-labelledby="builtin-formats-title">
-      <div class="format-plugins__section-header">
-        <div>
-          <h3 id="builtin-formats-title">{{ t('system.formatPlugins.builtinTitle') }}</h3>
-          <p>{{ t('system.formatPlugins.builtinHint') }}</p>
-        </div>
-      <el-tag type="info" effect="plain">{{ builtinSearchRows.length }}</el-tag>
-      </div>
-      <el-table v-loading="loading" :data="builtinSearchRows" border stripe class="format-plugins__builtin-table">
-        <el-table-column prop="format_id" :label="t('system.formatPlugins.format')" min-width="150" show-overflow-tooltip />
-        <el-table-column :label="t('system.formatPlugins.dataType')" min-width="120">
-          <template #default="{ row }">{{ row.descriptor?.data_type || '—' }}</template>
-        </el-table-column>
-        <el-table-column :label="t('system.formatPlugins.layouts')" min-width="130">
-          <template #default="{ row }">{{ Array.isArray(row.descriptor?.layouts) && row.descriptor.layouts.length ? row.descriptor.layouts.join(', ') : '—' }}</template>
-        </el-table-column>
-        <el-table-column :label="t('system.formatPlugins.capabilityScope')" min-width="250">
-          <template #default="{ row }">
-            <div class="format-plugins__capability-tags">
-              <el-tag v-for="capability in row.runtime_capabilities || []" :key="`${row.format_id}-${capability}`" size="small" effect="plain">
-                {{ runtimeCapabilityLabel(capability) }}
-              </el-tag>
-              <span v-if="!row.runtime_capabilities || !row.runtime_capabilities.length" class="format-plugins__muted">{{ t('system.formatPlugins.coreCapability') }}</span>
+    <el-tabs v-model="activeTab" class="format-plugins__tabs">
+      <el-tab-pane v-for="tab in tabs" :key="tab.name" :name="tab.name" lazy>
+        <template #label>
+          <span class="format-plugins__tab-label">
+            {{ tab.title }}<span class="format-plugins__count">{{ tab.total }}</span>
+          </span>
+        </template>
+        <section class="format-plugins__panel" :aria-label="tab.title">
+          <div class="format-plugins__toolbar">
+            <p>{{ tab.hint }}</p>
+            <div v-if="tab.name === 'system'" class="format-plugins__filters-inline" role="group" :aria-label="t('system.formatPlugins.capabilityFilters')">
+              <el-select v-model="capabilityFilter" size="small" clearable :aria-label="t('system.formatPlugins.capabilityFilter')" :placeholder="t('system.formatPlugins.capabilityFilter')" class="format-plugins__capability-filter">
+                <el-option v-for="value in capabilityFilterOptions" :key="value" :label="runtimeCapabilityLabel(value)" :value="value" />
+              </el-select>
+              <el-select v-model="runtimeFilter" size="small" :aria-label="t('system.formatPlugins.runtimeFilter')" class="format-plugins__capability-filter">
+                <el-option :label="t('system.formatPlugins.allRuntimeStates')" value="all" />
+                <el-option :label="t('system.formatPlugins.states.hostOnline')" value="available" />
+                <el-option :label="t('system.formatPlugins.states.unavailable')" value="offline" />
+              </el-select>
+              <el-button v-if="hasCapabilityFilters" text size="small" @click="resetCapabilityFilters">{{ t('common.reset') }}</el-button>
+              <span class="format-plugins__muted" role="status">
+                {{ t('system.formatPlugins.capabilitySummary', { visible: tab.total, total: systemSearchRows.length }) }}
+              </span>
             </div>
-          </template>
-        </el-table-column>
-        <el-table-column :label="t('system.formatPlugins.runtime')" width="150">
-          <template #default="{ row }"><el-tag type="info" size="small">{{ t('system.formatPlugins.notRequired') }}</el-tag></template>
-        </el-table-column>
-      </el-table>
-    </section>
-    </el-tab-pane>
-
-    <el-tab-pane name="system">
-      <template #label>
-        <span class="format-plugins__tab-label">{{ t('system.formatPlugins.systemPluginTitle') }}<el-tag size="small" effect="plain">{{ systemSearchRows.length }}</el-tag></span>
-      </template>
-    <section class="format-plugins__panel" aria-labelledby="system-format-plugins-title">
-      <div class="format-plugins__section-header">
-        <div>
-          <h3 id="system-format-plugins-title">{{ t('system.formatPlugins.systemPluginTitle') }}</h3>
-          <p>{{ t('system.formatPlugins.systemPluginHint') }}</p>
-        </div>
-        <el-tag :type="runtimeAvailableCount ? 'success' : 'warning'" effect="plain">{{ runtimeAvailableCount ? t('system.formatPlugins.runtimeOnline') : t('system.formatPlugins.runtimeUnavailable') }}</el-tag>
-      </div>
-      <div class="format-plugins__capability-toolbar" role="group" :aria-label="t('system.formatPlugins.capabilityFilters')">
-        <el-select v-model="capabilityFilter" size="small" clearable :placeholder="t('system.formatPlugins.capabilityFilter')" class="format-plugins__capability-filter">
-          <el-option v-for="value in capabilityFilterOptions" :key="value" :label="runtimeCapabilityLabel(value)" :value="value" />
-        </el-select>
-        <el-select v-model="runtimeFilter" size="small" :aria-label="t('system.formatPlugins.runtimeFilter')" class="format-plugins__capability-filter">
-          <el-option :label="t('system.formatPlugins.allRuntimeStates')" value="all" />
-          <el-option :label="runtimeState('available')" value="available" />
-          <el-option :label="runtimeState('offline')" value="offline" />
-        </el-select>
-        <el-button v-if="hasCapabilityFilters" text size="small" @click="resetCapabilityFilters">
-          {{ t('common.reset') }}
-        </el-button>
-        <span class="format-plugins__capability-count" role="status" aria-live="polite">
-          {{ t('system.formatPlugins.capabilitySummary', { visible: filteredCapabilityRows.length, total: systemSearchRows.length }) }}
-        </span>
-      </div>
-      <div v-loading="loading" class="format-plugins__capability-grid">
-        <article v-for="row in filteredCapabilityRows" :key="row.format_id" class="format-plugins__capability-card">
-          <div class="format-plugins__capability-top">
-            <div>
-              <code>{{ row.format_id }}</code>
-              <span>{{ row.descriptor?.i18n_key || t('system.formatPlugins.builtinFormat') }}</span>
-            </div>
-            <el-tag :type="row.runtime_available ? 'success' : 'warning'" size="small">
-              {{ runtimeState(row.runtime_status) }}
-            </el-tag>
           </div>
-          <div class="format-plugins__capability-label">{{ t('system.formatPlugins.capabilityScope') }}</div>
-          <div class="format-plugins__capability-tags">
-            <el-tag
-              v-for="capability in row.runtime_capabilities || []"
-              :key="`${row.format_id}-${capability}`"
-              size="small"
-              effect="plain"
-            >{{ runtimeCapabilityLabel(capability) }}</el-tag>
-            <span v-if="!row.runtime_capabilities || !row.runtime_capabilities.length" class="format-plugins__muted">—</span>
-          </div>
-          <div class="format-plugins__capability-host">
-            <span class="format-plugins__host-dot" :class="{ 'is-offline': !row.runtime_available }" />
-            <span v-if="row.runtime_hosts && row.runtime_hosts.length">{{ row.runtime_hosts[0].engine_name }} (#{{ row.runtime_hosts[0].engine_id }})</span>
-            <span v-else>{{ t('system.formatPlugins.noRuntimeHost') }}</span>
-          </div>
-          <el-button text class="format-plugins__details-button" @click="openCapabilityDetails(row)">
-            {{ t('system.formatPlugins.details') }}
-          </el-button>
-        </article>
-        <el-empty v-if="!loading && !filteredCapabilityRows.length" :description="systemCapabilityRows.length ? t('system.formatPlugins.runtimeBoundFilteredEmpty') : t('system.formatPlugins.systemPluginEmpty')" :image-size="56" />
-      </div>
-    </section>
-    </el-tab-pane>
 
-    <el-tab-pane name="external">
-      <template #label>
-        <span class="format-plugins__tab-label">{{ t('system.formatPlugins.externalTitle') }}<el-tag size="small" effect="plain">{{ total }}</el-tag></span>
-      </template>
-    <section class="format-plugins__panel format-plugins__releases" aria-labelledby="external-formats-title">
-      <div class="format-plugins__section-header">
-        <div>
-          <h3 id="external-formats-title">{{ t('system.formatPlugins.externalTitle') }}</h3>
-          <p>{{ t('system.formatPlugins.externalHint') }}</p>
-        </div>
-      </div>
-      <el-table v-loading="loading" :data="rows" border stripe :row-key="rowKey" class="format-plugins__release-table">
-        <el-table-column prop="format_id" :label="t('system.formatPlugins.format')" min-width="120" show-overflow-tooltip />
-        <el-table-column :label="t('system.formatPlugins.plugin')" min-width="190" show-overflow-tooltip>
-          <template #default="{ row }">
-            <div class="format-plugins__plugin-cell">
-              <strong>{{ row.plugin_id }}</strong>
-              <small>v{{ row.release_version || '—' }}</small>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column :label="t('system.formatPlugins.extensions')" min-width="130" show-overflow-tooltip>
-          <template #default="{ row }">{{ Array.isArray(row.extensions) && row.extensions.length ? row.extensions.join(', ') : '—' }}</template>
-        </el-table-column>
-        <el-table-column :label="t('system.formatPlugins.host')" min-width="190" show-overflow-tooltip>
-          <template #default="{ row }">
-            <div>{{ runtimeHostName(row) }}</div>
-            <small class="format-plugins__muted">{{ runtimeLabel(row) }}</small>
-          </template>
-        </el-table-column>
-        <el-table-column :label="t('system.formatPlugins.state')" min-width="130">
-          <template #default="{ row }">
-            <el-tag :type="platform ? (row.approved && row.runtime_available ? 'success' : 'info') : (row.selected && row.available ? 'success' : 'info')">
-              {{ t(`system.formatPlugins.states.${rowState(row)}`) }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column :label="t('system.formatPlugins.actions')" width="176">
-          <template #default="{ row }">
-            <div class="format-plugins__row-actions">
-              <el-button text class="format-plugins__details-button" @click="openReleaseDetails(row)">
-                {{ t('system.formatPlugins.details') }}
-              </el-button>
-              <el-button
-                v-if="platform ? row.approved : row.selected || row.available"
-                text
-                :type="platform || row.selected ? 'danger' : 'primary'"
-                :disabled="saving || loading"
-                @click="confirmChange(row)"
-              >
-                {{ t(`system.formatPlugins.${rowAction(row)}`) }}
-              </el-button>
-            </div>
-          </template>
-        </el-table-column>
-        <template #empty><el-empty :description="t('system.formatPlugins.empty')" :image-size="72" /></template>
-      </el-table>
-      <el-pagination
-        v-if="total > pageSize"
-        v-model:current-page="page"
-        v-model:page-size="pageSize"
-        :page-sizes="[10, 20, 50, 100]"
-        :total="total"
-        layout="total, sizes, prev, pager, next"
-        class="format-plugins__pagination"
-      />
-    </section>
-    </el-tab-pane>
+          <el-table v-loading="loading" :data="tab.items" :row-key="rowKey" class="format-plugins__table" stripe>
+            <el-table-column :label="t('system.formatPlugins.format')" min-width="176" show-overflow-tooltip>
+              <template #default="{ row }">
+                <div class="format-plugins__identity">
+                  <strong>{{ row.format_id }}</strong>
+                  <small v-if="row.plugin_id || row.descriptor?.id" class="format-plugins__muted">
+                    <span>{{ row.plugin_id || row.descriptor.id }}</span><span v-if="row.release_version"> · v{{ row.release_version }}</span>
+                  </small>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column :label="t('system.formatPlugins.extensions')" min-width="110" show-overflow-tooltip>
+              <template #default="{ row }">{{ extensions(row) }}</template>
+            </el-table-column>
+            <el-table-column :label="t('system.formatPlugins.capabilityScope')" min-width="210">
+              <template #default="{ row }">
+                <div class="format-plugins__identity">
+                  <span>{{ shapeLabel(row) }}</span>
+                  <div v-if="row.runtime_capabilities?.length" class="format-plugins__capability-tags">
+                    <el-tag v-for="value in row.runtime_capabilities" :key="value" size="small" effect="plain">{{ runtimeCapabilityLabel(value) }}</el-tag>
+                  </div>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column :label="t('system.formatPlugins.host')" min-width="155" show-overflow-tooltip>
+              <template #default="{ row }">
+                <div class="format-plugins__identity">
+                  <span>{{ runtimeHostName(row) }}</span>
+                  <small v-if="tab.name === 'external'" class="format-plugins__muted">{{ runtimeLabel(row) }}</small>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column :label="t('system.formatPlugins.state')" min-width="145" class-name="format-plugins__state">
+              <template #default="{ row }">
+                <el-tag :type="stateType(row)" size="small" effect="light">{{ t(`system.formatPlugins.states.${rowState(row)}`) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column :label="t('system.formatPlugins.actions')" width="166" fixed="right">
+              <template #default="{ row }">
+                <div class="format-plugins__row-actions">
+                  <el-button link type="primary" @click="openDetails(row)">{{ t('system.formatPlugins.details') }}</el-button>
+                  <el-button
+                    v-if="tab.name === 'external' && (platform ? row.approved : row.selected || row.available)"
+                    link :type="platform || row.selected ? 'danger' : 'primary'" :disabled="saving || loading"
+                    @click="confirmChange(row)"
+                  >{{ t(`system.formatPlugins.${rowAction(row)}`) }}</el-button>
+                </div>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty :description="search || (tab.name === 'system' && hasCapabilityFilters) ? t('system.formatPlugins.filteredEmpty') : t('system.formatPlugins.empty')" :image-size="64" />
+            </template>
+          </el-table>
+          <el-pagination
+            v-if="tab.total > 10"
+            v-model:current-page="tab.pagination.page"
+            v-model:page-size="tab.pagination.size"
+            :page-sizes="[10, 20, 50, 100]" :total="tab.total"
+            layout="total, sizes, prev, pager, next" class="format-plugins__pagination"
+          />
+        </section>
+      </el-tab-pane>
     </el-tabs>
 
-    <el-drawer v-model="capabilityDetailsOpen" :title="capabilityDetailsTitle" size="min(520px, calc(100vw - 24px))">
-      <template v-if="selectedCapability">
+    <el-drawer v-model="detailsOpen" :title="detailsTitle" size="min(520px, calc(100vw - 24px))">
+      <template v-if="selected">
         <div class="format-plugins__detail-hero">
-          <div>
-            <code>{{ selectedCapability.format_id }}</code>
-            <p>{{ selectedCapability.descriptor?.i18n_key || t('system.formatPlugins.builtinFormat') }}</p>
-          </div>
-          <el-tag :type="selectedCapability.runtime_available ? 'success' : 'warning'">
-            {{ runtimeState(selectedCapability.runtime_status) }}
-          </el-tag>
+          <strong>{{ selectedCategory }}</strong>
+          <el-tag :type="stateType(selected)">{{ t(`system.formatPlugins.states.${rowState(selected)}`) }}</el-tag>
         </div>
-        <p class="format-plugins__detail-hint">{{ t('system.formatPlugins.detailsHint') }}</p>
-
-        <section class="format-plugins__detail-section">
-          <h4>{{ t('system.formatPlugins.capabilityScope') }}</h4>
-          <div class="format-plugins__capability-tags">
-            <el-tag
-              v-for="capability in selectedCapability.runtime_capabilities || []"
-              :key="`detail-${selectedCapability.format_id}-${capability}`"
-              effect="plain"
-            >{{ runtimeCapabilityLabel(capability) }}</el-tag>
-            <span v-if="!selectedCapability.runtime_capabilities || !selectedCapability.runtime_capabilities.length" class="format-plugins__muted">—</span>
-          </div>
-        </section>
-
         <el-descriptions :column="1" border size="small">
-          <el-descriptions-item :label="t('system.formatPlugins.format')">{{ selectedCapability.format_id }}</el-descriptions-item>
-          <el-descriptions-item :label="t('system.formatPlugins.runtimeBound')">
-            {{ selectedCapability.runtime_bound ? t('system.formatPlugins.supported') : t('system.formatPlugins.notSupported') }}
+          <el-descriptions-item :label="t('system.formatPlugins.format')">{{ selected.format_id }}</el-descriptions-item>
+          <el-descriptions-item v-if="selected.kind === 'builtin' && selected.descriptor.id" :label="t('system.formatPlugins.descriptor')">{{ selected.descriptor.id }}</el-descriptions-item>
+          <el-descriptions-item v-if="selected.plugin_id" :label="t('system.formatPlugins.plugin')">{{ selected.plugin_id }}</el-descriptions-item>
+          <el-descriptions-item v-if="selected.release_version" :label="t('system.formatPlugins.version')">{{ selected.release_version }}</el-descriptions-item>
+          <el-descriptions-item :label="t('system.formatPlugins.extensions')">{{ extensions(selected) }}</el-descriptions-item>
+          <el-descriptions-item :label="t('system.formatPlugins.capabilityScope')">
+            {{ shapeLabel(selected) }}
+            <div v-if="selected.runtime_capabilities?.length" class="format-plugins__capability-tags">
+              <el-tag v-for="value in selected.runtime_capabilities" :key="value" size="small" effect="plain">{{ runtimeCapabilityLabel(value) }}</el-tag>
+            </div>
           </el-descriptions-item>
-          <el-descriptions-item :label="t('system.formatPlugins.externalTableOverride')">
-            {{ selectedCapability.external_table_override ? t('system.formatPlugins.supported') : t('system.formatPlugins.notSupported') }}
+          <el-descriptions-item v-if="!selected.runtime_required || !selected.runtime_hosts?.length" :label="t('system.formatPlugins.host')">{{ runtimeHostName(selected) }}</el-descriptions-item>
+          <el-descriptions-item v-if="selected.runtime_required" :label="t('system.formatPlugins.runtime')">{{ runtimeLabel(selected) }}</el-descriptions-item>
+          <el-descriptions-item v-if="selected.kind === 'system'" :label="t('system.formatPlugins.externalTableOverride')">
+            {{ selected.external_table_override ? t('system.formatPlugins.supported') : t('system.formatPlugins.notSupported') }}
           </el-descriptions-item>
         </el-descriptions>
-
-        <section class="format-plugins__detail-section">
+        <section v-if="selected.runtime_required && selected.runtime_hosts?.length" class="format-plugins__detail-section">
           <h4>{{ t('system.formatPlugins.runtimeHosts') }}</h4>
-          <div v-if="selectedCapability.runtime_hosts && selectedCapability.runtime_hosts.length" class="format-plugins__detail-hosts">
-            <div v-for="host in selectedCapability.runtime_hosts" :key="`${selectedCapability.format_id}-${host.engine_id}`" class="format-plugins__detail-host">
+          <div class="format-plugins__detail-hosts">
+            <div v-for="host in selected.runtime_hosts" :key="host.engine_id" class="format-plugins__detail-host">
               <div>
                 <strong>{{ host.engine_name }} (#{{ host.engine_id }})</strong>
                 <small>{{ host.lifecycle_state || '—' }} · {{ host.connection_status || '—' }}</small>
               </div>
               <el-tag size="small" :type="host.available ? 'success' : 'warning'">{{ runtimeState(host.status) }}</el-tag>
             </div>
-          </div>
-          <el-empty v-else :description="t('system.formatPlugins.noRuntimeHost')" :image-size="52" />
-        </section>
-      </template>
-    </el-drawer>
-
-    <el-drawer v-model="releaseDetailsOpen" :title="releaseDetailsTitle" size="min(520px, calc(100vw - 24px))">
-      <template v-if="selectedRelease">
-        <div class="format-plugins__detail-hero">
-          <div>
-            <code>{{ selectedRelease.format_id }}</code>
-            <p>{{ selectedRelease.plugin_id }} · v{{ selectedRelease.release_version || '—' }}</p>
-          </div>
-          <el-tag :type="selectedRelease.runtime_available ? 'success' : 'warning'">
-            {{ runtimeState(selectedRelease.runtime_status) }}
-          </el-tag>
-        </div>
-        <p class="format-plugins__detail-hint">{{ t('system.formatPlugins.releaseDetailsHint') }}</p>
-        <el-descriptions :column="1" border size="small">
-          <el-descriptions-item :label="t('system.formatPlugins.plugin')">{{ selectedRelease.plugin_id }}</el-descriptions-item>
-          <el-descriptions-item :label="t('system.formatPlugins.version')">{{ selectedRelease.release_version || '—' }}</el-descriptions-item>
-          <el-descriptions-item :label="t('system.formatPlugins.extensions')">
-            {{ Array.isArray(selectedRelease.extensions) && selectedRelease.extensions.length ? selectedRelease.extensions.join(', ') : '—' }}
-          </el-descriptions-item>
-          <el-descriptions-item :label="t('system.formatPlugins.host')">{{ runtimeHostName(selectedRelease) }}</el-descriptions-item>
-          <el-descriptions-item :label="t('system.formatPlugins.state')">{{ t(`system.formatPlugins.states.${rowState(selectedRelease)}`) }}</el-descriptions-item>
-        </el-descriptions>
-        <section class="format-plugins__detail-section">
-          <h4>{{ t('system.formatPlugins.runtimeHosts') }}</h4>
-          <div v-if="selectedRelease.runtime_hosts && selectedRelease.runtime_hosts.length" class="format-plugins__detail-hosts">
-            <div v-for="host in selectedRelease.runtime_hosts" :key="`${selectedRelease.format_id}-${host.engine_id}`" class="format-plugins__detail-host">
-              <div>
-                <strong>{{ host.engine_name }} (#{{ host.engine_id }})</strong>
-                <small>{{ host.lifecycle_state || '—' }} · {{ host.connection_status || '—' }}</small>
-              </div>
-              <el-tag size="small" :type="host.available ? 'success' : 'warning'">{{ runtimeState(host.status) }}</el-tag>
-            </div>
-          </div>
-          <div v-else class="format-plugins__detail-host">
-            <strong>{{ runtimeHostName(selectedRelease) }}</strong>
-            <el-tag size="small" :type="selectedRelease.runtime_available ? 'success' : 'warning'">{{ runtimeLabel(selectedRelease) }}</el-tag>
           </div>
         </section>
       </template>
@@ -356,7 +200,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, reactive, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { allowsConsoleRoute } from '@common-ui'
@@ -373,8 +217,11 @@ const scope = computed(() => {
   return [auth.contextType, context.context?.tenant_id, context.principal.id].join('/')
 })
 
-const page = ref(1)
-const pageSize = ref(20)
+const pagination = reactive({
+  builtin: { page: 1, size: 20 },
+  system: { page: 1, size: 20 },
+  external: { page: 1, size: 20 }
+})
 const activeTab = ref('builtin')
 const searchDraft = ref('')
 const search = ref('')
@@ -386,10 +233,8 @@ const listError = ref('')
 const saving = ref(false)
 const approvalOpen = ref(false)
 const approvalError = ref('')
-const capabilityDetailsOpen = ref(false)
-const selectedCapability = ref(null)
-const releaseDetailsOpen = ref(false)
-const selectedRelease = ref(null)
+const detailsOpen = ref(false)
+const selected = ref(null)
 const capabilityFilter = ref('')
 const runtimeFilter = ref('all')
 const hosts = ref([])
@@ -412,30 +257,31 @@ const manifestExtensions = computed(() => {
 })
 const approvalReady = computed(() => approval.value.verified && Number.isSafeInteger(approval.value.engineID) &&
   approval.value.engineID > 0 && /^sha256:[0-9a-f]{64}$/.test(approval.value.digest) && !!approval.value.manifest.trim())
-const capabilityKind = row => row?.management_kind || (row?.runtime_bound ? 'format_plugin' : 'builtin')
-const builtinRows = computed(() => capabilityRows.value.filter(row => capabilityKind(row) === 'builtin'))
-const systemCapabilityRows = computed(() => capabilityRows.value.filter(row => capabilityKind(row) === 'format_plugin' && (row?.origin || 'system') === 'system'))
+function catalogRow(row, kind) {
+  return {
+    ...row,
+    kind,
+    plugin_id: kind === 'builtin' ? '' : row.descriptor.id,
+    release_version: row.descriptor.version,
+    extensions: row.descriptor.identification?.extensions,
+    dataType: row.descriptor.data_type,
+    layouts: row.descriptor.layouts
+  }
+}
+const builtinRows = computed(() => capabilityRows.value.filter(row => row.management_kind === 'builtin').map(row => catalogRow(row, 'builtin')))
+const systemCapabilityRows = computed(() => capabilityRows.value.filter(row => row.management_kind === 'format_plugin' && row.origin === 'system').map(row => catalogRow(row, 'system')))
 const normalizedSearch = computed(() => search.value.trim().toLowerCase())
 function matchesSearch(row) {
   if (!normalizedSearch.value) return true
   const values = [
-    row?.format_id,
-    row?.plugin_id,
-    row?.release_version,
-    row?.descriptor?.i18n_key,
-    row?.descriptor?.format,
-    ...(Array.isArray(row?.descriptor?.identification?.extensions) ? row.descriptor.identification.extensions : []),
-    ...(Array.isArray(row?.extensions) ? row.extensions : []),
-    ...(Array.isArray(row?.runtime_capabilities) ? row.runtime_capabilities : [])
+    row.format_id, row.descriptor.id, row.release_version, row.dataType, shapeLabel(row),
+    ...(row.layouts || []), ...(row.extensions || []), ...(row.runtime_capabilities || []),
+    ...(row.runtime_capabilities || []).map(runtimeCapabilityLabel)
   ]
   return values.some(value => String(value || '').toLowerCase().includes(normalizedSearch.value))
 }
 const builtinSearchRows = computed(() => builtinRows.value.filter(matchesSearch))
 const systemSearchRows = computed(() => systemCapabilityRows.value.filter(matchesSearch))
-const visibleTotal = computed(() => builtinSearchRows.value.length + systemSearchRows.value.length + total.value)
-const runtimeAvailableCount = computed(() => systemCapabilityRows.value.filter(row => row.runtime_available).length)
-const availableFormatCount = computed(() => builtinRows.value.length + runtimeAvailableCount.value)
-const enabledCount = computed(() => rows.value.filter(row => row.selected && row.available).length)
 const capabilityFilterOptions = computed(() => [...new Set(systemCapabilityRows.value.flatMap(row => Array.isArray(row.runtime_capabilities) ? row.runtime_capabilities : []))].sort())
 const filteredCapabilityRows = computed(() => systemSearchRows.value.filter(row => {
   const matchesCapability = !capabilityFilter.value || (Array.isArray(row.runtime_capabilities) && row.runtime_capabilities.includes(capabilityFilter.value))
@@ -443,12 +289,31 @@ const filteredCapabilityRows = computed(() => systemSearchRows.value.filter(row 
   return matchesCapability && matchesRuntime
 }))
 const hasCapabilityFilters = computed(() => !!capabilityFilter.value || runtimeFilter.value !== 'all')
-const capabilityDetailsTitle = computed(() => selectedCapability.value
-  ? t('system.formatPlugins.detailsTitle', { format: selectedCapability.value.format_id })
-  : t('system.formatPlugins.details'))
-const releaseDetailsTitle = computed(() => selectedRelease.value
-  ? t('system.formatPlugins.releaseDetailsTitle', { format: selectedRelease.value.format_id })
-  : t('system.formatPlugins.details'))
+function localTab(name, title, hint, items) {
+  const { page, size } = pagination[name]
+  return { name, title, hint, total: items.length, pagination: pagination[name], items: items.slice((page - 1) * size, page * size) }
+}
+const tabs = computed(() => [
+  localTab('builtin', t('system.formatPlugins.builtinTitle'), t('system.formatPlugins.builtinHint'), builtinSearchRows.value),
+  localTab('system', t('system.formatPlugins.systemPluginTitle'), t('system.formatPlugins.systemPluginHint', { online: systemSearchRows.value.filter(row => row.runtime_available).length }), filteredCapabilityRows.value),
+  {
+    name: 'external', title: t('system.formatPlugins.externalTitle'),
+    hint: platform.value ? t('system.formatPlugins.externalHint')
+      : t('system.formatPlugins.tenantHint', { enabled: rows.value.filter(row => row.selected && row.available).length }),
+    total: total.value, pagination: pagination.external, items: rows.value
+  }
+])
+const visibleTotal = computed(() => tabs.value.reduce((sum, tab) => sum + tab.total, 0))
+const selectedCategory = computed(() => tabs.value.find(tab => tab.name === selected.value?.kind)?.title)
+const detailsTitle = computed(() => selected.value ? t('system.formatPlugins.detailsTitle', { format: selected.value.format_id }) : '')
+function extensions(row) {
+  return row.extensions?.join(', ') || '—'
+}
+function shapeLabel(row) {
+  const type = row.dataType && t(`system.formatPlugins.types.${row.dataType}`, row.dataType)
+  const layouts = row.layouts?.map(layout => t(`system.formatPlugins.layoutNames.${layout}`, layout))
+  return [type, layouts?.join(' / ')].filter(Boolean).join(' · ') || '—'
+}
 
 let read
 let requestID = 0
@@ -465,7 +330,7 @@ async function loadList() {
   loading.value = true
   listError.value = ''
   try {
-    const params = { page: page.value, page_size: pageSize.value, ...(search.value ? { search: search.value } : {}) }
+    const params = { page: pagination.external.page, page_size: pagination.external.size, ...(search.value ? { search: search.value } : {}) }
     const response = await (platform.value ? formatPluginsAPI.listReleases : formatPluginsAPI.listChoices)(params, request.signal)
     const capabilityResponse = await (platform.value
       ? formatPluginsAPI.listPlatformCapabilities(request.signal)
@@ -475,9 +340,19 @@ async function loadList() {
     if (!Array.isArray(capabilityResponse)) throw new Error('invalid_response')
     total.value = response.total
     capabilityRows.value = capabilityResponse
-    const last = Math.max(1, Number.isInteger(response.total_pages) ? response.total_pages : Math.ceil(response.total / pageSize.value))
-    if (page.value > last) page.value = last
-    else rows.value = response.data
+    const last = Math.max(1, Number.isInteger(response.total_pages) ? response.total_pages : Math.ceil(response.total / pagination.external.size))
+    if (pagination.external.page > last) {
+      pagination.external.page = last
+      return
+    }
+    // The only approved external protocol is addp.format.table/v1. A saved
+    // selection may outlive its deployment, in which case no version is known.
+    rows.value = response.data.map(row => ({
+      ...row, kind: 'external', runtime_required: true,
+      dataType: row.release_version ? 'table' : undefined,
+      layouts: row.release_version ? ['single'] : [],
+      runtime_capabilities: row.release_version ? ['external_read'] : []
+    }))
   } catch (error) {
     if (!request.signal.aborted && ticket === requestID) listError.value = message(error)
   } finally {
@@ -499,24 +374,36 @@ watch(scope, () => {
   activeTab.value = 'builtin'
   capabilityFilter.value = ''
   runtimeFilter.value = 'all'
-  pageSize.value = 20
-  if (page.value !== 1) page.value = 1
-  else loadList()
-}, { immediate: true })
-watch([page, pageSize, search], loadList)
+  detailsOpen.value = false
+  selected.value = null
+  for (const state of Object.values(pagination)) Object.assign(state, { page: 1, size: 20 })
+})
+watch([scope, () => pagination.external.page, () => pagination.external.size, search], loadList, { immediate: true })
+watch([builtinSearchRows, filteredCapabilityRows], ([builtin, system]) => {
+  for (const [name, items] of Object.entries({ builtin, system })) {
+    const state = pagination[name]
+    state.page = Math.min(state.page, Math.max(1, Math.ceil(items.length / state.size)))
+  }
+})
+watch([capabilityFilter, runtimeFilter], () => { pagination.system.page = 1 })
+watch(search, () => {
+  pagination.builtin.page = 1
+  pagination.system.page = 1
+})
 onBeforeUnmount(() => read?.abort())
 
 function submitSearch() {
   const next = searchDraft.value.trim()
-  if (next === search.value && page.value === 1) return loadList()
+  if (next === search.value && pagination.external.page === 1) return loadList()
   search.value = next
-  page.value = 1
+  pagination.external.page = 1
 }
 function resetSearch() {
   searchDraft.value = ''
-  if (!search.value && page.value === 1) return
+  resetCapabilityFilters()
+  pagination.builtin.page = pagination.system.page = 1
   search.value = ''
-  page.value = 1
+  pagination.external.page = 1
 }
 function resetCapabilityFilters() {
   capabilityFilter.value = ''
@@ -526,7 +413,15 @@ function rowKey(row) {
   return [row.format_id, row.plugin_id, row.release_version, row.engine_id || ''].join('/')
 }
 
+function stateType(row) {
+  const state = rowState(row)
+  if (['approved', 'enabled', 'hostOnline', 'available'].includes(state)) return 'success'
+  if (['registered', 'withdrawn'].includes(state)) return 'info'
+  return 'warning'
+}
 function rowState(row) {
+  if (row.kind === 'builtin') return 'registered'
+  if (row.kind === 'system') return row.runtime_available ? 'hostOnline' : 'unavailable'
   if (platform.value) {
     if (!row.approved) return 'withdrawn'
     return row.runtime_available ? 'approved' : 'approvedUnavailable'
@@ -545,7 +440,8 @@ function runtimeLabel(row) {
   return runtimeState(row.runtime_status)
 }
 function runtimeHostName(row) {
-  const host = row.runtime_hosts?.[0]
+  if (row.kind === 'builtin') return t('system.formatPlugins.notRequired')
+  const host = row.runtime_hosts?.find(item => item.available) || row.runtime_hosts?.[0]
   if (host?.engine_name) return `${host.engine_name}${host.engine_id ? ` (#${host.engine_id})` : ''}`
   if (row.engine_name) return `${row.engine_name}${row.engine_id ? ` (#${row.engine_id})` : ''}`
   return t('system.formatPlugins.noRuntimeHost')
@@ -553,13 +449,9 @@ function runtimeHostName(row) {
 function runtimeCapabilityLabel(value) {
   return t(`system.formatPlugins.runtimeCapabilities.${value}`, value)
 }
-function openCapabilityDetails(row) {
-  selectedCapability.value = row
-  capabilityDetailsOpen.value = true
-}
-function openReleaseDetails(row) {
-  selectedRelease.value = row
-  releaseDetailsOpen.value = true
+function openDetails(row) {
+  selected.value = row
+  detailsOpen.value = true
 }
 
 async function confirmChange(row) {
@@ -634,6 +526,7 @@ async function submitApproval() {
     })
     if (targetScope === scope.value) {
       approvalOpen.value = false
+      activeTab.value = 'external'
       ElMessage.success(t('system.formatPlugins.saved'))
       await loadList()
     }
@@ -650,6 +543,7 @@ async function submitApproval() {
   display: grid;
   gap: 18px;
   min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   max-width: 1480px;
   padding-bottom: 24px;
 }
@@ -665,13 +559,6 @@ async function submitApproval() {
   display: grid;
   gap: 6px;
 }
-.format-plugins__eyebrow {
-  color: var(--el-color-primary);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: .04em;
-  text-transform: uppercase;
-}
 .format-plugins__header h2 {
   margin: 0;
   color: var(--addp-text-primary);
@@ -679,7 +566,7 @@ async function submitApproval() {
   line-height: 1.2;
 }
 .format-plugins__heading p,
-.format-plugins__section-header p {
+.format-plugins__toolbar p {
   margin: 0;
   color: var(--el-text-color-secondary);
   font-size: 13px;
@@ -708,67 +595,15 @@ async function submitApproval() {
   color: var(--el-text-color-secondary);
   font-size: 13px;
 }
-.format-plugins__overview {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-}
-.format-plugins__stat-card {
-  position: relative;
-  display: grid;
-  gap: 5px;
-  overflow: hidden;
-  min-height: 106px;
-  padding: 16px 18px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 12px;
-  background: var(--el-bg-color-overlay);
-}
-.format-plugins__stat-card::after {
-  position: absolute;
-  right: -22px;
-  bottom: -28px;
-  width: 92px;
-  height: 92px;
-  border-radius: 50%;
-  background: currentColor;
-  opacity: .08;
-  content: '';
-}
-.format-plugins__stat-card--blue { color: var(--el-color-primary); }
-.format-plugins__stat-card--green { color: var(--el-color-success); }
-.format-plugins__stat-card--purple { color: #9b7df6; }
-.format-plugins__stat-card--orange { color: var(--el-color-warning); }
-.format-plugins__stat-label {
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
-}
-.format-plugins__stat-card strong {
-  color: var(--addp-text-primary);
-  font-size: 26px;
-  line-height: 1;
-}
-.format-plugins__stat-card small {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-}
-.format-plugins__panel {
-  display: grid;
-  gap: 14px;
-  min-width: 0;
-  padding: 18px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 12px;
-  background: var(--el-bg-color-overlay);
-}
 .format-plugins__tabs {
   min-width: 0;
+  padding: 0 18px 18px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 12px;
+  background: var(--el-bg-color-overlay);
 }
 .format-plugins__tabs :deep(.el-tabs__header) {
   margin: 0 0 12px;
-}
-.format-plugins__tabs :deep(.el-tabs__nav-wrap) {
-  padding: 0 8px;
 }
 .format-plugins__tabs :deep(.el-tabs__item) {
   height: 44px;
@@ -784,110 +619,71 @@ async function submitApproval() {
   align-items: center;
   gap: 8px;
 }
-.format-plugins__builtin-table :deep(.el-table__cell) {
-  padding: 9px 0;
+.format-plugins__count {
+  padding: 0 7px;
+  border-radius: 10px;
+  background: var(--el-fill-color);
+  font-size: 12px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
 }
-.format-plugins__builtin-table :deep(.el-table__header-wrapper th) {
-  background: var(--el-fill-color-light);
+.format-plugins__tabs :deep(.is-active) .format-plugins__count {
+  background: var(--el-color-primary-light-9);
 }
-.format-plugins__section-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 14px;
+.format-plugins__panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
 }
-.format-plugins__section-header h3 {
-  margin: 0 0 4px;
-  color: var(--addp-text-primary);
-  font-size: 17px;
-}
-.format-plugins__capability-toolbar {
+.format-plugins__toolbar,
+.format-plugins__filters-inline {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 9px;
-  background: var(--el-fill-color-lighter);
+  min-height: 26px;
+}
+.format-plugins__toolbar {
+  justify-content: space-between;
 }
 .format-plugins__capability-filter {
-  width: 180px;
+  width: 155px;
 }
-.format-plugins__capability-count {
-  margin-left: auto;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-}
-.format-plugins__capability-grid {
+.format-plugins__identity {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  min-height: 110px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  line-height: 20px;
 }
-.format-plugins__capability-card {
-  display: grid;
-  gap: 11px;
-  min-width: 0;
-  padding: 14px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 10px;
-  background: var(--el-fill-color-lighter);
-  transition: border-color .18s ease, transform .18s ease;
-}
-.format-plugins__capability-card:hover {
-  border-color: var(--el-color-primary-light-5);
-  transform: translateY(-1px);
-}
-.format-plugins__capability-top {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
-.format-plugins__capability-top > div {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-}
-.format-plugins__capability-top code {
-  color: var(--addp-text-primary);
-  font-size: 15px;
-  font-weight: 700;
-}
-.format-plugins__capability-top span {
+.format-plugins__identity > strong,
+.format-plugins__identity > span {
   overflow: hidden;
-  color: var(--el-text-color-secondary);
-  font-size: 11px;
+  text-overflow: ellipsis;
+}
+.format-plugins__identity small {
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.format-plugins__capability-label {
-  color: var(--el-text-color-secondary);
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
 }
 .format-plugins__capability-tags {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
-  min-height: 24px;
-}
-.format-plugins__capability-host {
-  display: flex;
   align-items: center;
-  gap: 7px;
-  padding-top: 8px;
-  border-top: 1px solid var(--el-border-color-lighter);
-  color: var(--el-text-color-regular);
-  font-size: 12px;
 }
-.format-plugins__details-button {
-  justify-self: start;
-  padding: 0;
-  color: var(--el-color-primary);
-  font-size: 12px;
+.format-plugins__row-actions :deep(.el-button + .el-button),
+.format-plugins__filters :deep(.el-button + .el-button),
+.format-plugins__actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+.format-plugins__table :deep(.format-plugins__state .el-tag) {
+  height: auto;
+  min-height: 20px;
+  white-space: normal;
+  line-height: 1.4;
+}
+.format-plugins__table :deep(.el-table__body td) {
+  height: 61px;
 }
 .format-plugins__row-actions {
   display: flex;
@@ -902,21 +698,7 @@ async function submitApproval() {
   gap: 16px;
   padding-bottom: 16px;
   border-bottom: 1px solid var(--el-border-color-lighter);
-}
-.format-plugins__detail-hero code {
-  color: var(--addp-text-primary);
-  font-size: 19px;
-  font-weight: 700;
-}
-.format-plugins__detail-hero p,
-.format-plugins__detail-hint {
-  margin: 6px 0 0;
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
-  line-height: 1.6;
-}
-.format-plugins__detail-hint {
-  margin: 16px 0 20px;
+  margin-bottom: 16px;
 }
 .format-plugins__detail-section {
   display: grid;
@@ -946,41 +728,26 @@ async function submitApproval() {
   display: grid;
   gap: 3px;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .format-plugins__detail-host small {
   color: var(--el-text-color-secondary);
   font-size: 12px;
 }
-.format-plugins__host-dot {
-  width: 7px;
-  height: 7px;
-  flex: 0 0 7px;
-  border-radius: 50%;
-  background: var(--el-color-success);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--el-color-success) 16%, transparent);
-}
-.format-plugins__host-dot.is-offline {
-  background: var(--el-color-warning);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--el-color-warning) 16%, transparent);
-}
-.format-plugins__plugin-cell {
-  display: grid;
-  gap: 2px;
-}
-.format-plugins__plugin-cell small,
 .format-plugins__muted {
   color: var(--el-text-color-secondary);
   font-size: 12px;
 }
-.format-plugins__release-table :deep(.el-table__cell) {
-  padding: 11px 0;
+.format-plugins__table :deep(.el-table__cell) {
+  padding: 9px 0;
 }
-.format-plugins__release-table :deep(.el-table__header-wrapper th) {
+.format-plugins__table :deep(.el-table__header-wrapper th) {
   background: var(--el-fill-color-light);
 }
 .format-plugins__pagination {
   justify-content: flex-end;
-  margin-top: 2px;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 .format-plugins__engine-select {
   width: min(560px, 100%);
@@ -990,22 +757,13 @@ async function submitApproval() {
   color: var(--el-text-color-secondary);
   font-size: 13px;
 }
-@media (max-width: 1120px) {
-  .format-plugins__overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .format-plugins__capability-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
 @media (max-width: 680px) {
   .format-plugins__header { gap: 12px; }
   .format-plugins__header h2 { font-size: 24px; }
   .format-plugins__filters { align-items: stretch; }
   .format-plugins__search { width: 100%; }
   .format-plugins__result-count { width: 100%; margin-left: 0; }
-  .format-plugins__capability-toolbar { align-items: stretch; }
-  .format-plugins__capability-filter { width: 100%; }
-  .format-plugins__capability-count { width: 100%; margin-left: 0; }
-  .format-plugins__overview,
-  .format-plugins__capability-grid { grid-template-columns: 1fr; }
-  .format-plugins__panel { padding: 14px; }
-  .format-plugins__section-header { align-items: flex-start; flex-direction: column; }
+  .format-plugins__tabs { padding: 0 10px 12px; }
+  .format-plugins__filters-inline, .format-plugins__capability-filter { width: 100%; }
 }
 </style>

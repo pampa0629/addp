@@ -20,7 +20,7 @@ const release = {
   runtime_hosts: [{ engine_id: 6, engine_name: 'GeoPython', status: 'online', available: true }]
 }
 
-async function fixture(page, scope, permissions, initialChoice) {
+async function fixture(page, scope, permissions, initialChoice, extraCatalog = [], extraChoices = []) {
   await mockHostNodesAPI(page, { scope, permissions })
   await page.route('**/api/v1/system/auth/context', route => route.fulfill({
     json: {
@@ -29,11 +29,12 @@ async function fixture(page, scope, permissions, initialChoice) {
       authorization: { role_assignments: [{ scope: { type: scope, ...(scope === 'tenant' ? { tenant_id: '3' } : {}) }, permissions }] }
     }
   }))
-  let choice = { ...release, engine_id: 6, engine_name: 'GeoPython', ...initialChoice }
+  const { runtime_hosts, ...tenantRelease } = release
+  let choice = { ...tenantRelease, engine_id: 6, engine_name: 'GeoPython', ...initialChoice }
   let platformRelease = null
   const capability = {
-    format_id: formatID,
-    descriptor: { i18n_key: 'formats.well_log_las' },
+    format_id: 'feather',
+    descriptor: { id: 'builtin-feather', data_type: 'table', layouts: ['single'], identification: { extensions: ['.feather', '.arrow'] } },
     runtime_bound: true,
     runtime_capabilities: ['table'],
     runtime_status: 'available',
@@ -43,16 +44,16 @@ async function fixture(page, scope, permissions, initialChoice) {
   }
   const builtinCapability = {
     format_id: 'csv',
-    descriptor: { i18n_key: 'formats.csv', data_type: 'table', layouts: ['single'] },
+    descriptor: { id: 'builtin-csv', identification: { extensions: ['.csv'] }, data_type: 'table', layouts: ['single'] },
     origin: 'system',
     management_kind: 'builtin',
     runtime_required: false,
     registration_scope: 'core',
     runtime_bound: false,
-    runtime_capabilities: ['table'],
+    runtime_capabilities: [],
     runtime_status: 'not_required',
     runtime_available: true,
-    runtime_hosts: [],
+    runtime_hosts,
     external_table_override: false
   }
   capability.origin = 'system'
@@ -69,7 +70,7 @@ async function fixture(page, scope, permissions, initialChoice) {
       return route.fulfill({ json: [{ id: 6, name: 'GeoPython', connection_status: 'online' }] })
     }
     if (url.pathname.endsWith('/format-releases/capabilities') || url.pathname.endsWith('/format-activations/capabilities')) {
-      return route.fulfill({ json: [builtinCapability, capability] })
+      return route.fulfill({ json: [builtinCapability, capability, ...extraCatalog] })
     }
     if (url.pathname.startsWith(tenantEndpoint)) {
       if (method === 'PUT') choice = { ...choice, selected: true }
@@ -79,8 +80,17 @@ async function fixture(page, scope, permissions, initialChoice) {
       if (method === 'DELETE') platformRelease = { ...release, approved: false }
     }
     if (method !== 'GET') return route.fulfill({ status: 204 })
-    const data = url.pathname === tenantEndpoint ? [choice] : (platformRelease ? [platformRelease] : [])
-    return route.fulfill({ json: { data, total: data.length, page: 1, page_size: 20, total_pages: Math.ceil(data.length / 20) } })
+    const query = (url.searchParams.get('search') || '').toLowerCase()
+    const records = url.pathname === tenantEndpoint ? [choice, ...extraChoices] : [platformRelease]
+    const data = records.filter(row =>
+      row && [row.format_id, row.plugin_id, row.release_version].some(value => value.toLowerCase().includes(query))
+    )
+    const current = Number(url.searchParams.get('page') || 1)
+    const size = Number(url.searchParams.get('page_size') || 20)
+    return route.fulfill({ json: {
+      data: data.slice((current - 1) * size, current * size), total: data.length,
+      page: current, page_size: size, total_pages: Math.ceil(data.length / size)
+    } })
   })
   return requests
 }
@@ -90,24 +100,24 @@ test('tenant can pause an unavailable saved choice and start a current deploymen
   await page.goto(path)
   await expect(page.getByRole('heading', { name: '格式插件', exact: true })).toBeVisible()
   await expect(page.getByRole('tab', { name: /内置格式/ })).toBeVisible()
-  await page.getByRole('tab', { name: /系统格式插件/ }).click()
-  await expect(page.locator('section[aria-labelledby="system-format-plugins-title"]').getByText('能力范围', { exact: true })).toBeVisible()
+  await page.getByRole('tab', { name: /系统插件/ }).click()
+  await expect(page.getByRole('region', { name: '系统插件', exact: true }).getByText('能力范围', { exact: true })).toBeVisible()
   await page.getByRole('tab', { name: /内置格式/ }).click()
-  await expect(page.locator('section[aria-labelledby="builtin-formats-title"]').getByText('csv', { exact: true })).toBeVisible()
-  await page.getByRole('tab', { name: /系统格式插件/ }).click()
-  await expect(page.locator('section[aria-labelledby="system-format-plugins-title"]').getByText('GeoPython (#6)', { exact: true })).toBeVisible()
-  await page.locator('section[aria-labelledby="system-format-plugins-title"]').getByRole('button', { name: '查看详情', exact: true }).click()
+  await expect(page.getByRole('region', { name: '内置格式', exact: true }).getByText('csv', { exact: true })).toBeVisible()
+  await page.getByRole('tab', { name: /系统插件/ }).click()
+  await expect(page.getByRole('region', { name: '系统插件', exact: true }).getByText('GeoPython (#6)', { exact: true })).toBeVisible()
+  await page.getByRole('region', { name: '系统插件', exact: true }).getByRole('button', { name: '查看详情', exact: true }).click()
   const details = page.locator('.el-drawer').filter({ visible: true })
-  await expect(details.getByText('Runtime 能力详情 · well_log_las', { exact: true })).toBeVisible()
-  await expect(details.getByText('单文件表格', { exact: true })).toBeVisible()
+  await expect(details.getByText('格式详情 · feather', { exact: true })).toBeVisible()
+  await expect(details.getByText('表格读取', { exact: true })).toBeVisible()
   await expect(details.getByText('GeoPython (#6)', { exact: true })).toBeVisible()
   await details.getByRole('button', { name: '关闭此对话框' }).click()
-  await page.getByRole('tab', { name: /用户 \/ 第三方格式插件/ }).click()
+  await page.getByRole('tab', { name: /用户插件/ }).click()
   await expect(page.getByText('已选择，暂不可用')).toBeVisible()
   await expect(page.getByText('.las', { exact: true })).toBeVisible()
-  await page.locator('section[aria-labelledby="external-formats-title"]').getByRole('button', { name: '查看详情', exact: true }).click()
+  await page.getByRole('region', { name: '用户插件', exact: true }).getByRole('button', { name: '查看详情', exact: true }).click()
   const releaseDetails = page.locator('.el-drawer').filter({ visible: true })
-  await expect(releaseDetails.getByText('插件发布详情 · well_log_las', { exact: true })).toBeVisible()
+  await expect(releaseDetails.getByText('格式详情 · well_log_las', { exact: true })).toBeVisible()
   await expect(releaseDetails.getByText(pluginID, { exact: true })).toBeVisible()
   await expect(releaseDetails.getByText('.las', { exact: true })).toBeVisible()
   await releaseDetails.getByRole('button', { name: '关闭此对话框' }).click()
@@ -117,7 +127,7 @@ test('tenant can pause an unavailable saved choice and start a current deploymen
   await expect(page.getByText('可启用', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: '启动', exact: true }).click()
   await page.getByRole('dialog').getByRole('button', { name: '启动', exact: true }).click()
-  await expect(page.locator('section[aria-labelledby="external-formats-title"]').getByText('已启用', { exact: true })).toBeVisible()
+  await expect(page.getByRole('region', { name: '用户插件', exact: true }).getByText('已启用', { exact: true })).toBeVisible()
   expect(requests.filter(item => item.method !== 'GET')).toEqual([
     { method: 'DELETE', path: `${tenantEndpoint}/${formatID}`, query: {}, body: null },
     { method: 'PUT', path: `${tenantEndpoint}/${formatID}`, query: {}, body: { engine_id: 6, plugin_id: pluginID } }
@@ -131,7 +141,7 @@ test('format plugin list searches by plugin identity', async ({ page }) => {
   const search = page.getByLabel('搜索格式、插件或版本')
   await search.fill('well-log')
   await page.getByRole('button', { name: '搜索', exact: true }).click()
-  await page.getByRole('tab', { name: /用户 \/ 第三方格式插件/ }).click()
+  await page.getByRole('tab', { name: /用户插件/ }).click()
   await expect(page.getByText(pluginID)).toBeVisible()
   expect(requests.some(item => item.method === 'GET' && item.query.search === 'well-log')).toBe(true)
 })
@@ -142,22 +152,116 @@ test('unified search filters every format tab', async ({ page }) => {
   const search = page.getByLabel('搜索格式、插件或版本')
   await search.fill('well-log')
   await page.getByRole('button', { name: '搜索', exact: true }).click()
-  await page.getByRole('tab', { name: /用户 \/ 第三方格式插件/ }).click()
+  await page.getByRole('tab', { name: /用户插件/ }).click()
   await expect(page.getByText(pluginID, { exact: true })).toBeVisible()
   await page.getByRole('tab', { name: /内置格式/ }).click()
-  await expect(page.locator('section[aria-labelledby="builtin-formats-title"]').getByText('csv', { exact: true })).toHaveCount(0)
-  await page.getByRole('tab', { name: /系统格式插件/ }).click()
-  await expect(page.locator('section[aria-labelledby="system-format-plugins-title"]').getByText(formatID, { exact: true })).toHaveCount(0)
+  await expect(page.getByRole('region', { name: '内置格式', exact: true }).getByText('csv', { exact: true })).toHaveCount(0)
+  await page.getByRole('tab', { name: /系统插件/ }).click()
+  await expect(page.getByRole('region', { name: '系统插件', exact: true }).getByText(formatID, { exact: true })).toHaveCount(0)
 })
 
-test('runtime-bound formats can be narrowed by capability', async ({ page }) => {
+test('all tabs share the same columns, format details and action placement', async ({ page }) => {
+  await fixture(page, 'tenant', ['system.format_activation.update'], { selected: true, available: true })
+  await page.goto(path)
+  let firstLayout
+  for (const [name, id, extensions, runtime, state] of [
+    ['内置格式', 'csv', '.csv', 'ADDP 核心', '已登记'],
+    ['系统插件', 'feather', '.feather, .arrow', 'GeoPython (#6)', '宿主在线'],
+    ['用户插件', formatID, '.las', 'GeoPython (#6)', '已启用']
+  ]) {
+    await page.getByRole('tab', { name }).click()
+    const panel = page.getByRole('tabpanel')
+    await expect(panel.getByRole('columnheader')).toHaveText(['格式 ID', '扩展名', '能力范围', '运行环境', '状态', '操作'])
+    const row = panel.getByRole('row').filter({ has: page.getByText(id, { exact: true }) })
+    for (const text of [extensions, '表格 · 单文件', runtime, state]) {
+      await expect(row.getByText(text, { exact: true })).toBeVisible()
+    }
+    await expect(row.getByRole('button', { name: /启动|暂停|撤回/ })).toHaveCount(name === '用户插件' ? 1 : 0)
+    const measure = () => row.getByRole('cell').evaluateAll(cells => cells.map(cell => {
+      const { x, width, height } = cell.getBoundingClientRect()
+      return [x, width, height]
+    }))
+    firstLayout ??= await measure()
+    expect(firstLayout).toHaveLength(6)
+    await expect.poll(measure).toEqual(firstLayout)
+    await row.getByRole('button', { name: '查看详情' }).click()
+    const drawer = page.getByRole('dialog')
+    await expect(drawer.getByText('格式详情 · ' + id)).toBeVisible()
+    await expect(drawer.getByText(extensions, { exact: true })).toBeVisible()
+    await expect(drawer.getByText(runtime, { exact: true })).toBeVisible()
+    if (name === '内置格式') await expect(drawer.getByText(/GeoPython/)).toHaveCount(0)
+    await drawer.getByRole('button', { name: '关闭此对话框' }).click()
+    await expect(drawer).toBeHidden()
+  }
+})
+
+test('local pagination survives tab switches and search resets the page', async ({ page }) => {
+  const extra = Array.from({ length: 20 }, (_, index) => ({
+    format_id: 'item_' + index, management_kind: 'builtin', descriptor: { data_type: 'media', layouts: ['single'] }
+  }))
+  const requests = await fixture(page, 'tenant', ['system.format_activation.update'], {}, extra)
+  await page.goto(path)
+  const panel = page.getByRole('tabpanel')
+  await panel.locator('.btn-next').click()
+  await expect(panel.getByText('item_19')).toBeVisible()
+  await page.getByRole('tab', { name: /系统插件/ }).click()
+  await expect(panel.getByText('feather', { exact: true })).toBeVisible()
+  await page.getByRole('tab', { name: /内置格式/ }).click()
+  await expect(panel.getByText('item_19')).toBeVisible()
+  expect(requests.filter(item => item.path === tenantEndpoint)).toHaveLength(1)
+  await page.getByLabel('搜索格式、插件或版本').fill('CSV')
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await expect(panel.getByText('csv', { exact: true })).toBeVisible()
+  await expect(page.getByText('共匹配 1 条格式记录')).toBeVisible()
+  await expect(panel.getByText('item_19')).toHaveCount(0)
+})
+
+test('user plugins keep server pagination and reset to the first search page', async ({ page }) => {
+  const choices = Array.from({ length: 20 }, (_, index) => ({
+    ...release, format_id: 'custom_' + index, engine_id: 6, engine_name: 'GeoPython'
+  }))
+  const requests = await fixture(page, 'tenant', ['system.format_activation.update'], {}, [], choices)
+  await page.goto(path)
+  await page.getByRole('tab', { name: /用户插件/ }).click()
+  const panel = page.getByRole('tabpanel')
+  await panel.locator('.btn-next').click()
+  await expect(panel.getByText('custom_19', { exact: true })).toBeVisible()
+  await page.getByRole('tab', { name: /内置格式/ }).click()
+  await page.getByRole('tab', { name: /用户插件/ }).click()
+  await expect(panel.getByText('custom_19', { exact: true })).toBeVisible()
+  await page.getByLabel('搜索格式、插件或版本').fill(formatID)
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await expect(panel.getByText(formatID, { exact: true })).toBeVisible()
+  expect(requests.filter(item => item.path === tenantEndpoint).map(item => item.query.page)).toEqual(['1', '2', '1'])
+})
+
+test('system plugin without a host stays listed and cannot be activated', async ({ page }) => {
+  await fixture(page, 'tenant', ['system.format_activation.update'], {}, [{
+    format_id: 'netcdf', origin: 'system', management_kind: 'format_plugin', runtime_required: true,
+    descriptor: { id: 'builtin-netcdf', data_type: 'container', layouts: ['single'] },
+    runtime_hosts: [], runtime_available: false, runtime_status: 'unavailable', runtime_capabilities: ['container_slice']
+  }])
+  await page.goto(path)
+  await page.getByRole('tab', { name: /系统插件/ }).click()
+  const panel = page.getByRole('tabpanel')
+  await panel.getByText('全部 Runtime 状态').click()
+  await page.getByRole('option', { name: '暂不可用' }).click()
+  const row = panel.getByRole('row').filter({ hasText: 'netcdf' })
+  await expect(row.getByText('暂无可用宿主')).toBeVisible()
+  await expect(row.getByText('暂不可用')).toBeVisible()
+  await expect(row.getByRole('button')).toHaveCount(1)
+  await expect(row.getByRole('button', { name: '查看详情' })).toBeVisible()
+  await expect(panel.getByText('feather', { exact: true })).toHaveCount(0)
+})
+
+test('system plugins can be narrowed by capability', async ({ page }) => {
   await fixture(page, 'tenant', ['system.format_activation.update'])
   await page.goto(path)
-  await page.getByRole('tab', { name: /系统格式插件/ }).click()
+  await page.getByRole('tab', { name: /系统插件/ }).click()
   await expect(page.getByText('显示 1 / 1 个格式', { exact: true })).toBeVisible()
   const capabilityFilters = page.getByRole('group', { name: 'Runtime 格式筛选' })
   await capabilityFilters.getByText('按能力筛选', { exact: true }).click()
-  await page.getByRole('option', { name: '单文件表格', exact: true }).click()
+  await page.getByRole('option', { name: '表格读取', exact: true }).click()
   await expect(page.getByText('显示 1 / 1 个格式', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: '重置', exact: true }).last().click()
   await expect(capabilityFilters.getByRole('combobox').first()).toBeVisible()
@@ -167,7 +271,7 @@ test('platform approval submits the verified image digest and withdrawal uses th
   const requests = await fixture(page, 'platform', ['system.format_release.update'])
   const manifest = { protocol: 'addp.format.table/v1', descriptor: { id: pluginID, version: release.release_version, format: formatID } }
   await page.goto(path)
-  await page.getByRole('tab', { name: /用户 \/ 第三方格式插件/ }).click()
+  await page.getByRole('tab', { name: /用户插件/ }).click()
   await page.getByRole('button', { name: '核准发布' }).click()
   const dialog = page.getByRole('dialog')
   await dialog.locator('.el-select').click()
