@@ -36,16 +36,19 @@ Polaris、专用 PostgreSQL 和 MinIO 使用 ARM64 镜像及持久卷，重启�
 
 Polaris/专用 PostgreSQL 使用 `unless-stopped`。显式停止后不假定自动恢复，按启动入口恢复并读取原 warehouse；旧默认恢复路径已停用。
 
-### 本轮 IS NULL 本机联验（普通账号边界）
+### 本机 IS NULL 联验（普通账号）
 
 | 项目 | 结果 | 证据与缺口 |
 |---|---|---|
-| 服务版本 | 已核对 | 五个 ADDP 服务均为 `a570a4ecf71958d20429fca42528c1aa87eea6e4`，全部 `ready`，Gateway 注册快照为 `ready`，Manager、Meta、Develop 已注册。Polaris/MinIO 保持健康。 |
+| 服务版本 | 已核对 | 2027-01-01 北京时间 19:12:21、19:12:30 两次回读，Gateway、System、Manager、Meta、Develop 均为固定验收版 `289500d67a449badbe10c611178b932aaa786dd5` 且 `ready`。Gateway 注册快照为 `ready`，Manager、Meta、Develop 均为 `registered`。 |
 | Polaris/MinIO 样表 | 已核对 | `science/projection_sample` 为三列 `station`、`reading`、`quality`，3 条记录，表 UUID `4dba380d-9013-42c9-b3ff-3efa16589c96`；`science/observations` 为单列 41 行，UUID `c49115b7-9523-410a-b92a-405b4910d4c9`。 |
 | Meta 扫描 | 已通过 | `science` 深扫成功，执行 UUID `9d867480-80f9-4fe2-915b-c323d8fc4fa3`，状态 success，100%，耗时 833ms。 |
-| System 精确授权 | 已通过 | System 为 `ADDP 权限验收账号` 对 `science/observations` 签发精确 DataItem `read` Grant，长期有效直到撤销，原因为本机 IS NULL 预览联验。 |
-| Manager、DuckDB、Spark 普通账号读取 | 待补 | 统一换载后仍只有管理员会话，普通验收账号没有可复用的浏览器会话或本机标准夹具令牌，不能提取或重置凭据。管理员页面隐藏 Iceberg 是无该账号 Grant 时的预期结果。未把管理员页面、历史 Hosted 或本机 Polaris API 读回冒充普通账号内容验收。 |
-| IS NULL、空结果、撤权后 403 | 未执行 | 依赖普通账号登录和 Console 读取链路。下一步应在获得既有普通账号会话后，先复验 Manager，再分别通过 Develop Console 运行 DuckDB/Spark `IS NULL` 与空结果查询，撤销同一 DataItem Grant 后验证原游标和新交付返回 HTTP 403，最后按原授权恢复或清理临时 Grant。 |
+| System 精确授权 | 已核对 | 在 `5985be060a` 的 Console 复核，`ADDP 权限验收账号` 对 `science/observations` 的精确 DataItem `read` 仍有效，直至撤销。该授权不覆盖 `science/projection_sample`。 |
+| Manager 原游标 | 待验 | 普通账号预览 `observations`，保留首屏游标，撤销该表授权后用原游标翻页，要求 HTTP 403 且无数据。 |
+| DuckDB、Spark 过滤 | 待验 | 对 `projection_sample` 单独核验 Meta 字段和该表的精确授权。两引擎分别只投影 `station`，用 `reading IS NULL` 检查命中行，再加 `AND quality = 'good'` 检查零行且保留输出结构。 |
+| Develop 撤权 | 待验 | 撤销三列样表的本轮授权后，两引擎分别复核当次结果接口 HTTP 403、历史保留审计且不交付行、新查询拒绝。保持普通账号登录，排除会话失效。 |
+
+Spark 测试的[原始失败](https://github.com/pampa0629/addp/actions/runs/53127868417/job/164517874514)源于夹具把字符串列当作 Decimal。[修正后](https://github.com/pampa0629/addp/pull/1593)本机 `make test-spark-workflow` 187 项通过，覆盖独立隐藏列 `DECIMAL(19,2)` 的空值和非空判断、值比较拒绝、类型及精度与小数位漂移拒绝。[主线 Spark 日志](https://github.com/pampa0629/addp/actions/runs/53128880642/job/164521139262)记录该用例 `ok`、187 项 `OK`，该作业最终取消。后续[主线 Spark 作业](https://github.com/pampa0629/addp/actions/runs/53129899398/job/164524313880)在 `d8ae420d81` 上完整通过 187 项。该测试仅验证夹具，本机三列样表的 `reading` 是整数。
 
 #### Docker Desktop 重启后的自动恢复复验
 
@@ -78,7 +81,18 @@ AWS S3 需单独核准服务端身份、scope、warehouse 前缀和撤权。不�
 
 本阶段只扩展隔离夹具，不开放 Develop 查询入口，也不派 Hosted。Decimal 表按原生字段 ID `kind=1`、`amount=2`、`whole=3`、`tiny=4` 冻结，System handoff 要求 `decimal-stats/v1`、单个分组键 `field_id=1` 和当前快照。DuckDB、Spark 原生原型覆盖单键分组、NULL 分组键、NULL 值分组、`NULLS LAST` 排序、SUM/AVG 精度保持、空集和字段精度/scale 漂移拒绝。System 先用 Security deny 模拟撤权，随后用一次性短租约验证成功兑换，租约复用和错误能力均拒绝。
 
-验证入口为 `make test-common-iceberg-rest`。本轮独立 `TestIcebergReadHandoff` 在真实 Polaris/MinIO 夹具中通过，包含 Decimal 分组 handoff、字段身份和撤权拒绝。完整门禁两次未完成运行时部分，首败分别为 DuckDB spatial 扩展下载 `unexpected EOF` 和 Spark Iceberg JAR 下载 `SSLEOFError`，均发生在对应运行时断言之前，临时容器已清理。
+早期独立 `TestIcebergReadHandoff` 在真实 Polaris/MinIO 夹具中通过，包含 Decimal 分组 handoff、字段身份和撤权拒绝。完整门禁两次未完成运行时部分，首败分别为 DuckDB spatial 扩展下载 `unexpected EOF` 和 Spark Iceberg JAR 下载 `SSLEOFError`，均发生在对应运行时断言之前，临时容器已清理。
+
+[主线实库首败](https://github.com/pampa0629/addp/actions/runs/53129899413/job/164524212216)发生在 Spark 读取 `decimal-group` 时。System 已兑换该租约，但未把它写入 Spark 的清单。[补齐交接](https://github.com/pampa0629/addp/pull/1601)后，2027-01-01 本机使用校验过摘要的 Iceberg 1.10.2 JAR，完整跑通 `make test-common-iceberg-rest`。两引擎对同一固定快照的 `kind` 分组和 `amount` 统计回执一致，均返回四行且无下一页。
+
+| kind（返回顺序） | SUM | AVG |
+|---|---|---|
+| `minus` | `-2.03` | `-1.015000000000000000` |
+| `nulls` | NULL | NULL |
+| `plus` | `2.03` | `1.015000000000000000` |
+| NULL | NULL | NULL |
+
+独占夹具清理后容器、卷、网络均为零。此轮沿用原生分组原型，未开放 Develop 的 Decimal 分组入口。
 
 ## 物理分片与逻辑表授权
 
