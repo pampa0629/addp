@@ -131,18 +131,25 @@ func (p Processor) extractDeepContent(ctx context.Context, input *input, attrs m
 	progress := scanflow.FileProgressFrom(ctx)
 	progress.Operation("hashing", input.PhysicalPath)
 	progress.Update(func(p *models.ScanProgress) { p.CurrentBytesTotal = max(int64(0), input.SizeBytes) })
-	if contentHash, err := computeContentSHA256(ctx, input.ContentReader, input.ConnInfo, input.EngineCatalogPathFor(input.PhysicalPath)); err != nil {
+	if version, err := computeContentVersion(ctx, input.ContentReader, input.ConnInfo, input.EngineCatalogPathFor(input.PhysicalPath)); err != nil {
 		if input.StrictDeepEnrich || input.Detected.Format == "smwu" {
 			return documentExtractionResult{}, err
 		}
 		p.warnPath("计算内容指纹失败", input.PhysicalPath, err)
 	} else {
-		setStorageContentHash(attrs, contentHash)
+		// A known item starts with the previous scan's size. Only replace it
+		// when the hashed stream covers the whole item, not just a primary
+		// file with related components (e.g. an OBJ with textures).
+		if input.ExistingItemID != 0 && len(input.Detected.RefList) == 0 {
+			input.SizeBytes = version.SizeBytes
+			metaattr.SetStorage(attrs, "total_size", version.SizeBytes)
+		}
+		setStorageContentHash(attrs, version.SHA256)
 		if input.Detected.Format == "smwu" && input.Resource.EngineType == "nfs" {
 			if p.workspaceInspector == nil {
 				return documentExtractionResult{}, fmt.Errorf("NFS SMWU deep scan requires a workspace inspector")
 			}
-			facts, err := p.workspaceInspector.InspectWorkspace(ctx, input.Resource, input.TenantID, input.PhysicalPath, contentHash)
+			facts, err := p.workspaceInspector.InspectWorkspace(ctx, input.Resource, input.TenantID, input.PhysicalPath, version.SHA256)
 			if err != nil {
 				return documentExtractionResult{}, err
 			}

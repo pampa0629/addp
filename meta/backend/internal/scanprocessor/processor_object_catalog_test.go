@@ -343,16 +343,16 @@ func TestContentSHA256WritesStorageContentHash(t *testing.T) {
 	t.Parallel()
 
 	attrs := models.JSONMap{}
-	hash, err := computeContentSHA256(
+	version, err := computeContentVersion(
 		context.Background(),
 		staticObjectContentReader{content: "binary content"},
 		nil,
 		plugin.ObjectItemPath(7, "addp", "docs/raw.wps"),
 	)
 	if err != nil {
-		t.Fatalf("computeContentSHA256() error = %v", err)
+		t.Fatalf("computeContentVersion() error = %v", err)
 	}
-	setStorageContentHash(attrs, hash)
+	setStorageContentHash(attrs, version.SHA256)
 
 	if got := commonJSON.String(attrs, "storage", "content_hash"); got != "93a0b24644f2e0fd11d6b422c90275c482b0cc20be4a4e3f62148ed2932b4792" {
 		t.Fatalf("storage.content_hash = %q", got)

@@ -67,7 +67,7 @@ func TestHashProgressAdvancesBeforeEOFAndCancellationStopsFurtherReads(t *testin
 				}
 			}
 			stream := &chunkReadCloser{Reader: strings.NewReader(strings.Repeat("x", 4096))}
-			hash, err := computeContentSHA256(ctx, chunkContentProvider{chunk: stream}, nil, plugin.FileItemPath(14, "3d/large.obj"))
+			version, err := computeContentVersion(ctx, chunkContentProvider{chunk: stream}, nil, plugin.FileItemPath(14, "3d/large.obj"))
 			if !stream.closed {
 				t.Fatal("content reader leaked")
 			}
@@ -81,11 +81,11 @@ func TestHashProgressAdvancesBeforeEOFAndCancellationStopsFurtherReads(t *testin
 				t.Fatal("only terminal progress was emitted")
 			}
 			if cancelRead {
-				if !errors.Is(err, context.Canceled) || hash != "" || stream.reads != 1 {
-					t.Fatalf("cancel: hash=%q err=%v reads=%d", hash, err, stream.reads)
+				if !errors.Is(err, context.Canceled) || version.SHA256 != "" || version.SizeBytes != 0 || stream.reads != 1 {
+					t.Fatalf("cancel: hash=%q err=%v reads=%d", version.SHA256, err, stream.reads)
 				}
-			} else if err != nil || len(hash) != 64 || recorder.snapshots[len(recorder.snapshots)-1].CurrentBytesRead != 4096 {
-				t.Fatalf("hash/read result: %q %v %+v", hash, err, recorder.snapshots)
+			} else if err != nil || len(version.SHA256) != 64 || version.SizeBytes != 4096 || recorder.snapshots[len(recorder.snapshots)-1].CurrentBytesRead != 4096 {
+				t.Fatalf("hash/read result: %q %v %+v", version.SHA256, err, recorder.snapshots)
 			}
 		})
 	}
