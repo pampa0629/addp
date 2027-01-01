@@ -256,6 +256,135 @@ test('maintainer creates, selects a Meta item, indexes, searches, opens, refresh
   expect(state.unexpected).toEqual([])
 })
 
+async function reviewDocuments(page, labels) {
+  await button(page, '批量关联').click()
+  const picker = page.getByRole('dialog', { name: '批量关联' })
+  await picker.locator('.el-tree-node').filter({ hasText: 'RustFS 文档' }).first().locator('.el-tree-node__expand-icon').click()
+  await expect(picker.getByRole('checkbox', { name: 'manual.csv' })).toHaveCount(0)
+  if (labels.includes('nfs.pdf')) {
+    await picker.locator('.el-tree-node').filter({ hasText: 'NFS 文档' }).first().locator('.el-tree-node__expand-icon').click()
+  }
+  for (const name of labels) {
+    await picker.getByText(name, { exact: true }).click()
+    await expect(picker.getByRole('checkbox', { name, exact: true })).toBeChecked()
+  }
+  await button(picker, '核对文档（' + labels.length + '）').click()
+  const review = page.getByRole('region', { name: '批量关联' })
+  await expect(review).toBeVisible()
+  return review
+}
+
+test('batch link confirms exact targets, previews on demand and continues past individual read denials', async ({ page }) => {
+  const state = await visit(page, [read, meta, 'knowledge.library.update'])
+  const requests = []
+  const current = root + '/2/engines/4/items/'
+  const first = Promise.withResolvers()
+  await page.route('**' + current + '**', route => {
+    const request = route.request()
+    requests.push([request.method(), new URL(request.url()).pathname])
+    if (requests.length === 1) return first.resolve(route)
+    return route.fulfill({ json: { generation: textRevision }, status: 201 })
+  })
+  const review = await reviewDocuments(page, ['manual.pdf', 'manual.md'])
+  expect(state.previewRefs).toEqual([])
+  await button(review, '文档预览').last().click()
+  await expect(page.getByRole('dialog', { name: 'manual.md' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  expect(state.previewRefs).toEqual(['business/manual.md'])
+  expect(requests).toEqual([])
+  await button(review, '确认关联（2）').click()
+  const pending = await first.promise
+  await expect(review.getByText('处理中')).toBeVisible()
+  await expect(button(review, '确认关联（2）')).toHaveCount(0)
+  expect(requests).toEqual([['POST', current + '7']])
+  await pending.fulfill({ status: 403, json: { error_code: 'source_authorization_required' } })
+  await expect(review.getByText('关联成功')).toBeVisible()
+  await expect(review.getByText('关联失败')).toBeVisible()
+  await expect(review.getByText('已处理 2 / 2')).toBeVisible()
+  await button(review, '申请原件读取权限').click()
+  await expect(review.getByText(/读取权限申请已提交/)).toBeVisible()
+  expect(state.sourceRequests.map(request => request.body.item_id)).toEqual(['7'])
+  expect(requests).toEqual([['POST', current + '7'], ['POST', current + '9/text-link']])
+  await expect.poll(() => state.calls.filter(call => call.endsWith('/2/documents')).length).toBe(2)
+  await button(review, '关闭结果').click()
+  await expect(button(page, '选择文档')).toBeEnabled()
+  expect(state.unexpected).toEqual([])
+})
+
+test('batch link skips visible active items and aliases, and cancelling review writes nothing', async ({ page }) => {
+  const state = await visit(page, [read, meta, 'knowledge.library.update'])
+  state.setLinked(true)
+  await expect(page.getByRole('button', { name: 'manual.pdf' })).toBeVisible()
+  const review = await reviewDocuments(page, ['manual.pdf', 'manual.txt', 'manual.md'])
+  await expect(review.getByText(/已跳过/)).toHaveCount(2)
+  await expect(button(review, '确认关联（1）')).toBeEnabled()
+  await button(review, '取消').click()
+  await expect(review).toHaveCount(0)
+  expect(state.calls.filter(call => call.startsWith('POST '))).toEqual([])
+  expect(state.unexpected).toEqual([])
+})
+
+test('batch link stops on library denial and never issues the remaining links', async ({ page }) => {
+  const state = await visit(page, [read, meta, 'knowledge.library.update'])
+  const requests = []
+  await page.route('**' + root + '/2/engines/**', route => {
+    requests.push(new URL(route.request().url()).pathname)
+    return route.fulfill({ status: 403, json: { error_code: 'forbidden' } })
+  })
+  const review = await reviewDocuments(page, ['manual.txt', 'manual.pdf'])
+  await button(review, '确认关联（2）').click()
+  await expect(review.getByText('未提交')).toBeVisible()
+  await expect(review.getByText(/操作未获授权/)).toBeVisible()
+  await expect(button(review, '申请原件读取权限')).toHaveCount(0)
+  expect(requests).toEqual([root + '/2/engines/4/items/9/text-link'])
+  expect(state.unexpected).toEqual([])
+})
+
+test('batch link across engines stops after the in-flight document without retrying', async ({ page }) => {
+  const state = await visit(page, [read, meta, 'knowledge.library.update'])
+  const requests = []
+  const pending = Promise.withResolvers()
+  await page.route('**' + root + '/2/engines/**', route => {
+    requests.push(new URL(route.request().url()).pathname)
+    if (requests.length === 1) return route.fulfill({ status: 201, json: { generation: revision } })
+    return pending.resolve(route)
+  })
+  const review = await reviewDocuments(page, ['manual.pdf', 'nfs.pdf', 'manual.md'])
+  await button(review, '确认关联（3）').click()
+  const second = await pending.promise
+  await button(review, '停止后续关联').click()
+  await second.fulfill({ status: 409, json: { error_code: 'conflict' } })
+  await expect(review.getByText('关联成功')).toBeVisible()
+  await expect(review.getByText(/已有索引或正在处理/)).toBeVisible()
+  await expect(review.getByText('未提交')).toBeVisible()
+  expect(requests).toEqual([root + '/2/engines/4/items/7', root + '/2/engines/6/items/27'])
+  expect(state.unexpected).toEqual([])
+})
+
+test('batch link stops when switching libraries with a write in flight', async ({ page }) => {
+  const state = await visit(page, [read, meta, create, 'knowledge.library.update'])
+  await button(page, '新建知识库').click()
+  await page.getByRole('dialog').getByRole('textbox').fill('批量关联测试库')
+  await button(page, '创建').click()
+  await expect(page.getByRole('heading', { name: '批量关联测试库' })).toBeVisible()
+  const requests = []
+  const first = Promise.withResolvers()
+  await page.route('**' + root + '/*/engines/**', route => {
+    requests.push(new URL(route.request().url()).pathname)
+    return first.resolve(route)
+  })
+  const review = await reviewDocuments(page, ['manual.pdf', 'manual.md'])
+  await button(review, '确认关联（2）').click()
+  const pending = await first.promise
+  await button(page, '水利工程档案').click()
+  await expect(review).toHaveCount(0)
+  await pending.fulfill({ status: 201, json: { generation: revision } })
+  await expect(page.getByRole('heading', { name: '水利工程档案' })).toBeVisible()
+  await expect(button(page, '选择文档')).toBeEnabled()
+  expect(requests).toEqual([source])
+  expect(state.unexpected).toEqual([])
+})
+
 test('metadata catalog permission hides the resource picker and does not enumerate sources', async ({ page }) => {
   const state = await visit(page, [read])
   await button(page, '水利工程档案').click()
@@ -269,6 +398,7 @@ test('reader cannot index and a denied citation discards prior passages', async 
   const state = await visit(page, [read, meta])
   await choose(page)
   await expect(button(page, '关联文档')).toHaveCount(0)
+  await expect(button(page, '批量关联')).toHaveCount(0)
   await page.getByPlaceholder('输入关键词，检索当前知识库').fill('巡检')
   await button(page, '检索').click()
   state.denied = true
