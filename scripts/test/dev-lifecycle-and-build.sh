@@ -2507,7 +2507,8 @@ set -eu
 cd "$CASE_ROOT"
 source "$NODE_RUNTIME"
 export NEXT_SERVICE_CLIENT_SECRET=fixture gateway_service_client_secret=fixture GATEWAY_PORT=23456
-FRONTEND_CONFIGS=("fixture:8180:fixture/frontend")
+FRONTEND_BIND_HOST=127.0.0.1
+FRONTEND_CONFIGS=("fixture:8180:fixture/frontend:/")
 FRONTEND_PID_FILE="$CASE_ROOT/pids"
 check_service_running() { [ "$MODE" != running ]; }
 ensure_node_modules() {
@@ -2577,7 +2578,8 @@ set -eu
 cd "$CASE_ROOT"
 source "$NODE_RUNTIME"
 export NEXT_SERVICE_CLIENT_SECRET=fixture gateway_service_client_secret=fixture GATEWAY_PORT=23456
-FRONTEND_CONFIGS=("fixture:8180:fixture/frontend")
+FRONTEND_BIND_HOST=127.0.0.1
+FRONTEND_CONFIGS=("fixture:8180:fixture/frontend:/")
 FRONTEND_PID_FILE="$CASE_ROOT/pids"
 check_service_running() { return 0; }
 ensure_node_modules() { :; }
@@ -2619,7 +2621,7 @@ source = (Path(sys.argv[1]) / 'scripts/dev/start.sh').read_text()
 assert 'FRONTEND_BIND_HOST="${FRONTEND_BIND_HOST:-127.0.0.1}"' in source
 assert 'FRONTEND_HEALTH_HOST="${FRONTEND_HEALTH_HOST:-127.0.0.1}"' in source
 assert 'npm run dev -- --host "$FRONTEND_BIND_HOST"' in source
-assert 'curl -fsS "http://${FRONTEND_HEALTH_HOST}:${port}"' in source
+assert 'curl -fsS "http://${FRONTEND_HEALTH_HOST}:${port}${health_path}"' in source
 assert 'npm run dev -- --host "${SERVICE_HOST:-0.0.0.0}"' not in source
 print('PASS: frontend bind and health addresses are explicit and independent of SERVICE_HOST')
 PY
@@ -2705,13 +2707,14 @@ workspace.mkdir()
 health=source[source.index('# 并发等待所有前端的健康检查'):source.index('echo -e "${GREEN}✓ 本次前端清单全部就绪')]
 script=base+helpers+r'''
 GREEN=
-FRONTEND_CONFIGS=("fixture:8180:unused")
+FRONTEND_HEALTH_HOST=127.0.0.1
+FRONTEND_CONFIGS=("fixture:8180:unused:/check")
 FRONTEND_PID_FILE="$CASE_ROOT/pids"
 kill() {
   echo probe >> process-probes
   [ "$(wc -l < process-probes | tr -d ' ')" -eq 1 ]
 }
-curl() { touch foreign-http-success; return 0; }
+curl() { [ "$2" = "http://127.0.0.1:8180/check" ] || exit 1; touch foreign-http-success; return 0; }
 '''+health+'\ntouch completed\n'
 result=subprocess.run(['bash','-c',script],env=dict(os.environ,CASE_ROOT=str(workspace),MODE='race'),capture_output=True,text=True,timeout=10)
 assert result.returncode!=0 and not (workspace/'completed').exists(), result.stdout+result.stderr
