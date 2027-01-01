@@ -23,17 +23,30 @@ type checkObserver struct {
 	io.Reader
 	count       int
 	beforeCheck func(int) error
+	finished    bool
 }
 
 func (r *checkObserver) Read(buf []byte) (int, error) {
 	n, err := r.Reader.Read(buf)
-	if bytes.IndexByte(buf[:n], '\n') >= 0 {
+	if !r.finished && bytes.IndexByte(buf[:n], ':') >= 0 {
+		r.finished = true // The length-prefixed payload can contain newline bytes.
+	}
+	if !r.finished && bytes.IndexByte(buf[:n], '\n') >= 0 {
 		r.count++
 		if e := r.beforeCheck(r.count); e != nil {
 			return 0, e
 		}
 	}
 	return n, err
+}
+
+type dropAck struct{ io.Writer }
+
+func (w dropAck) Write(b []byte) (int, error) {
+	if string(b) == "published\n" {
+		return 0, io.ErrClosedPipe
+	}
+	return w.Writer.Write(b)
 }
 
 // Python owns item transitions. Use its real BatchStore against the same
@@ -43,12 +56,13 @@ func TestDocumentHandoff(t *testing.T) {
 }
 
 func TestReservedHandoff(t *testing.T) {
-	for _, phase := range []string{"stage", "stage-denied", "stage-lost", "stage-expired"} {
+	for _, phase := range []string{"stage", "stage-denied", "stage-lost", "stage-expired", "stage-publish", "stage-ack-lost", "stage-no-directory"} {
 		t.Run(phase, func(t *testing.T) { runHandoff(t, phase) })
 	}
 }
 
 func runHandoff(t *testing.T, stage string) {
+	publishing := stage == "stage-publish" || stage == "stage-ack-lost" || stage == "stage-no-directory"
 	db := postgresDB(t)
 	ctx := actor(t.Context(), "31")
 	const item = 9007199254740993
@@ -104,15 +118,33 @@ func runHandoff(t *testing.T, stage string) {
 		var guardErr error
 		if reservation == nil {
 			guardErr = a.GuardDocument(childCtx, db, item, observer, input)
+		} else if phase == "stage-ack-lost" {
+			guardErr = reservation.PublishDocument(childCtx, db, false, observer, dropAck{input})
+		} else if publishing {
+			guardErr = reservation.PublishDocument(childCtx, db, false, observer, input)
 		} else {
 			guardErr = reservation.GuardDocument(childCtx, db, observer, input)
 		}
 		input.Close()
 		must(t, cmd.Wait())
+		if phase == "stage-no-directory" {
+			if !errors.Is(guardErr, io.EOF) || observer.count != 1 {
+				t.Fatal("read continued after missing directory")
+			}
+			return
+		}
+		if phase == "stage-ack-lost" {
+			if !errors.Is(guardErr, ErrPublicationAckLost) || observer.count != 12 {
+				t.Fatal("lost acknowledgement confused with failed commit")
+			}
+			return
+		}
 		if stopAt == 0 {
 			must(t, guardErr)
 			want := 6
 			switch phase {
+			case "stage-publish":
+				want = 12
 			case "stage":
 				want = 11
 			case "stage-denied":
@@ -138,13 +170,37 @@ func runHandoff(t *testing.T, stage string) {
 		if stage == "stage-expired" {
 			stopAt = 10 // first lease check after the external write
 		}
+		if publishing && stage != "stage-no-directory" {
+			must(t, db.Exec("INSERT INTO library_directory(tenant,library,name) VALUES(7,1,'资料')").Error)
+		}
 		probe(stage, stopAt)
+		if stage == "stage-no-directory" {
+			var untouched bool
+			must(t, db.Raw("SELECT NOT EXISTS (SELECT FROM knowledge_index_delivery)").Row().Scan(&untouched))
+			if !untouched || reservation.Check(ctx, db) != nil {
+				t.Fatal("unexpected side effect for missing directory")
+			}
+			return
+		}
 		var state, code string
 		var open, hidden, received bool
 		must(t, db.Raw(`SELECT state,COALESCE(failure_code,''),writer_open,parts IS NULL,
             task_uid=0 AND enqueued_at='2027-01-01T00:00:00.123456789Z'
             FROM pdf_generation JOIN knowledge_index_delivery USING(generation)
             WHERE generation=? AND operation='write'`, reservation.Generation()).Row().Scan(&state, &code, &open, &hidden, &received))
+		if publishing {
+			if open || hidden || !received || state != "active" || code != "" {
+				t.Fatal("publication incomplete")
+			}
+			var linked int
+			must(t, db.Raw(`SELECT count(*) FROM pdf_generation g JOIN library_document_directory d USING(tenant,library,engine,item)
+                WHERE g.generation=? AND d.directory=1 AND g.parts->0->>'text'='synthetic text'`, reservation.Generation()).Row().Scan(&linked))
+			if linked != 1 || reservation.Check(ctx, db) == nil {
+				t.Fatal("incorrect binding or reusable reservation")
+			}
+			must(t, a.CloseSettled(ctx, db))
+			return
+		}
 		if !open || !hidden || !received {
 			t.Fatal("missing writer fence or receipt, or premature delivery")
 		}

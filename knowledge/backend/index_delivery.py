@@ -14,6 +14,7 @@ class Delivery:
     def __init__(self, db, index, generation, operation):
         self.db, self.index = db, index
         self.generation, self.operation = generation, operation
+        self.receipt = None
         self.key = (generation, operation, index.endpoint_hash)
 
     async def reserve(self, doc):
@@ -46,6 +47,7 @@ class Delivery:
         )
         if row.rowcount != 1:
             raise RuntimeError("index receipt changed")
+        self.receipt = uid, stamp
 
     async def status(self):
         row = await (await self.db.execute(

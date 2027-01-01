@@ -63,7 +63,7 @@ func (r ReservedDocument) Check(ctx context.Context, db *gorm.DB) error {
 
 // GuardDocument runs the same private protocol with a fixed generation.
 func (r ReservedDocument) GuardDocument(ctx context.Context, db *gorm.DB, requests io.Reader, replies io.Writer) error {
-	return r.attempt.guardDocument(ctx, db, r.item, r.generation, requests, replies)
+	return r.attempt.guardDocument(ctx, db, r.item, r.generation, requests, replies, nil)
 }
 
 func (a Attempt) lockDocument(ctx context.Context, tx *gorm.DB, item int64) (*execution.KnowledgeBatch, *execution.KnowledgeDocument, error) {

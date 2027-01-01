@@ -1,5 +1,5 @@
-// Package executor owns Knowledge's bounded batch admission. It does not
-// start a worker, obtain credentials, open a document or publish an index.
+// Package executor owns bounded batch admission and local publication.
+// It does not start a worker, obtain credentials or open a document.
 package executor
 
 import (

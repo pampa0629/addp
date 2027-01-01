@@ -12,6 +12,7 @@ from uuid import UUID
 from access import protect_document_parts
 from batch_authorization import BatchGrant, BatchLease, _manifest, _unique, access_batch_document
 from batch_worker import BatchClaim, BatchWorkerConflict
+from batch_publication import Publication
 from flow import Document, parse_index_parts
 from index_delivery import Delivery
 from protection import ProjectionStore
@@ -32,7 +33,7 @@ class PreparedDocument:
     protection_binding: dict | None = field(repr=False)
 
 
-def _decode(raw: bytes, claim: BatchClaim, *, reserved: bool):
+def _decode(raw: bytes, claim: BatchClaim, *, reserved: bool, publish_protected: bool | None):
     # Only the executor supplies this pipe. It has already validated the complete
     # config with Common. Compare to the owner's claim before using credentials.
     try:
@@ -45,6 +46,10 @@ def _decode(raw: bytes, claim: BatchClaim, *, reserved: bool):
         }
         if reserved:
             fields.add("generation")
+        if publish_protected is not None:
+            fields.add("publish_protected")
+            if not reserved or not isinstance(data, dict) or data.get("publish_protected") is not publish_protected:
+                raise ValueError
         if not isinstance(data, dict) or set(data) != fields:
             raise ValueError
         generation = UUID(data["generation"]) if reserved else None
@@ -78,15 +83,20 @@ def _decode(raw: bytes, claim: BatchClaim, *, reserved: bool):
 
 async def prepare_batch_document(
     raw: bytes, claim: BatchClaim, *, db, origin, tokens, require_current, parser, protection: ProjectionStore,
-    index: SearchIndex | None = None,
+    index: SearchIndex | None = None, publication: Publication | None = None,
 ) -> PreparedDocument:
     """Read once through System. Check without opening bytes at parser boundaries,
     then verify the actual version again before returning protected parts.
     """
-    grant, lease, config, entry, generation = _decode(raw, claim, reserved=index is not None)
-    doc = Document(grant.tenant, claim.record.library, entry["engine_id"], entry["item_id"])
     if protection is None or type(protection.enabled) is not bool or protection.db is not db:
         raise PermissionError("missing protection configuration")
+    grant, lease, config, entry, generation = _decode(
+        raw, claim, reserved=index is not None, publish_protected=protection.enabled if publication else None,
+    )
+    doc = Document(grant.tenant, claim.record.library, entry["engine_id"], entry["item_id"])
+    if publication:
+        await require_current(claim, lease, grant)
+        await publication.resolve(db, claim, doc.item)
     binding = None
     policy = None
 
@@ -155,6 +165,8 @@ async def prepare_batch_document(
                 raise
             # A successful write is still hidden until the owner commits.
             await verify()
+            if publication:
+                await publication.commit(db, claim, delivery, parts, binding)
         except BaseException:
             # Even a successful task needs confirmed removal after a denied
             # publication. Leave its receipt and writer fence for reconciliation.
@@ -165,7 +177,7 @@ async def prepare_batch_document(
 
 async def prepare_from_executor(
     reader: BinaryIO, writer: BinaryIO, claim: BatchClaim, *, db, origin, tokens, parser, protection: ProjectionStore,
-    index: SearchIndex | None = None,
+    index: SearchIndex | None = None, publish: bool = False,
 ) -> PreparedDocument:
     """Single-item child side of Attempt.GuardDocument. The parent owns the
     lifetime of the private pipes and closes them if the execution stops.
@@ -194,4 +206,5 @@ async def prepare_from_executor(
     return await prepare_batch_document(
         raw, claim, db=db, origin=origin, tokens=tokens, require_current=require_current,
         parser=parser, protection=protection, index=index,
+        publication=Publication(reader, writer, request[:-1]) if publish else None,
     )
