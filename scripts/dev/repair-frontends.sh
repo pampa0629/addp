@@ -29,8 +29,16 @@ fi
 
 source "${SCRIPT_DIR}/node-dependencies.sh"
 if [ -f "${ROOT_DIR}/.dev-state/ports.env" ]; then
+  # Keep repaired Vite processes on the same dynamically allocated frontend
+  # ports as Console.  The state file contains shell assignments, so export
+  # them before deriving the proxy map used by createModuleFrontendProxies().
   # shellcheck disable=SC1091
+  source "${SCRIPT_DIR}/ports.sh"
+  # shellcheck disable=SC1091
+  set -a
   source "${ROOT_DIR}/.dev-state/ports.env"
+  set +a
+  addp_dev_apply_endpoints
 fi
 
 check_url() {
