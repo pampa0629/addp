@@ -12,6 +12,8 @@
 
 开发前端的动态端口只能解决端口占用。标准入口启动的同一目录 Vite 实例共享依赖与缓存。模块换载前核对所选目录的 Vite 进程和 PID 归属，已有未受管实例时保留现场并报告 PID。启动和补起不得通过更换端口重复启动同一目录，停止后目录仍有 Vite 进程时保留缓存。
 
+已通过原启动记录确认旧进程归属后，可由生命周期负责人逐项执行 `bash scripts/dev/restart.sh --retire-frontend <模块> <旧端口> <旧PID> <旧PGID>`。仅用于已有另一套健康受管监听的模块前端。锁内复核受管 PID、动态端口和 Console 入口，核对旧进程用户、独立进程组、工作目录、命令、启动时间和唯一空闲回环监听。仅向指定旧 PID 发送 TERM，保留缓存和 PID 文件，不按进程组清理。连接检查是瞬时快照，应避开在途验收。
+
 全量启动顺序为基础设施 → System/IAM → Gateway → 业务后端 → Worker/Runtime → 前端与可选观测。局部启动只能在依赖已健康且选择器明确时执行；Runtime 必须显式选择，Gateway 的选择器例外保持现行脚本规则。GeoPython、Spark、DuckDB、Document、Model3D、PointCloud、Jupyter、Math、SuperMap 和 AI Workflow 属于可选 Runtime。它们的准备或健康失败必须写入 `.dev-state/runtime-failures` 并在启动输出中明确报告，随后仍允许 Gateway 与前端启动。Copilot、Agent、Knowledge 等应用后端失败继续阻断后续启动。存在失败记录时不能宣称对应 Runtime 就绪，必须按记录逐项修复或显式停用。停止时先停业务与 Worker，最后停 System 和基础设施。任一停止失败都要保留现场、报告进程归属和未停止项，不能强杀无归属进程。
 
 重启不是简写的 `stop + start`：标准入口必须保留 Swagger 预检、停止失败边界、锁和进程复核。脚本只操作当前工作区及其登记的项目，不接管其他会话或生产容器。

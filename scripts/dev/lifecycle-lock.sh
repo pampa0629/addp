@@ -572,7 +572,7 @@ addp_process_keepalive_requests() {
         [[ "$arg" == "${request_args[1]}" ]] || remaining="$remaining $arg"
       done
       ADDP_STOPPED_FRONTENDS="$remaining"
-    else
+    elif [[ "${request_args[0]:-}" != --retire-frontend ]]; then
       # Normal start/restart enables the full Console manifest.
       ADDP_STOPPED_FRONTENDS=''
     fi
