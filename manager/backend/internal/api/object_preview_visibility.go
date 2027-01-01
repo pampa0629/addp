@@ -19,15 +19,23 @@ func checkObjectPreviewVisibility(c *gin.Context, req *preview.PreviewResolverRe
 	if checker == nil {
 		return false, commonClient.ErrMetadataQueryUnavailable
 	}
-	target := plugin.FileItemPath(req.Engine.ID, req.ItemFullName)
-	if req.ItemType == "index" {
+	var target plugin.EngineCatalogPath
+	switch {
+	case req.Engine.EngineType == "git":
+		if req.Locator == nil || req.Locator.CatalogPath == nil {
+			return false, commonClient.ErrMetadataQueryUnavailable
+		}
+		target = *req.Locator.CatalogPath
+	case req.ItemType == "index":
 		target = plugin.IndexItemPath(req.Engine.ID, req.ItemFullName)
-	} else if req.ItemType == "object" {
+	case req.ItemType == "object":
 		var err error
 		target, err = plugin.ObjectItemPathFromRefPath(req.Engine.ID, req.ItemFullName)
 		if err != nil {
 			return false, err
 		}
+	default:
+		target = plugin.FileItemPath(req.Engine.ID, req.ItemFullName)
 	}
 	request := authorization.SourceMetadataCheckRequest{Targets: []plugin.EngineCatalogPath{target}}
 	result, err := checker.CheckManagerObjectPreview(c.Request.Context(), bearerToken(c), request.Targets)

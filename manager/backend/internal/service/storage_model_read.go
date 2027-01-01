@@ -19,6 +19,7 @@ import (
 	"github.com/addp/common/format/plugins/fbx"
 	"github.com/addp/common/format/plugins/glb"
 	commonjson "github.com/addp/common/jsonmap"
+	"github.com/addp/common/resourcetree"
 	"github.com/addp/manager/internal/engineaccess"
 	"github.com/addp/manager/internal/models"
 )
@@ -46,7 +47,7 @@ func nfsHTMLAttachment(target *StorageDataItem) bool {
 }
 
 func storageFileSourceRequiresUser(target *StorageDataItem) bool {
-	return nfsHTMLAttachment(target) || target.EngineType == "ftp" || target.EngineType == "hdfs" || target.EngineType == "rustfs" || target.Descriptor.DataType == datatype.Model3D || target.Descriptor.Format == "envi"
+	return nfsHTMLAttachment(target) || target.EngineType == "git" || target.EngineType == "ftp" || target.EngineType == "hdfs" || target.EngineType == "rustfs" || target.Descriptor.DataType == datatype.Model3D || target.Descriptor.Format == "envi"
 }
 
 // FTP and NFS raw access is limited to formats with a source authorization path.
@@ -116,7 +117,7 @@ func (s *MetadataService) prepareStorageRead(ctx context.Context, target *Storag
 	}
 	ftpTIFF := target.EngineType == "ftp" && target.Descriptor.Format == "tiff"
 	ftpSingle := target.EngineType == "ftp" && !ftpTIFF && target.Descriptor.DataType != datatype.Model3D
-	if target.EngineType == "rustfs" || target.EngineType == "hdfs" || ftpSingle {
+	if target.EngineType == "git" || target.EngineType == "rustfs" || target.EngineType == "hdfs" || ftpSingle {
 		// Synchronous preview reads exactly the scanned primary object. This
 		// admission does not enable composition assets or background tasks.
 		if !human || !strings.HasPrefix(credential, "addp_at_") || strings.ContainsAny(credential, " \t\r\n") {
@@ -128,15 +129,34 @@ func (s *MetadataService) prepareStorageRead(ctx context.Context, target *Storag
 		if target.item == nil || target.StorageRef != target.item.FullName || string(target.Descriptor.Layout) != "single" {
 			return nil, commonClient.ErrManagerPreviewReadDenied
 		}
-		primary := plugin.FileItemPath(target.EngineID, target.item.FullName)
-		if target.EngineType == "rustfs" {
+		var primary plugin.EngineCatalogPath
+		if target.EngineType != "rustfs" && plan != nil && (plan.DirectoryRoot != nil || plan.Kind != models.DownloadKindStream || len(plan.Refs) != 1 || plan.Refs[0].StorageRef != target.StorageRef) {
+			return nil, commonClient.ErrManagerPreviewReadDenied
+		}
+		switch target.EngineType {
+		case "rustfs":
 			var err error
 			primary, err = plugin.ObjectItemPathFromRefPath(target.EngineID, target.item.FullName)
 			if err != nil {
 				return nil, commonClient.ErrManagerPreviewReadDenied
 			}
-		} else if target.item.ItemType != "file" || primary.StringPath() != target.StorageRef || plan != nil && (plan.DirectoryRoot != nil || plan.Kind != models.DownloadKindStream || len(plan.Refs) != 1 || plan.Refs[0].StorageRef != target.StorageRef) {
-			return nil, commonClient.ErrManagerPreviewReadDenied
+		case "git":
+			engine := target.engine
+			loc, err := resourcetree.ParseURI(target.locator)
+			path, ok := engineaccess.GitFileTarget(loc, target.item, *tenantID)
+			if err != nil || !ok || loc.ItemID == nil || path.EngineID != target.EngineID || target.ItemFingerprint != target.item.Fingerprint ||
+				engine == nil || engine.ID != target.EngineID || engine.EngineType != target.EngineType || engine.TenantID == nil || *engine.TenantID != *tenantID {
+				return nil, commonClient.ErrManagerPreviewReadDenied
+			}
+			if err := engineaccess.EnsureAvailable(engine); err != nil {
+				return nil, err
+			}
+			primary = *path
+		default:
+			primary = plugin.FileItemPath(target.EngineID, target.item.FullName)
+			if target.item.ItemType != "file" || primary.StringPath() != target.StorageRef {
+				return nil, commonClient.ErrManagerPreviewReadDenied
+			}
 		}
 		read.objectTarget, read.credential = &primary, credential
 		return read, nil
@@ -216,7 +236,7 @@ func (s *MetadataService) prepareStorageRead(ctx context.Context, target *Storag
 }
 
 func (r *storageRead) resource(ctx context.Context) (*models.Engine, error) {
-	if r.expected == nil && r.wholeRoot == nil && !r.parquetContent {
+	if r.expected == nil && r.wholeRoot == nil && !r.parquetContent && r.target.EngineType != "git" {
 		return r.service.getResourceForTenant(ctx, r.target.EngineID, r.tenantID)
 	}
 	// Keep the server-verified request snapshot used when checking the source.
@@ -262,6 +282,12 @@ func (r *storageRead) stream(ctx context.Context, storageRef, rangeHeader string
 		return nil, 0, "", "", err
 	}
 	check := func() error { return r.check(ctx, storageRef) }
+	if r.target.EngineType == "git" {
+		if r.objectTarget == nil || storageRef != r.objectTarget.StringPath() {
+			return nil, 0, "", "", commonClient.ErrManagerPreviewReadDenied
+		}
+		return r.service.streamCatalogContent(ctx, resource, *r.objectTarget, storageRef, rangeHeader, 0, check)
+	}
 	if r.expected != nil && r.expected.FileComposition.Format == "envi" {
 		headerName := ""
 		for _, ref := range r.expected.FileComposition.Refs {

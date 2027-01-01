@@ -1156,6 +1156,10 @@ func (h *QuickViewHandler) quickViewRequestForLocator(ctx context.Context, tenan
 		(req.Metadata.TenantID != 0 && req.Metadata.TenantID != *tenantID) {
 		return nil, preview.ErrEngineAccessDenied
 	}
+	// The resolver already bound Git to the scanned repository and typed ref.
+	if req.Engine.EngineType == "git" {
+		return req, nil
+	}
 	// Resolve both identity and facts from the same Meta item, not a caller-supplied path.
 	req.Locator = resourcetree.LocatorFromFullName(req.Engine.ID, req.Engine.EngineType, req.ItemType, req.ItemFullName, req.MetaItemID)
 	if req.Locator == nil {
