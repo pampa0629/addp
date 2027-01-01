@@ -105,14 +105,6 @@ func Migrate(db *gorm.DB) error {
 			`ALTER TABLE asset.authorizations DROP CONSTRAINT IF EXISTS ck_asset_authorization_status`,
 			`ALTER TABLE asset.authorizations ADD CONSTRAINT ck_asset_authorization_status
 			 CHECK (status IN ('pending', 'effective', 'revocation_pending', 'revoked'))`,
-			`ALTER TABLE asset.authorizations DROP CONSTRAINT IF EXISTS ck_asset_authorization_target`,
-			`ALTER TABLE asset.authorizations ADD CONSTRAINT ck_asset_authorization_target CHECK (
-			   (target_module = '' AND target_resource_type = '' AND target_resource_id = '') OR
-			   (target_module = 'workbench' AND target_resource_type = 'data_application'
-			    AND target_resource_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$') OR
-			   (target_module = 'service' AND target_resource_type = 'query_service'
-			    AND target_resource_id ~ '^[1-9][0-9]*$')
-			 )`,
 			`ALTER TABLE asset.authorizations DROP CONSTRAINT IF EXISTS ck_asset_authorization_lifecycle`,
 			`ALTER TABLE asset.authorizations ADD CONSTRAINT ck_asset_authorization_lifecycle CHECK (
 			   (status = 'pending' AND revoked_at IS NULL) OR
@@ -142,8 +134,24 @@ func Migrate(db *gorm.DB) error {
 				return fmt.Errorf("migrate asset schema: %w", err)
 			}
 		}
-		return nil
+		return replacePostgresAuthorizationTarget(tx)
 	})
+}
+
+func authorizationTargetCheck(match string) string {
+	return fmt.Sprintf(`CHECK (
+		(target_module = '' AND target_resource_type = '' AND target_resource_id = '') OR
+		(target_module = 'workbench' AND target_resource_type = 'data_application'
+		 AND target_resource_id %[1]s '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$') OR
+		(target_module = 'service' AND target_resource_type IN ('query_service', 'tile_service')
+		 AND target_resource_id %[1]s '^[1-9][0-9]*$')
+	)`, match)
+}
+
+func replacePostgresAuthorizationTarget(tx *gorm.DB) error {
+	return tx.Exec(`ALTER TABLE asset.authorizations
+		DROP CONSTRAINT IF EXISTS ck_asset_authorization_target,
+		ADD CONSTRAINT ck_asset_authorization_target ` + authorizationTargetCheck("~")).Error
 }
 
 func renameAssetCategoryStorage(tx *gorm.DB) error {

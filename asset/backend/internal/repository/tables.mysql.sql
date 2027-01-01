@@ -114,7 +114,6 @@ CREATE TABLE IF NOT EXISTS authorizations (
     `updated_at` datetime(6),
     CONSTRAINT ck_asset_authorization_lifecycle CHECK (((((status) = 'pending') AND (revoked_at IS NULL)) OR (((status) = 'effective') AND ((target_resource_id) <> '') AND (fulfilled_at IS NOT NULL) AND (revoked_at IS NULL)) OR (((status) = 'revocation_pending') AND (revoked_at IS NULL)) OR (((status) = 'revoked') AND ((target_resource_id) <> '') AND (revoked_at IS NOT NULL)))),
     CONSTRAINT ck_asset_authorization_status CHECK (status IN ('pending', 'effective', 'revocation_pending', 'revoked')),
-    CONSTRAINT ck_asset_authorization_target CHECK (((((target_module) = '') AND ((target_resource_type) = '') AND ((target_resource_id) = '')) OR (((target_module) = 'workbench') AND ((target_resource_type) = 'data_application') AND ((target_resource_id) REGEXP '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')) OR (((target_module) = 'service') AND ((target_resource_type) = 'query_service') AND ((target_resource_id) REGEXP '^[1-9][0-9]*$')))),
     PRIMARY KEY (id),
     UNIQUE KEY idx_asset_authorizations_application_id (application_id),
     KEY idx_asset_authorizations_asset_id (asset_id),
