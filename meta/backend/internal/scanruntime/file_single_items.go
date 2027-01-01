@@ -64,6 +64,12 @@ func (s *FilesystemCatalogRuntime) scanSingleFileItem(input fileSingleItemScanIn
 		return fullName, true, scanflow.ExtractionCounts{}, findErr
 	}
 
+	// Keep authorization wrappers intact. Only a plain pinned Git reader can
+	// share bytes across the different consumers of this one file.
+	if reader, ok := input.contentReader.(gitSnapshotReader); ok && input.isDeepScan {
+		input.contentReader = &gitFileReader{gitSnapshotReader: reader, key: catalogPathKey(input.file.EngineCatalogPath)}
+	}
+
 	detected := metaitem.ResolveSingleResourceItem(input.ctx, metaitem.DirectoryResolveInput{
 		EngineID:        input.resource.ID,
 		ConnInfo:        input.connInfo,

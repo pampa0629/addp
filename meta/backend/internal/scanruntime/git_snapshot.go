@@ -1,10 +1,12 @@
 package scanruntime
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"slices"
+	"sync"
 
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/meta/internal/scanresource"
@@ -147,4 +149,46 @@ func (r gitSnapshotReader) DescribeEngineCatalogFacts(ctx context.Context, conn 
 	}
 	facts.Path = path
 	return facts, nil
+}
+
+// The Git provider downloads a whole blob even for short reads. Keep one
+// immutable copy per active file, never across workers, files or scans.
+type gitFileReader struct {
+	gitSnapshotReader
+	key  string
+	mu   sync.Mutex
+	body *bytes.Reader
+}
+
+func (r *gitFileReader) OpenContent(ctx context.Context, conn plugin.ConnectionInfo, path plugin.EngineCatalogPath, opts plugin.ReadOptions) (io.ReadCloser, error) {
+	if opts.Offset < 0 || opts.Length < 0 || catalogPathKey(path) != r.key {
+		return nil, fmt.Errorf("invalid Git file read")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if r.body == nil {
+		stream, err := r.gitSnapshotReader.OpenContent(ctx, conn, path, plugin.ReadOptions{})
+		if err != nil {
+			return nil, err
+		}
+		var buf bytes.Buffer
+		_, readErr := io.Copy(&buf, stream)
+		closeErr := stream.Close()
+		if readErr != nil {
+			return nil, readErr
+		}
+		if closeErr != nil {
+			return nil, closeErr
+		}
+		r.body = bytes.NewReader(buf.Bytes())
+	}
+	start := min(opts.Offset, r.body.Size())
+	length := r.body.Size() - start
+	if opts.Length > 0 {
+		length = min(length, opts.Length)
+	}
+	return io.NopCloser(io.NewSectionReader(r.body, start, length)), nil
 }
