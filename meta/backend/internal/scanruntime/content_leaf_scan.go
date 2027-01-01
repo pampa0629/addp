@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/addp/common/dataitem"
+	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/format"
 	commonModels "github.com/addp/common/models"
@@ -100,7 +101,11 @@ func (s *FilesystemCatalogRuntime) ScanLeaf(ctx context.Context, resource *commo
 	if entry.Role != plugin.EngineCatalogRoleLeaf || entry.Path.EngineID != resource.ID {
 		return scanflow.DispatchResult{}, fmt.Errorf("invalid exact file scan entry")
 	}
-	if _, err := plugin.RequireFileLeafPath(entry.Path); err != nil {
+	if resource.EngineType == "git" {
+		if !authorizationfacts.IsGitFileTarget(entry.Path) {
+			return scanflow.DispatchResult{}, fmt.Errorf("invalid Git file scan entry")
+		}
+	} else if _, err := plugin.RequireFileLeafPath(entry.Path); err != nil {
 		return scanflow.DispatchResult{}, err
 	}
 	file, ok := scanresource.StorageFileRefFromEntry(entry)

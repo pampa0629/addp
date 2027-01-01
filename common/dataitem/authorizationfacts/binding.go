@@ -69,6 +69,24 @@ func (b Binding) Validate() error {
 	return nil
 }
 
+// PreviousGitIdentity derives evidence for reading an immutable pre-v12 grant.
+// Its hash includes the entire typed target. A flat fingerprint alone is never
+// evidence, and historical bindings cannot be used to issue a new grant.
+func (b Binding) PreviousGitIdentity() (string, string) {
+	p := b.NativeTarget
+	if !IsGitFileTarget(p) || b.Validate() != nil {
+		return "", ""
+	}
+	name := p.StringPath()
+	fp := models.GenerateItemFingerprint(p.EngineID, name)
+	f := AuthorizationFacts{SchemaVersion: AuthorizationFactsSchemaV1, EngineID: p.EngineID, ItemType: plugin.EngineCatalogTermFile, FullName: name, ItemFingerprint: fp, Boundary: &AuthorizationBoundary{Layout: "single", NativeTarget: p}}
+	hash, err := f.hashBoundary()
+	if err != nil {
+		return "", ""
+	}
+	return fp, hash
+}
+
 func (f AuthorizationFacts) ApprovedBinding() (Binding, error) {
 	if f.Validate() != nil || f.BasisState != AuthorizationBasisComplete || f.Boundary.MetadataTarget != nil {
 		return Binding{}, errors.New("complete DataItem boundary required")
@@ -173,10 +191,11 @@ func PrimaryCandidateFingerprint(path plugin.EngineCatalogPath) (string, error) 
 				return "", err
 			}
 		}
-		if len(path.StringPath()) > 4096 {
+		name := path.StoragePath()
+		if len(name) > 4096 {
 			return "", errors.New("invalid primary candidate path")
 		}
-		return models.GenerateItemFingerprint(path.EngineID, path.StringPath()), nil
+		return models.GenerateItemFingerprint(path.EngineID, name), nil
 	}
 	if ValidWholeScopeRoot(path) {
 		return models.GenerateItemFingerprint(path.EngineID, path.StringPath()), nil

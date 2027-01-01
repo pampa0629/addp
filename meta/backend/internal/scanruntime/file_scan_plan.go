@@ -11,7 +11,6 @@ import (
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/metaitem"
 	"github.com/addp/meta/internal/models"
-	metaRepo "github.com/addp/meta/internal/repository"
 	"github.com/addp/meta/internal/scanflow"
 	"github.com/addp/meta/internal/scanresource"
 )
@@ -65,13 +64,6 @@ func (s *FilesystemCatalogRuntime) prepareFileScanWithCatalogPaths(ctx context.C
 		}
 		if _, found := plan.catalogDirectories[key]; found {
 			return key, nil
-		}
-		// Meta currently persists one ref per display path. Reject a collision
-		// before writing either subtree, independent of provider listing order.
-		if resource.EngineType == "git" && len(catalogPath.Segments) > 1 && catalogPath.Segments[len(catalogPath.Segments)-1].Term == "ref" {
-			if previous := plan.directories[path]; previous != nil && previous.key != key {
-				return "", metaRepo.ErrConflictingGitRef
-			}
 		}
 		visiting[key] = true
 		defer delete(visiting, key)
@@ -160,25 +152,29 @@ func (s *FilesystemCatalogRuntime) prepareFileScanWithCatalogPaths(ctx context.C
 		}
 		plan.order = append(plan.order, key)
 		plan.progress.Operation("identifying", d.path)
-		detectionReader := scanflow.ContentReaderForDepth(reader, depth)
-		structureReader := modelStructureReader(resource, reader, depth)
-		if isRoot || d.containsLake {
-			candidates := scanflow.FileCatalogNonExclusiveCandidateSet(resource.ID, d.path, d.files, d.subdirs)
-			candidates.StructureReader = structureReader
-			d.detection, d.detectionErr = scanflow.ResolveNonExclusiveContentCandidates(ctx, detectionReader, conn, resource.ID, candidates)
-		} else {
-			var files []metaitem.StorageFileRef
-			var dirs []metaitem.StorageDirectoryRef
-			var err error
-			if len(d.subdirs) > 0 {
-				files, dirs, err = plan.recursive(d)
-			}
-			if err != nil {
-				d.detectionErr = err
-			} else {
-				candidates := scanflow.FileCatalogDirectoryCandidateSet(resource.ID, d.path, d.files, d.subdirs, files, dirs)
+		// Git grants cover single versioned leaves. Directory composition claims
+		// use physical paths and would combine files across independent refs.
+		if resource.EngineType != "git" {
+			detectionReader := scanflow.ContentReaderForDepth(reader, depth)
+			structureReader := modelStructureReader(resource, reader, depth)
+			if isRoot || d.containsLake {
+				candidates := scanflow.FileCatalogNonExclusiveCandidateSet(resource.ID, d.path, d.files, d.subdirs)
 				candidates.StructureReader = structureReader
-				d.detection, d.detectionErr = scanflow.ResolveContentCandidates(ctx, detectionReader, conn, resource.ID, candidates)
+				d.detection, d.detectionErr = scanflow.ResolveNonExclusiveContentCandidates(ctx, detectionReader, conn, resource.ID, candidates)
+			} else {
+				var files []metaitem.StorageFileRef
+				var dirs []metaitem.StorageDirectoryRef
+				var err error
+				if len(d.subdirs) > 0 {
+					files, dirs, err = plan.recursive(d)
+				}
+				if err != nil {
+					d.detectionErr = err
+				} else {
+					candidates := scanflow.FileCatalogDirectoryCandidateSet(resource.ID, d.path, d.files, d.subdirs, files, dirs)
+					candidates.StructureReader = structureReader
+					d.detection, d.detectionErr = scanflow.ResolveContentCandidates(ctx, detectionReader, conn, resource.ID, candidates)
+				}
 			}
 		}
 		if d.detectionErr != nil {

@@ -1,6 +1,7 @@
 package engineaccess
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +22,7 @@ import (
 	commonapi "github.com/addp/common/api"
 	shared "github.com/addp/common/authorization"
 	"github.com/addp/common/client"
+	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
 	gitplugin "github.com/addp/common/engine/plugins/git"
 	"github.com/addp/common/models"
@@ -37,9 +40,9 @@ func gitScopeRepo(t *testing.T) (string, func(...string) string, func(string, st
 		cmd := exec.CommandContext(t.Context(), "git", args...)
 		cmd.Dir = dir
 		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1"}
-		out, err := cmd.CombinedOutput()
+		out, err := cmd.Output()
 		if err != nil {
-			t.Errorf("git %s: %v %s", args[0], err, out)
+			t.Errorf("git %s: %v", args[0], err)
 			return ""
 		}
 		return strings.TrimSpace(string(out))
@@ -154,8 +157,14 @@ func gitScopePeer(t *testing.T, module, name string, setup any) string {
 	return endpoint
 }
 
-func exerciseGitScopeScan(t *testing.T, db *gorm.DB, svc *Service, command CreateIndependentGrantInput, credential string, identity shared.AuthContext) {
+func exerciseGitScopeScan(t *testing.T, db *gorm.DB, svc *Service, command CreateIndependentGrantInput, credential string, identity shared.AuthContext, user userProvenance) {
 	ctx := t.Context()
+	// The role assignment advanced the principal version after user creation.
+	version, err := strconv.ParseInt(identity.Authorization.AuthorizationVersion, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user.AuthorizationVersion = version
 	tenant, engineID := uint(command.Actor.TenantID), uint(command.EngineID)
 	source, git, write := gitScopeRepo(t)
 	engine := models.Engine{ID: engineID, TenantID: &tenant, EngineType: "git", Name: "Git fixture", Version: 1, LifecycleState: "active", ConnectionStatus: "online", ConnectionInfo: models.ConnectionInfo{"base_url": source, "provider": "github", "token": "fixture"}}
@@ -203,9 +212,15 @@ func exerciseGitScopeScan(t *testing.T, db *gorm.DB, svc *Service, command Creat
 	t.Cleanup(system.Close)
 	manager := gitScopePeer(t, "manager", "Manager", map[string]any{"Meta": metaURL, "System": system.URL, "Identity": identity})
 	branch := gitplugin.RefPath(engineID, []string{"team"}, "repo", gitplugin.KindBranch, "main")
-	scan := func() map[string]uint {
+	scan := func(paths ...plugin.EngineCatalogPath) map[string]uint {
 		t.Helper()
-		resp, err := http.Post(metaURL+"/scan", "application/json", nil)
+		var body bytes.Buffer
+		if len(paths) > 0 {
+			if err := json.NewEncoder(&body).Encode(paths); err != nil {
+				t.Fatal(err)
+			}
+		}
+		resp, err := http.Post(metaURL+"/scan", "application/json", &body)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -226,7 +241,7 @@ func exerciseGitScopeScan(t *testing.T, db *gorm.DB, svc *Service, command Creat
 	}
 	requestPreview := func(target plugin.EngineCatalogPath, id uint, want string) {
 		t.Helper()
-		name := target.StringPath()
+		name := target.StoragePath()
 		loc, err := resourcetree.LocatorFromCatalogPath(target, resourcetree.TypeFile, nil, &id)
 		if err != nil {
 			t.Fatal(err)
@@ -258,7 +273,7 @@ func exerciseGitScopeScan(t *testing.T, db *gorm.DB, svc *Service, command Creat
 	}
 	preview := func(items map[string]uint, target plugin.EngineCatalogPath, want string) {
 		t.Helper()
-		name := target.StringPath()
+		name := target.StoragePath()
 		id := items[name]
 		if id == 0 {
 			t.Fatal("not scanned", name)
@@ -276,7 +291,7 @@ func exerciseGitScopeScan(t *testing.T, db *gorm.DB, svc *Service, command Creat
 	future := gitplugin.FilePath(branch, "doc/nested/new.md")
 	moved := gitplugin.FilePath(branch, "tools/new.md")
 	before := scan()
-	if before[future.StringPath()] != 0 {
+	if before[future.StoragePath()] != 0 {
 		t.Fatal("future file already exists")
 	}
 	preview(before, seed, "")
@@ -296,47 +311,210 @@ func exerciseGitScopeScan(t *testing.T, db *gorm.DB, svc *Service, command Creat
 	git("mv", "doc/nested/new.md", "tools/new.md")
 	git("commit", "-qm", "move outside")
 	outside := scan()
-	if outside[future.StringPath()] != 0 {
+	if outside[future.StoragePath()] != 0 {
 		t.Fatal("old file still live")
 	}
-	requestPreview(future, after[future.StringPath()], "")
+	requestPreview(future, after[future.StoragePath()], "")
 	preview(outside, moved, "")
 	preview(outside, seed, "branch-seed")
-	// Same display path, different commits. A failed rescan must not
-	// transfer the authorization or replace the scanned branch with a tag.
+	// Give all three kinds the same text, including a real pinned commit.
+	write("doc/seed.md", "commit-only")
+	git("commit", "-qam", "pin")
+	oid := git("rev-parse", "HEAD")
+	write("doc/seed.md", "tag-only")
+	git("commit", "-qam", "tag")
 	git("tag", "main")
+	git("tag", oid)
 	write("doc/seed.md", "branch-next")
 	git("commit", "-qam", "advance branch")
-	resp, err := http.Post(metaURL+"/scan", "application/json", nil)
-	if err != nil {
-		t.Fatal(err)
+	git("branch", oid, "refs/heads/main")
+	refs := []plugin.EngineCatalogPath{}
+	for _, kind := range []string{"branch", "tag", "commit"} {
+		refs = append(refs, gitplugin.RefPath(engineID, []string{"team"}, "repo", kind, oid))
 	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusConflict {
-		t.Fatalf("ambiguous scan: %d", resp.StatusCode)
+	expected := []string{"branch-next", "tag-only", "commit-only"}
+	file := func(i int) plugin.EngineCatalogPath { return gitplugin.FilePath(refs[i], "doc/seed.md") }
+	first := scan()
+	pinned := scan(refs[2])
+	all := scan()
+	tag := gitplugin.RefPath(engineID, []string{"team"}, "repo", "tag", "main")
+	if all[seed.StoragePath()] != outside[seed.StoragePath()] || all[file(0).StoragePath()] != first[file(0).StoragePath()] || all[file(2).StoragePath()] != pinned[file(2).StoragePath()] {
+		t.Fatal("unstable item after rescan")
 	}
-	tag := gitplugin.RefPath(engineID, []string{"team"}, "repo", gitplugin.KindTag, "main")
-	other := command
-	other.RequestID, other.CatalogPath = uuid.New(), tag
-	if actual, err := svc.CreateIndependentGrant(ctx, other); !errors.Is(err, commonapi.ErrNotFound) || actual != nil {
-		t.Fatalf("tag grant: created=%t err=%v", actual != nil, err)
+	preview(all, seed, "branch-next")
+	preview(all, gitplugin.FilePath(tag, "doc/seed.md"), "")
+	ids := map[uint]bool{}
+	for i := range refs {
+		id := all[file(i).StoragePath()]
+		if id == 0 || ids[id] {
+			t.Fatalf("Git identity collision %d", id)
+		}
+		ids[id] = true
+		preview(all, file(i), "")
 	}
-	requestPreview(gitplugin.FilePath(tag, "doc/seed.md"), outside[seed.StringPath()], "")
-	preview(outside, seed, "branch-next")
-	if _, err := svc.RevokeGrant(ctx, RevokeGrantInput{Actor: command.Actor, EngineID: command.EngineID, RequestID: grant.RequestID, Reason: "End directory test"}); err != nil {
-		t.Fatal(err)
+	revoke := func(id uuid.UUID) {
+		t.Helper()
+		if _, err := svc.RevokeGrant(ctx, RevokeGrantInput{Actor: command.Actor, EngineID: command.EngineID, RequestID: id, Reason: "Withdraw isolated Git grant"}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	preview(outside, seed, "")
-	expiry := testDatabaseClock(t, db)().Add(5 * time.Second)
-	command.RequestID, command.CatalogPath, command.ExpiryMode, command.ExpiresAt = uuid.New(), branch, shared.SharingExpiryAtTime, &expiry
-	if _, err := svc.CreateIndependentGrant(ctx, command); err != nil {
-		t.Fatal(err)
+	revoke(grant.RequestID)
+	preview(all, seed, "")
+	svc.WithIndependentTargetVerifier(independentVerifierFunc(func(c context.Context, tenantID int64, path plugin.EngineCatalogPath) (int64, error) {
+		if tenantID != command.Actor.TenantID || all[path.StoragePath()] == 0 {
+			return 0, commonapi.ErrNotFound
+		}
+		if _, err := gitplugin.NewWithHTTPClient(http.DefaultClient).ResolvePath(c, plugin.ConnectionInfo(engine.ConnectionInfo), path); err != nil {
+			return 0, err
+		}
+		current, err := svc.repository.engine(c, tenantID, command.EngineID, false)
+		if err != nil {
+			return 0, err
+		}
+		return current.Version, nil
+	}))
+	for i, ref := range refs {
+		input := command
+		input.RequestID, input.CatalogPath = uuid.New(), ref
+		grant, err := svc.CreateIndependentGrant(ctx, input)
+		if err != nil {
+			t.Fatal(i, err)
+		}
+		for j := range refs {
+			want := ""
+			if i == j {
+				want = expected[i]
+			}
+			preview(all, file(j), want)
+		}
+		requestPreview(file((i+1)%3), all[file(i).StoragePath()], "")
+		revoke(grant.RequestID)
+		preview(all, file(i), "")
 	}
-	preview(outside, moved, "new-after-grant")
+	// Check an exact grant in isolation, including withdrawal, before the
+	// separate expiration pass. No node permission remains at this point.
+	for i := range refs {
+		input := command
+		binding, err := authorizationfacts.NativeCandidateBinding(file(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		input.RequestID, input.CatalogPath = uuid.New(), file(i)
+		input.NodeRecursive, input.ItemFingerprint, input.ExpectedBoundaryHash = nil, binding.ItemFingerprint, binding.BoundaryHash
+		exact, err := svc.CreateIndependentGrant(ctx, input)
+		if err != nil {
+			t.Fatal(i, err)
+		}
+		preview(all, file(i), expected[i])
+		for j := range refs {
+			if i != j {
+				preview(all, file(j), "")
+			}
+		}
+		if i == 0 {
+			// Project this real isolated row as it looked before the migration.
+			// The fixture is read-only: keep all live IAM, deadline and withdrawal checks.
+			var paths []plugin.EngineCatalogPath
+			var bindings []authorizationfacts.Binding
+			for j := range refs {
+				paths = append(paths, file(j))
+				b, err := authorizationfacts.NativeCandidateBinding(file(j))
+				if err != nil {
+					t.Fatal(err)
+				}
+				bindings = append(bindings, b)
+			}
+			checkHistoricalGitRead(t, db, user, command.Actor.TenantID, exact.RequestID, paths, bindings)
+		}
+		revoke(exact.RequestID)
+		preview(all, file(i), "")
+	}
+	// Exact grants use the same Meta facts and expire by the database clock.
+	expiry := testDatabaseClock(t, db)().Add(6 * time.Second)
+	var requests []uuid.UUID
+	for i := range refs {
+		input := command
+		binding, err := authorizationfacts.NativeCandidateBinding(file(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		input.RequestID, input.CatalogPath, input.ExpiryMode, input.ExpiresAt = uuid.New(), file(i), shared.SharingExpiryAtTime, &expiry
+		input.NodeRecursive, input.ItemFingerprint, input.ExpectedBoundaryHash = nil, binding.ItemFingerprint, binding.BoundaryHash
+		if _, err := svc.CreateIndependentGrant(ctx, input); err != nil {
+			t.Fatal(i, err)
+		}
+		requests = append(requests, input.RequestID)
+		preview(all, file(i), expected[i])
+		preview(all, gitplugin.FilePath(refs[i], "tools/control.md"), "")
+		for j := i + 1; j < len(refs); j++ {
+			preview(all, file(j), "")
+		}
+	}
 	waitForSourceGrantExpiry(t, ctx, db, expiry)
-	preview(outside, moved, "")
+	for i := range refs {
+		preview(all, file(i), "")
+	}
+	// The same database clock must also close recursive ref grants.
+	expiry = testDatabaseClock(t, db)().Add(5 * time.Second)
+	for i, ref := range refs {
+		input := command
+		input.RequestID, input.CatalogPath, input.ExpiryMode, input.ExpiresAt = uuid.New(), ref, shared.SharingExpiryAtTime, &expiry
+		if _, err := svc.CreateIndependentGrant(ctx, input); err != nil {
+			t.Fatal(i, err)
+		}
+		requests = append(requests, input.RequestID)
+		preview(all, file(i), expected[i])
+	}
+	waitForSourceGrantExpiry(t, ctx, db, expiry)
+	for i := range refs {
+		preview(all, file(i), "")
+	}
 	var revoked int64
-	if err := db.Table("system.engine_access_grant_revocations").Where("request_id=?", command.RequestID).Count(&revoked).Error; err != nil || revoked != 0 {
+	if err := db.Table("system.engine_access_grant_revocations").Where("request_id IN ?", requests).Count(&revoked).Error; err != nil || revoked != 0 {
 		t.Fatalf("Git expiry created a revocation: %d err=%v", revoked, err)
+	}
+}
+
+func checkHistoricalGitRead(t *testing.T, db *gorm.DB, user userProvenance, tenant int64, request uuid.UUID, paths []plugin.EngineCatalogPath, bindings []authorizationfacts.Binding) {
+	t.Helper()
+	// Supply pre-upgrade fingerprints without updating a Grant or suspending its guards.
+	query := strings.ReplaceAll(currentSourceReadRulesSQL, "system.engine_access_grants", "historical_grants")
+	query = strings.Replace(query, "WITH input", `WITH historical_grants AS (
+  SELECT g.request_id,g.tenant_id,g.engine_id,g.recipient_type,g.recipient_id,g.node_recursive,g.catalog_path,
+         g.action,g.granted_at,g.expires_at,g.expiry_mode,?::text AS item_fingerprint,?::text AS boundary_hash
+  FROM system.engine_access_grants g WHERE g.request_id=?
+ ), input`, 1)
+	fp, hash := bindings[0].PreviousGitIdentity()
+	_, wrongHash := bindings[1].PreviousGitIdentity()
+	for _, action := range []string{shared.SourceAccessRead, shared.SourceAccessMetadataRead} {
+		batch, err := bindSourceReadTargets(paths, bindings, action, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range batch {
+			batch[i].PreviousGitFingerprint, batch[i].PreviousGitHash = batch[i].Binding.PreviousGitIdentity()
+		}
+		encoded, err := json.Marshal(batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, archived := range []string{hash, wrongHash} {
+			var rows []sourceReadRuleRow
+			if err := db.Raw(query, fp, archived, request, tenant, user.PrincipalID, user.MembershipID, user.AuthorizationVersion, string(encoded), false).Scan(&rows).Error; err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != len(paths) {
+				t.Fatal("missing historical observations")
+			}
+			for i, row := range rows {
+				want := "no_grant"
+				if i == 0 && archived == hash {
+					want = "grant"
+				}
+				if row.Reason != want {
+					t.Fatalf("historical %s ref %d got %s want %s", action, i, row.Reason, want)
+				}
+			}
+		}
 	}
 }

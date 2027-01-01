@@ -281,8 +281,9 @@ func (s *Service) observeNavigation(ctx context.Context, q shared.SourceNavigati
 			if binding.ItemFingerprint == "" {
 				continue
 			}
+			previousFP, previousHash := binding.PreviousGitIdentity()
 			for _, g := range exact[exactKeys[offset+i]] {
-				if binding.ItemFingerprint == g.ItemFingerprint && (binding.BoundaryHash == g.BoundaryHash ||
+				if (previousFP != "" && previousFP == g.ItemFingerprint && previousHash == g.BoundaryHash) || binding.ItemFingerprint == g.ItemFingerprint && (binding.BoundaryHash == g.BoundaryHash ||
 					(g.Action == shared.SourceAccessRead && wholeReadHashes[binding.ItemFingerprint] == g.BoundaryHash)) {
 					proven[g.RequestID] = true
 				}

@@ -75,7 +75,7 @@ ALTER TABLE data_item_changes DROP CHECK ck_catalog_feed_seq;
 ALTER TABLE data_item_changes DROP INDEX uq_catalog_feed_seq, DROP COLUMN feed_seq, ADD INDEX idx_data_item_changes_tenant_cursor (tenant_id,id);
 DROP TABLE catalog_feed_position;
 UPDATE startup_schema_revision SET version=1 WHERE owner='meta_scan_changes' AND version=2;
-UPDATE startup_schema_revision SET version=10 WHERE owner='meta' AND version=11;
+UPDATE startup_schema_revision SET version=10 WHERE owner='meta' AND version=12;
 SQL
 result=0
 "$work/meta-server" prepare-database >"$work/meta-feed.sql" || result=$?
@@ -88,7 +88,7 @@ test "$(echo 'SELECT generation FROM authorization_basis_generation' | admin)" =
 test "$(echo "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='meta' AND index_name='idx_data_item_changes_tenant_cursor'" | admin)" = 0
 test "$(echo 'SELECT COUNT(*) FROM data_item_changes' | admin)" = 1
 test "$(echo 'SELECT COUNT(*) FROM data_item_changes c JOIN catalog_feed_position p USING(tenant_id) WHERE c.tenant_id=8 AND c.feed_seq=c.id AND c.feed_seq=p.last_seq' | admin)" = 1
-test "$(echo "SELECT COUNT(*) FROM startup_schema_revision WHERE pending_version=0 AND ((owner='meta_scan_changes' AND version=2) OR (owner='meta' AND version=11))" | admin)" = 2
+test "$(echo "SELECT COUNT(*) FROM startup_schema_revision WHERE pending_version=0 AND ((owner='meta_scan_changes' AND version=2) OR (owner='meta' AND version=12))" | admin)" = 2
 # DBA-owned triggers are verified again on installation replay.
 echo 'DROP TRIGGER cleanup_result_immutable' | admin
 result=0

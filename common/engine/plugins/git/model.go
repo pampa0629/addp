@@ -142,7 +142,7 @@ func validatePath(pathValue plugin.EngineCatalogPath) error {
 		return invalid("catalog path requires at least one namespace")
 	}
 	for index < len(pathValue.Segments) && pathValue.Segments[index].Term == TermNamespace {
-		if !validCatalogName(pathValue.Segments[index].Name, false) {
+		if !validCatalogName(pathValue.Segments[index].Name) {
 			return invalid("namespace name is empty")
 		}
 		index++
@@ -150,7 +150,7 @@ func validatePath(pathValue plugin.EngineCatalogPath) error {
 	if index == len(pathValue.Segments) {
 		return nil
 	}
-	if index >= len(pathValue.Segments) || pathValue.Segments[index].Term != TermRepository || pathValue.Segments[index].Kind != KindRepository || !validCatalogName(pathValue.Segments[index].Name, false) {
+	if index >= len(pathValue.Segments) || pathValue.Segments[index].Term != TermRepository || pathValue.Segments[index].Kind != KindRepository || !validCatalogName(pathValue.Segments[index].Name) {
 		return invalid("repository segment is missing")
 	}
 	index++
@@ -158,16 +158,16 @@ func validatePath(pathValue plugin.EngineCatalogPath) error {
 		return nil
 	}
 	ref := pathValue.Segments[index]
-	if ref.Term != TermRef || (ref.Kind != KindBranch && ref.Kind != KindTag && ref.Kind != KindCommit) || !validCatalogName(ref.Name, true) {
+	if !ref.ValidGitRef() {
 		return invalid("ref segment is invalid")
 	}
 	index++
 	for ; index < len(pathValue.Segments); index++ {
 		segment := pathValue.Segments[index]
-		if index == len(pathValue.Segments)-1 && segment.Term == TermFile && segment.Kind == KindFile && validCatalogName(segment.Name, false) {
+		if index == len(pathValue.Segments)-1 && segment.Term == TermFile && segment.Kind == KindFile && validCatalogName(segment.Name) {
 			return nil
 		}
-		if segment.Term != TermDirectory || segment.Kind != KindDirectory || !validCatalogName(segment.Name, false) {
+		if segment.Term != TermDirectory || segment.Kind != KindDirectory || !validCatalogName(segment.Name) {
 			return invalid("directory or file segment is invalid")
 		}
 	}
@@ -178,12 +178,9 @@ func validatePath(pathValue plugin.EngineCatalogPath) error {
 // tree names. Ref names may contain slashes because Git allows names such as
 // feature/api, while a namespace, repository, directory, or file is one tree
 // segment in the catalog model.
-func validCatalogName(name string, allowRefSlash bool) bool {
+func validCatalogName(name string) bool {
 	if strings.TrimSpace(name) == "" || name == "." || name == ".." || strings.IndexByte(name, 0) >= 0 {
 		return false
-	}
-	if allowRefSlash {
-		return !strings.ContainsAny(name, "\\")
 	}
 	return !strings.ContainsAny(name, "/\\")
 }

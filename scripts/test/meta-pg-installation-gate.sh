@@ -102,7 +102,7 @@ SQL
     prepare_common "$root"
 fi
 "$work/meta-server" prepare-database
-[[ "$(dba -c 'SELECT version FROM meta.startup_schema_revision')" == 11 ]]
+[[ "$(dba -c 'SELECT version FROM meta.startup_schema_revision')" == 12 ]]
 dba -c 'ALTER ROLE meta_install SET default_transaction_read_only TO on'
 "$work/meta-server" prepare-database
 dba -c 'ALTER ROLE meta_install RESET default_transaction_read_only'
@@ -112,7 +112,7 @@ if [[ "$mode" == --upgrade ]]; then
     [[ "$(dba -c 'SELECT last_seq=(SELECT max(feed_seq) FROM meta.data_item_changes WHERE tenant_id=9) FROM meta.catalog_feed_position WHERE tenant_id=9')" == t ]]
     prior_facts > "$work/current"
     cmp "$work/prior" "$work/current"
-    echo 'Released PG v7 Backend -> deployment revision 11: item ID, Catalog cursor and tenant basis preserved.'
+    echo 'Released PG v7 Backend -> deployment revision 12: item ID, Catalog cursor and tenant basis preserved.'
 fi
 # One bulk statement, no application loop. Rollback must undo the allocation too.
 dba <<'SQL'

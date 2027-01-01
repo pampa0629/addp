@@ -104,20 +104,11 @@ func IsGitNodeIdentityTarget(path plugin.EngineCatalogPath) bool {
 	if len(path.Segments) == 1 {
 		return false
 	}
-	validName := func(value string, allowSlash bool) bool {
-		if value == "" || value == "." || value == ".." || !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
-			return false
-		}
-		if allowSlash {
-			return !strings.ContainsRune(value, '\\')
-		}
-		return !strings.ContainsAny(value, "/\\")
-	}
 	index := 1
 	namespaces := 0
 	for index < len(path.Segments) && path.Segments[index].Term == "namespace" {
 		segment := path.Segments[index]
-		if segment.Kind != "namespace" || !validName(segment.Name, false) {
+		if segment.Kind != "namespace" || !validNativeSegmentName(segment.Name) {
 			return false
 		}
 		namespaces++
@@ -130,7 +121,7 @@ func IsGitNodeIdentityTarget(path plugin.EngineCatalogPath) bool {
 		return true
 	}
 	repository := path.Segments[index]
-	if repository.Term != "repository" || repository.Kind != "repository" || !validName(repository.Name, false) {
+	if repository.Term != "repository" || repository.Kind != "repository" || !validNativeSegmentName(repository.Name) {
 		return false
 	}
 	index++
@@ -138,13 +129,13 @@ func IsGitNodeIdentityTarget(path plugin.EngineCatalogPath) bool {
 		return true
 	}
 	ref := path.Segments[index]
-	if ref.Term != "ref" || (ref.Kind != "branch" && ref.Kind != "tag" && ref.Kind != "commit") || !validName(ref.Name, true) {
+	if !ref.ValidGitRef() {
 		return false
 	}
 	index++
 	for ; index < len(path.Segments); index++ {
 		segment := path.Segments[index]
-		if segment.Term != "directory" || segment.Kind != "directory" || !validName(segment.Name, false) {
+		if segment.Term != "directory" || segment.Kind != "directory" || !validNativeSegmentName(segment.Name) {
 			return false
 		}
 	}
@@ -267,7 +258,11 @@ func (p NodeIdentityPage) Validate(tenantID uint, q NodeIdentityPageQuery) error
 				return errors.New("invalid child node scope")
 			}
 		}
-		name := node.Target.Segments[len(node.Target.Segments)-1].Name
+		last := node.Target.Segments[len(node.Target.Segments)-1]
+		name := last.Name
+		if last.Term == "ref" {
+			name = last.GitRefStorageName()
+		}
 		if seen[name] {
 			return errors.New("duplicate child node identity")
 		}

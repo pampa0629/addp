@@ -51,7 +51,7 @@ func PrepareMySQL(db *gorm.DB) error {
 		}
 	}
 	verified := false
-	err = schema.MigrateMySQL(db, "meta", SchemaVersion, func(conn *gorm.DB) error {
+	err = schema.MigrateMySQLWithData(db, "meta", SchemaVersion, func(conn *gorm.DB) error {
 		for _, ddl := range tables {
 			if err := conn.Exec(ddl).Error; err != nil {
 				return fmt.Errorf("prepare Meta runtime tables: %w", err)
@@ -68,7 +68,7 @@ func PrepareMySQL(db *gorm.DB) error {
 		}
 		verified = true
 		return nil
-	})
+	}, migrateGitRefIdentities)
 	if err != nil || verified {
 		return err
 	}

@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -70,15 +69,15 @@ func TestGitRefCollisionPreservesScannedIdentity(t *testing.T) {
 	fixture := filesystemScanTestProvider{}
 	for _, pair := range [][]plugin.EngineCatalogPath{{branch, tag}, {tag, branch}} {
 		roots := []string{pair[0].StringPath(), pair[1].StringPath()}
-		if _, err := runtime.prepareFileScanWithCatalogPaths(ctx, fixture, fixture, nil, resource, roots, pair, "basic"); !errors.Is(err, metaRepo.ErrConflictingGitRef) {
-			t.Fatalf("expected conflict before scan, got %v", err)
+		if _, err := runtime.prepareFileScanWithCatalogPaths(ctx, fixture, fixture, nil, resource, roots, pair, "basic"); err != nil {
+			t.Fatal(err)
 		}
 	}
 	_, node, err := runtime.ensureFilesystemScanRootWithCatalogPath(1, resource, provider, branch.StringPath(), branch)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := runtime.ensureFilesystemScanRootWithCatalogPath(1, resource, provider, tag.StringPath(), tag); !errors.Is(err, metaRepo.ErrConflictingGitRef) {
+	if _, other, err := runtime.ensureFilesystemScanRootWithCatalogPath(1, resource, provider, tag.StringPath(), tag); err != nil || other.ID == node.ID || other.FullName != tag.StoragePath() {
 		t.Fatalf("precise tag scan: %v", err)
 	}
 	saved, err := metaRepo.NewScanRepository(db).GetNodeByIDForTenant(1, node.ID)
