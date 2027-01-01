@@ -55,10 +55,69 @@ test('renders Mermaid blocks in Manager Markdown preview and keeps raw source op
   await expect(page.getByRole('button', { name: 'MD 渲染', exact: true })).toBeVisible()
 })
 
-async function installMockBackend(page) {
+test('Markdown images use their own visible item and reload after raw mode', async ({ page }) => {
+  const text = '![Allowed](./doc/ok.png)\n![Duplicate](./doc/ok.png)\n![Hidden](./doc/hidden.png)\n![Denied](./doc/denied.png)'
+  const segments = [
+    { term: 'service', kind: 'service', name: '' },
+    { term: 'namespace', kind: 'namespace', name: 'team' },
+    { term: 'repository', kind: 'repository', name: 'repo' },
+    { term: 'ref', kind: 'branch', name: 'main' },
+    { term: 'file', kind: 'file', name: 'README.md' }
+  ]
+  const catalog = { version: 'catalog.path/v1', engine_id: ENGINE.id, segments }
+  const locator = 'addp://engine/12/path/team/repo/main/README.md?type=file&item_id=52977&catalog_path=' +
+    Buffer.from(JSON.stringify(catalog)).toString('base64url')
+  await installMockBackend(page, { locator, text, engineType: 'git' })
+  const reads = []
+  await page.route('**/api/v1/meta/items/by-catalog-path?*', route => {
+    const full_name = new URL(route.request().url()).searchParams.get('catalog_path')
+    if (full_name === 'team/repo/main/doc/hidden.png') return fulfillJSON(route, {}, 404)
+    const id = full_name === 'team/repo/main/doc/ok.png' ? 81 : 82
+    return fulfillJSON(route, { id, full_name, engine_id: ENGINE.id, item_type: 'file' })
+  })
+  await page.route('**/api/v1/manager/storage-**', route => {
+    const url = new URL(route.request().url())
+    const path = url.searchParams.get('storage_ref')
+    reads.push(url)
+    if (path !== 'team/repo/main/doc/ok.png') return fulfillJSON(route, {}, 403)
+    return route.fulfill({
+      contentType: 'image/png',
+      body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+    })
+  })
+  await page.goto(`/data-explorer?locator=${encodeURIComponent(locator)}`)
+  const image = alt => page.locator(`.markdown-body img[alt="${alt}"]`)
+  for (let pass = 1; pass <= 2; pass++) {
+    await expect(image('Allowed')).toHaveJSProperty('naturalWidth', 1)
+    await expect(image('Duplicate')).toHaveJSProperty('naturalWidth', 1)
+    await expect(image('Hidden')).toHaveAttribute('data-markdown-error', 'true')
+    await expect(image('Denied')).toHaveAttribute('data-markdown-error', 'true')
+    await expect(image('Denied')).not.toHaveAttribute('src')
+    await expect(image('Hidden')).not.toHaveAttribute('src')
+    await expect.poll(() => reads.length).toBe(pass * 2)
+    if (pass === 1) {
+      await page.getByRole('button', { name: '原始文本', exact: true }).click()
+      await expect(page.locator('.markdown-raw')).toContainText('![Allowed]')
+      await page.getByRole('button', { name: 'MD 渲染', exact: true }).click()
+    }
+  }
+  for (const url of reads) {
+    expect(url.pathname).toBe('/api/v1/manager/storage-stream')
+    const target = new URL(url.searchParams.get('locator'))
+    const name = url.searchParams.get('storage_ref').split('/').at(-1)
+    expect(target.searchParams.get('item_id')).toBe({ 'ok.png': '81', 'denied.png': '82' }[name])
+    expect(url.searchParams.get('storage_ref')).toBe(`team/repo/main/doc/${name}`)
+    expect(JSON.parse(Buffer.from(target.searchParams.get('catalog_path'), 'base64url'))).toEqual({
+      ...catalog, segments: [...segments.slice(0, -1), { term: 'directory', kind: 'directory', name: 'doc' }, { term: 'file', kind: 'file', name }]
+    })
+  }
+})
+
+async function installMockBackend(page, { locator = FILE_LOCATOR, text = MARKDOWN, engineType = ENGINE.engine_type } = {}) {
   const fileNode = {
-    id: FILE_LOCATOR,
-    locator: FILE_LOCATOR,
+    id: locator,
+    locator,
+    engineType,
     label: FILE_NAME,
     type: 'file',
     path: `addp/doc/${FILE_NAME}`,
@@ -111,14 +170,14 @@ async function installMockBackend(page) {
       return fulfillJSON(route, managerAuthContext)
     }
     if (path === '/api/v1/manager/engines') {
-      return fulfillJSON(route, { data: [ENGINE] })
+      return fulfillJSON(route, { data: [{ ...ENGINE, engine_type: engineType }] })
     }
     if (path === `/api/v1/meta/resource-tree/${ENGINE.id}`) {
       return fulfillJSON(route, rootNode)
     }
     if (path === `/api/v1/meta/resource-tree/${ENGINE.id}/ancestors`) {
       return fulfillJSON(route, {
-        target_locator: FILE_LOCATOR,
+        target_locator: locator,
         ancestors: [rootNode, docNode, fileNode]
       })
     }
@@ -137,12 +196,12 @@ async function installMockBackend(page) {
             name: FILE_NAME,
             path: `addp/doc/${FILE_NAME}`,
             extension: 'md',
-            size_bytes: Buffer.byteLength(MARKDOWN),
+            size_bytes: Buffer.byteLength(text),
             content: {
               kind: 'markdown',
               frontend_renderer: 'markdown',
               preview_material: 'markdown',
-              text: MARKDOWN,
+              text,
               metadata: { format: 'markdown' }
             }
           }
