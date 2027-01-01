@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/addp/common/engine/plugin"
+	gitplugin "github.com/addp/common/engine/plugins/git"
+	"github.com/addp/common/models"
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 )
@@ -30,7 +32,7 @@ func TestCatalogNodeScopesForwardMigrationAgainstPostgres(t *testing.T) {
 		}
 		beforeUpgrade := readActor()
 		engines := map[string]uint{}
-		for _, kind := range []string{"gaussdb", "ftp", "rustfs", "iceberg_rest"} {
+		for _, kind := range []string{"gaussdb", "ftp", "rustfs", "iceberg_rest", "git", "nfs"} {
 			var id uint
 			if err := db.QueryRow(`INSERT INTO system.engines(tenant_id,name,engine_type,connection_info,identity_key,lifecycle_state,is_builtin)
 				VALUES($1,$2,$3,'{}','{"host":"fixture.invalid"}','active',false) RETURNING id`, tenant, "Business node "+kind, kind).Scan(&id); err != nil {
@@ -125,6 +127,47 @@ func TestCatalogNodeScopesForwardMigrationAgainstPostgres(t *testing.T) {
 			if grants(false) != saved {
 				t.Fatal("rejected stale actor changed existing Grants")
 			}
+			// Git and FileGDB share the exact identity predicate. Only a whole
+			// .gdb path with its own fingerprint may qualify as a directory item.
+			for _, name := range []string{"data.gdb", "ordinary"} {
+				path := plugin.FileDirectoryPath(engines["nfs"], name)
+				raw, err := json.Marshal(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var own, other bool
+				if err := db.QueryRow(`SELECT system.valid_source_single_identity($1::jsonb,$2,$3),
+					system.valid_source_single_identity($1::jsonb,$2,$4)`, string(raw), path.EngineID,
+					models.GenerateItemFingerprint(path.EngineID, path.StringPath()), models.GenerateItemFingerprint(path.EngineID, "other.gdb")).Scan(&own, &other); err != nil || own != (name == "data.gdb") || other {
+					t.Fatalf("directory identity %s: own=%v other=%v err=%v", name, own, other, err)
+				}
+			}
+			gitID := engines["git"]
+			ns := []string{"group"}
+			repository := gitplugin.RepositoryPath(gitID, ns, "project")
+			ref := gitplugin.RefPath(gitID, ns, "project", gitplugin.KindBranch, "feature/api")
+			file := gitplugin.FilePath(ref, "README.md")
+			dir := gitplugin.DirectoryPath(ref, "docs")
+			nestedFile := gitplugin.FilePath(dir, "README.md")
+			check(current, repository, true, "read", "")
+			check(current, dir, false, "metadata_read", "")
+			check(current, dir, false, "create", "source_grant_node_engine")
+			check(current, file, true, "read", "source_grant_identity")
+			check(current, gitplugin.DirectoryPath(repository, "docs"), true, "read", "source_grant_identity")
+			check(current, gitplugin.RepositoryPath(gitID, ns, "a/b"), true, "read", "source_grant_identity")
+			check(current, gitplugin.RefPath(gitID, ns, "project", "unknown", "main"), true, "read", "source_grant_identity")
+			assertNodeCoverage(t, db, gitplugin.RootPath(gitID), file, true, true)
+			assertNodeCoverage(t, db, gitplugin.NamespacePath(gitID, ns), file, true, true)
+			assertNodeCoverage(t, db, repository, file, false, false)
+			assertNodeCoverage(t, db, repository, file, true, true)
+			assertNodeCoverage(t, db, ref, file, false, true)
+			assertNodeCoverage(t, db, ref, nestedFile, false, false)
+			assertNodeCoverage(t, db, dir, nestedFile, false, true)
+			assertNodeCoverage(t, db, repository, dir, true, false)
+			assertNodeCoverage(t, db, repository, gitplugin.FilePath(repository, "README.md"), true, false)
+			assertNodeCoverage(t, db, gitplugin.RefPath(gitID, ns, "project", gitplugin.KindTag, "feature/api"), file, true, false)
+			assertNodeCoverage(t, db, gitplugin.RepositoryPath(gitID+1, ns, "project"), file, true, false)
+
 			iceberg := engines["iceberg_rest"]
 			roots = append(roots, plugin.EngineCatalogRootPath(plugin.IcebergCatalogModel(), iceberg))
 			parent := plugin.TabularNamespacePath(iceberg, "namespace", "a")

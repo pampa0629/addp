@@ -8,6 +8,7 @@ import (
 	"time"
 
 	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/dataitem/authorizationfacts"
 	engineplugin "github.com/addp/common/engine/plugin"
 	"github.com/addp/system/internal/authorization"
 	"github.com/addp/system/internal/iam"
@@ -26,8 +27,24 @@ func exerciseSourceReadRequestDecisions(t *testing.T, db *gorm.DB, base enginepl
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 
-	path := engineplugin.FileItemPath(base.EngineID, "documents/source-read-decision.pdf")
-	binding := testReadBindings(path)[0]
+	// A PDF object has a native identity. A filesystem file would instead
+	// require scanned composition facts and cannot use the table fixture.
+	if err := db.Exec("UPDATE system.engines SET engine_type='minio' WHERE id=? AND tenant_id=?", base.EngineID, tenantID).Error; err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := db.Exec("UPDATE system.engines SET engine_type='postgresql' WHERE id=? AND tenant_id=?", base.EngineID, tenantID).Error; err != nil {
+			t.Error(err)
+		}
+	}()
+	path := engineplugin.ObjectItemPath(base.EngineID, "documents", "source-read-decision.pdf")
+	facts := exactNativeObjectFacts(t, path)
+	reader := bindingFactsReaderFunc(func(_ context.Context, tenant uint, fp string) (*authorizationfacts.AuthorizationFacts, error) {
+		if int64(tenant) != tenantID || fp != facts.ItemFingerprint {
+			return nil, commonapi.ErrNotFound
+		}
+		return &facts, nil
+	})
 	rawPath, err := json.Marshal(path)
 	if err != nil {
 		t.Fatal(err)
@@ -61,16 +78,19 @@ func exerciseSourceReadRequestDecisions(t *testing.T, db *gorm.DB, base enginepl
 	requester, _ := newUser(t, time.Hour)
 	requesterActor := Actor{TenantID: tenantID, PrincipalID: requester.PrincipalID, MembershipID: requester.MembershipID,
 		AuthorizationVersion: requester.AuthorizationVersion, TokenExpiresAt: clock().Add(10 * time.Minute)}
-	newRequest := func(status string) *SourceReadRequest {
+	newRequest := func(t *testing.T) *SourceReadRequest {
+		t.Helper()
+		// Each decision has a distinct requester and pending relation.
+		applicant, _ := newUser(t, time.Hour)
 		now := clock()
 		return &SourceReadRequest{
 			RequestID: uuid.New(), TenantID: tenantID, EngineID: int64(base.EngineID), ItemID: 49855,
 			CatalogPath: rawPath, SourceLocator: "addp://engine/source-read-decision/documents/source-read-decision.pdf",
-			ItemFingerprint: binding.ItemFingerprint, BoundaryHash: binding.BoundaryHash,
+			ItemFingerprint: facts.ItemFingerprint, BoundaryHash: *facts.BoundaryHash,
 			Purpose: "knowledge indexing", Reason: "request source read", RequestedAction: SourceReadRequestActionRead,
-			ExpiryMode: SourceReadRequestExpiryUntilRevoked, Status: status,
-			RequesterPrincipalID: requester.PrincipalID, RequesterMembershipID: requester.MembershipID,
-			RequesterAuthorizationVersion: requester.AuthorizationVersion, RequestedAt: now, UpdatedAt: now,
+			ExpiryMode: SourceReadRequestExpiryUntilRevoked, Status: "pending",
+			RequesterPrincipalID: applicant.PrincipalID, RequesterMembershipID: applicant.MembershipID,
+			RequesterAuthorizationVersion: applicant.AuthorizationVersion, RequestedAt: now, UpdatedAt: now,
 		}
 	}
 	insert := func(row *SourceReadRequest) {
@@ -88,7 +108,7 @@ func exerciseSourceReadRequestDecisions(t *testing.T, db *gorm.DB, base enginepl
 		return count
 	}
 	service := NewService(NewRepository(db), func(*models.Engine) bool { return true }).
-		WithAuthorizationFactsReader(testMetaFacts{paths: []engineplugin.EngineCatalogPath{path}}).
+		WithAuthorizationFactsReader(reader).
 		WithIndependentTargetVerifier(independentVerifierFunc(func(c context.Context, tenant int64, target engineplugin.EngineCatalogPath) (int64, error) {
 			engine, err := NewRepository(db).engine(c, tenant, int64(target.EngineID), false)
 			if err != nil {
@@ -121,7 +141,7 @@ func exerciseSourceReadRequestDecisions(t *testing.T, db *gorm.DB, base enginepl
 	})
 
 	t.Run("operator permission and tenant boundary", func(t *testing.T) {
-		row := newRequest("pending")
+		row := newRequest(t)
 		insert(row)
 		foreign := operatorActor
 		foreign.TenantID++
@@ -144,7 +164,7 @@ func exerciseSourceReadRequestDecisions(t *testing.T, db *gorm.DB, base enginepl
 	})
 
 	t.Run("rejected and cancelled requests cannot be decided again", func(t *testing.T) {
-		rejected := newRequest("pending")
+		rejected := newRequest(t)
 		insert(rejected)
 		result, err := service.RejectSourceReadRequest(ctx, decision(rejected.RequestID, operatorActor))
 		if err != nil || result == nil || result.Request == nil || result.Request.Status != "rejected" {
@@ -160,9 +180,11 @@ func exerciseSourceReadRequestDecisions(t *testing.T, db *gorm.DB, base enginepl
 			}
 		}
 
-		cancelled := newRequest("pending")
+		cancelled := newRequest(t)
 		insert(cancelled)
-		if _, err := service.CancelSourceReadRequest(ctx, requesterActor, cancelled.RequestID, iam.AuditMetadata{}); err != nil {
+		applicant := Actor{TenantID: tenantID, PrincipalID: cancelled.RequesterPrincipalID, MembershipID: cancelled.RequesterMembershipID,
+			AuthorizationVersion: cancelled.RequesterAuthorizationVersion, TokenExpiresAt: clock().Add(10 * time.Minute)}
+		if _, err := service.CancelSourceReadRequest(ctx, applicant, cancelled.RequestID, iam.AuditMetadata{}); err != nil {
 			t.Fatal(err)
 		}
 		for _, decide := range []func(context.Context, SourceReadRequestDecisionInput) (*SourceReadRequestDecisionResult, error){service.RejectSourceReadRequest, service.ApproveSourceReadRequest} {
@@ -174,7 +196,7 @@ func exerciseSourceReadRequestDecisions(t *testing.T, db *gorm.DB, base enginepl
 	})
 
 	t.Run("approval issues one grant and is not replayable", func(t *testing.T) {
-		row := newRequest("pending")
+		row := newRequest(t)
 		insert(row)
 		result, err := service.ApproveSourceReadRequest(ctx, decision(row.RequestID, operatorActor))
 		if err != nil || result == nil || result.Request == nil || result.Request.Status != "approved" || result.Grant == nil {
@@ -192,10 +214,10 @@ func exerciseSourceReadRequestDecisions(t *testing.T, db *gorm.DB, base enginepl
 	})
 
 	t.Run("grant insert rolls back when request state changes", func(t *testing.T) {
-		row := newRequest("pending")
+		row := newRequest(t)
 		insert(row)
 		rollbackService := NewService(NewRepository(db), func(*models.Engine) bool { return true }).
-			WithAuthorizationFactsReader(testMetaFacts{paths: []engineplugin.EngineCatalogPath{path}}).
+			WithAuthorizationFactsReader(reader).
 			WithIndependentTargetVerifier(independentVerifierFunc(func(c context.Context, tenant int64, target engineplugin.EngineCatalogPath) (int64, error) {
 				if err := db.WithContext(c).Model(&SourceReadRequest{}).Where("request_id = ?", row.RequestID).Update("status", "cancelled").Error; err != nil {
 					return 0, err

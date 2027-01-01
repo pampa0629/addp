@@ -43,7 +43,11 @@ func (s *Service) resolveMetadataBindingsWithIndexVersion(ctx context.Context, t
 	if err != nil {
 		return nil, err
 	}
-	catalogModels := map[uint]plugin.EngineCatalogModelSpec{}
+	type bindingCatalog struct {
+		engineType string
+		model      plugin.EngineCatalogModelSpec
+	}
+	catalogModels := map[uint]bindingCatalog{}
 	for index, target := range paths {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -59,24 +63,20 @@ func (s *Service) resolveMetadataBindingsWithIndexVersion(ctx context.Context, t
 		// The registered model is a technical fact shared only within this
 		// request. Every target still proves its own exact typed identity;
 		// current source rules are observed separately after these bindings.
-		model, ok := catalogModels[target.EngineID]
+		catalog, ok := catalogModels[target.EngineID]
 		if !ok {
 			engine, err := s.repository.metadataBindingEngine(ctx, tenant, int64(target.EngineID))
 			if err != nil {
 				return nil, err
 			}
-			model, err = dbbridge.EngineCatalogModel(engine.EngineType)
+			model, err := dbbridge.EngineCatalogModel(engine.EngineType)
 			if err != nil {
 				continue
 			}
-			catalogModels[target.EngineID] = model
+			catalog = bindingCatalog{engineType: engine.EngineType, model: model}
+			catalogModels[target.EngineID] = catalog
 		}
-		names := make([]string, 0, len(target.Segments)-1)
-		for _, segment := range target.Segments[1:] {
-			names = append(names, segment.Name)
-		}
-		canonical, err := resourcetree.EngineCatalogPathFromLocator(model, &resourcetree.ResourceLocator{EngineID: target.EngineID, Type: resourcetree.ResourceType(target.Segments[len(target.Segments)-1].Kind), Path: names})
-		if err != nil || !reflect.DeepEqual(canonical, target) {
+		if !metadataTargetMatchesCatalog(catalog.engineType, catalog.model, target) {
 			continue
 		}
 		if operationIDs != nil {
@@ -99,4 +99,23 @@ func (s *Service) resolveMetadataBindingsWithIndexVersion(ctx context.Context, t
 		result[index] = binding
 	}
 	return result, nil
+}
+
+// ProveMetadataTarget has already matched the complete Meta boundary. A Git
+// namespace and a directory can both repeat, and names alone lose ref kind.
+func metadataTargetMatchesCatalog(engineType string, model plugin.EngineCatalogModelSpec, target plugin.EngineCatalogPath) bool {
+	if engineType == "git" {
+		if model.PathVersion != target.Version || model.RootTerm != plugin.EngineCatalogTermService || plugin.EngineCatalogLeafTerm(model) != plugin.EngineCatalogTermFile || !authorizationfacts.IsGitFileTarget(target) {
+			return false
+		}
+		parent := target
+		parent.Segments = parent.Segments[:len(parent.Segments)-1]
+		return authorizationfacts.NodeIdentityMatchesEngine(engineType, parent)
+	}
+	names := make([]string, 0, len(target.Segments)-1)
+	for _, segment := range target.Segments[1:] {
+		names = append(names, segment.Name)
+	}
+	canonical, err := resourcetree.EngineCatalogPathFromLocator(model, &resourcetree.ResourceLocator{EngineID: target.EngineID, Type: resourcetree.ResourceType(target.Segments[len(target.Segments)-1].Kind), Path: names})
+	return err == nil && reflect.DeepEqual(canonical, target)
 }
