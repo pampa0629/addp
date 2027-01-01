@@ -55,12 +55,13 @@ class _MemoryDatabase:
 
     async def execute(self, statement, params=()):
         if statement.startswith("INSERT INTO pdf_generation"):
-            tenant, library, engine, item, generation, digest, source_format, profile = params
+            tenant, library, engine, item, generation, digest, source_format, profile, git_blob = params
             self.rows[generation] = {
                 "key": (tenant, library, engine, item),
                 "generation": generation,
                 "digest": digest,
                 "source_format": source_format,
+                "git_blob": git_blob,
                 "profile": profile,
                 "model_version": None,
                 "deployment": None,
@@ -181,6 +182,9 @@ class _Access:
         self.digest = hashlib.sha256(PDF).hexdigest()
         self.read_calls = 0
         self.user = AuthorizationContext(principal_id=11, tenant_id=1, tenant_membership_id=21)
+
+    async def index_snapshot(self, doc, source_format):
+        return await self.read(doc, "index"), None
 
     async def lock_publication(self, db, doc):
         await self.require_library(doc, "index")

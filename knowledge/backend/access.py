@@ -2,8 +2,9 @@
 
 import base64
 import json
+import re
 from datetime import UTC, datetime
-from hashlib import sha256
+from hashlib import sha1, sha256
 from urllib.parse import quote
 
 import httpx
@@ -19,7 +20,7 @@ from authorization_permissions_generated import (
     KNOWLEDGE_LIBRARY_READ,
     KNOWLEDGE_LIBRARY_UPDATE,
 )
-from flow import Document
+from flow import Document, SourceVersionChanged
 from format_facts import FormatFacts
 from source import SourceAuthorizationBoundaryChanged, SourceAuthorizationRequired, SourceReader
 from protection import ProjectionStore, apply_projection, snapshot_hash
@@ -52,7 +53,7 @@ def _source_path(item):
         path = item.get("full_name")
         if not isinstance(path, str):
             raise PermissionError
-        return path.split("/"), ""
+        return path.split("/"), "", False
 
     catalog = storage["catalog_path"]
     if (
@@ -78,7 +79,7 @@ def _source_path(item):
         raise PermissionError
     payload = json.dumps(catalog, ensure_ascii=False, separators=(",", ":")).encode()
     encoded = base64.urlsafe_b64encode(payload).rstrip(b"=").decode("ascii")
-    return [part["name"] for part in parts[1:]], "&catalog_path=" + encoded
+    return [part["name"] for part in parts[1:]], "&catalog_path=" + encoded, any(p["term"] == "ref" for p in parts)
 
 
 def document_target(doc, item, allowed_formats):
@@ -104,7 +105,7 @@ def document_target(doc, item, allowed_formats):
     facts.require_single_document()
     if facts.format not in allowed_formats:
         raise PermissionError
-    names, catalog_query = _source_path(item)
+    names, catalog_query, git = _source_path(item)
     path = "/".join(names)
     segments = path.split("/")
     if (
@@ -118,7 +119,10 @@ def document_target(doc, item, allowed_formats):
         raise PermissionError
     encoded_path = "/".join(quote(name, safe="") for name in names)
     locator = f"addp://engine/{doc.engine}/path/{encoded_path}?type={item_type}&item_id={doc.item}{catalog_query}"
-    return {"locator": locator, "storage_ref": path, "format": facts.format}
+    target = {"locator": locator, "storage_ref": path, "format": facts.format}
+    if git:
+        target["git"] = True
+    return target
 
 
 def pdf_target(doc, item):
@@ -285,8 +289,8 @@ class RequestAccess:
             raise PermissionError
         await self.library(doc.library, operation == "index")
 
-    async def _visible_target(self, doc: Document, allowed_formats):
-        await self.require_library(doc, "read")
+    async def _visible_target(self, doc: Document, allowed_formats, operation="read"):
+        await self.require_library(doc, operation)
         async with MetaClient(self.settings.meta_url, user_token=self._token) as meta:
             try:
                 item = await meta.get(f"/api/v1/meta/items/{doc.item}")
@@ -308,16 +312,31 @@ class RequestAccess:
         target = await self._visible_target(doc, allowed_formats)
         return target["format"]
 
-    async def check_source_read(self, doc: Document, source_format: str) -> None:
-        """Observe current source read authorization without opening bytes.
+    async def index_snapshot(self, doc: Document, source_format: str) -> tuple[bytes, str | None]:
+        target = await self._visible_target(doc, (source_format,), "index")
+        data = await self._read_target(doc, "index", target)
+        if not target.get("git"):
+            return data, None
+        blob = await self._probe_source(doc, target)
+        # Git object IDs cover the blob header as well as the exact raw bytes.
+        # A moving ref must not bind the bytes of A to the version of B.
+        header = b"blob %d\0" % len(data)
+        actual = sha1(header, usedforsecurity=False) if len(blob) == 40 else sha256(header)
+        actual.update(data)
+        if actual.hexdigest() != blob:
+            raise SourceVersionChanged
+        return data, blob
 
-        System owns the source Grant decision.  The HEAD probe reuses the same
-        locator and storage reference as ``knowledge/source-stream`` and only
-        returns authorization facts, so library search does not repeatedly read
-        Business originals merely to decide whether indexed passages may be
-        delivered.
-        """
+    async def check_source_read(self, doc: Document, source_format: str) -> str | None:
+        """Check current authorization and Git tree identity without reading bytes."""
         target = await self._visible_target(doc, (source_format,))
+        return await self._probe_source(doc, target)
+
+    async def _probe_source(self, doc, target):
+        headers = {"Authorization": "Bearer " + self._token}
+        git = target.get("git")
+        if git:
+            headers["X-ADDP-Git-Blob"] = "check"
         origin = self.settings.system_url
         async with httpx.AsyncClient(
             base_url=origin, transport=trace_transport(origin), trust_env=False, timeout=30
@@ -325,7 +344,7 @@ class RequestAccess:
             response = await client.head(
                 "/api/v1/system/knowledge/source-stream",
                 params={"locator": target["locator"], "storage_ref": target["storage_ref"]},
-                headers={"Authorization": "Bearer " + self._token},
+                headers=headers,
             )
         if response.status_code in (403, 409):
             # System carries the decision in a header because HEAD has no body.
@@ -339,6 +358,8 @@ class RequestAccess:
                     error_code = payload.get("error_code")
             if response.status_code == 403 and error_code == SourceAuthorizationRequired.error_code:
                 raise SourceAuthorizationRequired
+            if git and response.status_code == 409 and error_code == "source_version_changed":
+                raise SourceVersionChanged
             if response.status_code == 409 and error_code == SourceAuthorizationBoundaryChanged.error_code:
                 raise SourceAuthorizationBoundaryChanged
         if response.status_code in (401, 403):
@@ -348,6 +369,13 @@ class RequestAccess:
             raise PermissionError("source read check unavailable")
         await self.require_library(doc, "read")
 
+        if git:
+            blob = response.headers.get("X-ADDP-Git-Blob", "")
+            if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", blob):
+                raise RuntimeError("Git file version unavailable")
+            return blob
+        return None
+
     async def require_unlink(self, doc):
         await self.require_library(doc, "index")
 
@@ -355,10 +383,7 @@ class RequestAccess:
         return await self._source_for(doc, operation, ("pdf",))
 
     async def _source_for(self, doc, operation, allowed_formats):
-        await self.require_library(doc, operation)
-        async with MetaClient(self.settings.meta_url, user_token=self._token) as meta:
-            item = await meta.get(f"/api/v1/meta/items/{doc.item}")
-        target = document_target(doc, item, allowed_formats)
+        target = await self._visible_target(doc, allowed_formats, operation)
         return await self._read_target(doc, operation, target)
 
     async def _read_target(self, doc, operation, target):
