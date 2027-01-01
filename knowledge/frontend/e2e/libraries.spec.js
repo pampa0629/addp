@@ -82,7 +82,7 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membersh
       if (state.catalogDenied) return reply({}, 403)
       return reply({ data: linked ? [
         format === 'markdown'
-          ? { engine_id: 4, item_id: 9, name: 'manual.md', locator: textLocator, format, status: 'active', generation: textRevision }
+          ? { engine_id: 4, item_id: 9, name: 'manual.md', locator: textLocator, format, status: 'active', generation: state.gitGeneration || textRevision, git_source: !!state.gitGeneration }
           : format === 'text'
             ? { engine_id: 4, item_id: 9, name: 'manual.txt', locator: plainTextLocator, format, status: 'active', generation: textRevision }
           : { engine_id: 4, item_id: 7, name: 'manual.pdf', locator, format: 'pdf', status: 'active', generation: revision },
@@ -165,6 +165,9 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membersh
     if (method === 'POST' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/search\/page$/.test(path) && req.postDataJSON().query === '巡检') {
       state.searchPayloads.push({ path, body: req.postDataJSON() })
       if (state.searchDenied || state.sourceDenied) return reply({}, 403)
+      if (state.staleContinuation && req.postDataJSON().cursor) {
+        return reply({ data: [], page: { stale_index: true, has_more: false, next_cursor: null } })
+      }
       if (state.pageFailure && req.postDataJSON().cursor) {
         return reply({ error_code: state.pageFailure.code }, state.pageFailure.status)
       }
@@ -172,7 +175,7 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membersh
       return reply({ data: [
         { generation: revision, part: 0, page: 2, text: '汛期应增加巡检频次，发现渗漏及时记录水位并上报。', engine_id: 4, item_id: 7 },
         { generation: secondRevision, part: 0, page: 3, text: '设计阶段应保留巡检记录和风险处置说明。', engine_id: 4, item_id: 8 }
-      ], page: { limit: 20, has_more: !!state.pageFailure, next_cursor: state.pageFailure ? 'next-library' : null } })
+      ], page: { limit: 20, has_more: !!(state.pageFailure || state.staleContinuation), next_cursor: state.pageFailure || state.staleContinuation ? 'next-library' : null } })
     }
     if (method === 'POST' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/search\/page$/.test(path) && req.postDataJSON().query === 'Markdown') {
       return format === 'markdown' && linked ? reply({ data: [
@@ -725,6 +728,18 @@ for (const [status, code, message] of [
   })
 }
 
+test('a stale continuation clears previously displayed library passages', async ({ page }) => {
+  const state = await visit(page, [read, meta])
+  state.staleContinuation = true
+  await page.getByPlaceholder('输入关键词，检索当前知识库').fill('巡检')
+  await button(page, '检索').click()
+  await expect(page.locator('article')).toHaveCount(2)
+  await button(page, '加载更多检索结果').click()
+  await expect(page.getByText(/部分文档的索引已过期/)).toBeVisible()
+  await expect(page.locator('article')).toHaveCount(0)
+  expect(state.unexpected).toEqual([])
+})
+
 test('library search covers all active documents without selecting one', async ({ page }) => {
   const state = await visit(page, [read, meta])
   state.setLinked(true)
@@ -840,6 +855,53 @@ test('document picker defers engine roots until the user expands one', async ({ 
   }
   expect(state.calls.some(call => call.includes('/api/v1/meta/resource-tree/7'))).toBe(false)
   expect(state.calls.some(call => call.includes('/api/v1/meta/resource-tree/8'))).toBe(false)
+  expect(state.unexpected).toEqual([])
+})
+
+test('Git follow checks only the confirmed version, switches generation and stops on denial', async ({ page }) => {
+  const state = await visit(page, [read, meta, 'knowledge.library.update'], 'zh-cn', 'markdown')
+  state.setLinked(true)
+  state.gitGeneration = textRevision
+  const checks = []
+  const base = root + '/2/engines/4/items/9/text-generations/'
+  await page.route('**' + base + '**', route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    checks.push(request.method() + ' ' + url.pathname + url.search)
+    if (checks.length === 3) return route.fulfill({ status: 403, json: {} })
+    if (checks.length === 2) state.gitGeneration = secondRevision
+    return route.fulfill({ json: { generation: state.gitGeneration } })
+  })
+  await button(page, '刷新文档').click()
+  await page.getByRole('button', { name: /manual.md/ }).click()
+  await expect(page.getByRole('dialog', { name: 'manual.md' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await button(page, '跟随 Git 更新').click()
+  await button(page.getByRole('dialog'), '取消').click()
+  expect(checks).toEqual([])
+  await confirm(page, '跟随 Git 更新')
+  await expect(page.getByText(/Git 原件未变化/)).toBeVisible()
+  const check = id => 'POST ' + base + id + '/refresh?if_git_changed=true'
+  expect(checks).toEqual([check(textRevision)])
+  await page.getByPlaceholder('输入关键词，检索当前知识库').fill('巡检')
+  await button(page, '检索').click()
+  await expect(page.getByText(/汛期应增加巡检/)).toBeVisible()
+  await button(page, '检索').click()
+  await expect(page.getByText('操作未获授权。')).toBeVisible()
+  await expect(page.locator('article')).toHaveCount(0)
+  await expect(button(page, '跟随 Git 更新')).toBeEnabled()
+  expect(checks).toEqual([check(textRevision), check(textRevision), check(secondRevision)])
+  expect(state.searchPayloads).toHaveLength(1)
+  await confirm(page, '跟随 Git 更新')
+  await expect(button(page, '停止跟随 Git 更新')).toBeEnabled()
+  await page.getByRole('button', { name: /design.pdf/ }).click()
+  await expect(page.getByRole('dialog', { name: 'design.pdf' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(button(page, '停止跟随 Git 更新')).toHaveCount(0)
+  await page.getByPlaceholder('输入关键词，检索当前知识库').fill('巡检')
+  await button(page, '检索').click()
+  await expect(page.getByText(/汛期应增加巡检/)).toBeVisible()
+  expect(checks).toHaveLength(4)
   expect(state.unexpected).toEqual([])
 })
 

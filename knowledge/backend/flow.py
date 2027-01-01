@@ -345,8 +345,33 @@ class Knowledge:
             raise ValueError("inconsistent embeddings")
         return response
 
+    async def changed_git_blob(
+        self, access: Access, doc: Document, generation: UUID, source_format: str
+    ) -> str | None:
+        """Return the version to rebuild, or None when the active index matches."""
+        require_user(access, doc)
+        await access.require_library(doc, "index")
+        await self._require_protection(access, doc, generation)
+        blob = await access.check_source_read(doc, source_format)
+        if not blob:
+            raise PermissionError("expected a Git source")
+        # Check the binding after the remote probe. A concurrent replacement
+        # must never turn this request into a refresh of the newer generation.
+        await access.require_library(doc, "index")
+        row = await (
+            await self.db.execute(
+                f"SELECT git_blob FROM pdf_generation WHERE {MATCH} "
+                "AND generation=%s AND source_format=%s AND state='active'",
+                (*doc.key, generation, source_format),
+            )
+        ).fetchone()
+        if not row:
+            raise SourceVersionChanged
+        return None if row[0] == blob else blob
+
     async def _link(
-        self, access: Access, doc: Document, source_format: str, *, replacing: UUID | None = None
+        self, access: Access, doc: Document, source_format: str, *,
+        replacing: UUID | None = None, expected_blob: str | None = None,
     ) -> UUID:
         require_user(access, doc)
         # Read one authorized source snapshot for this association.  The
@@ -354,6 +379,8 @@ class Knowledge:
         # reuse the same bytes.  Boundary checks below still revalidate the
         # current source digest and generation before publication.
         source_data, git_blob = await access.index_snapshot(doc, source_format)
+        if expected_blob is not None and git_blob != expected_blob:
+            raise SourceVersionChanged
         await recover_writes(self.db, self.index, doc)
         digest = sha256(source_data).hexdigest()
         generation = uuid4()
@@ -365,6 +392,8 @@ class Knowledge:
                     (*doc.key, replacing),
                 )
                 if old.rowcount != 1:
+                    if expected_blob is not None:
+                        raise SourceVersionChanged
                     raise PermissionError("stale replacement")
             await self.db.execute(
                 "INSERT INTO pdf_generation (tenant,library,engine,item,generation,digest,source_format,state,profile,git_blob) "
@@ -450,17 +479,20 @@ class Knowledge:
                 )
         return generation
 
-    async def link(self, access: Access, doc: Document, *, replacing: UUID | None = None) -> UUID:
-        return await self._link(access, doc, "pdf", replacing=replacing)
+    async def link(
+        self, access: Access, doc: Document, *, replacing: UUID | None = None, expected_blob: str | None = None
+    ) -> UUID:
+        return await self._link(access, doc, "pdf", replacing=replacing, expected_blob=expected_blob)
 
     async def link_text(
-        self, access: Access, doc: Document, source_format: str, *, replacing: UUID | None = None
+        self, access: Access, doc: Document, source_format: str, *,
+        replacing: UUID | None = None, expected_blob: str | None = None,
     ) -> UUID:
         if source_format not in ("text", "markdown"):
             raise PermissionError("unsupported text format")
         if hasattr(access, "text_format") and await access.text_format(doc) != source_format:
             raise PermissionError("source format changed")
-        return await self._link(access, doc, source_format, replacing=replacing)
+        return await self._link(access, doc, source_format, replacing=replacing, expected_blob=expected_blob)
 
     async def search(
         self, access: Access, doc: Document, query: str, allowed_formats=("pdf",)

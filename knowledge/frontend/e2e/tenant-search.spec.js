@@ -18,6 +18,9 @@ async function visitTenantSearch(page, denial) {
     calls.push(method + ' ' + path)
     if (path === root && method === 'GET') return reply({ data: rows, page: 1, page_size: 10, total: rows.length, total_pages: 1 })
     if (path === root + '/search/page' && method === 'POST' && req.postDataJSON().cursor === 'next-tenant') {
+      if (denial === 'stale') return reply({ data: [
+        { library_id: 2, engine_id: 49, item_id: 9, generation: 'generation-2', part: 0, text: '最新巡检记录', format: 'markdown' }
+      ], page: { stale_index: true, has_more: false, next_cursor: null } })
       return reply({ error_code: 'forbidden' }, 403)
     }
     if (path === root + '/search/page' && method === 'POST') return reply({ data: [
@@ -68,4 +71,13 @@ test('keeps current hits alongside stale notice and clears a superseded PDF cita
   await expect(panel.getByText('原件或引用版本已变化，请重新检索。若索引已过期，请联系知识库维护者刷新索引。')).toBeVisible()
   await expect(panel.getByText('跨库检索命中的巡检片段。')).toHaveCount(0)
   await expect(button(panel, '加载更多检索结果')).toHaveCount(0)
+})
+
+test('a stale tenant continuation keeps only newly verified hits', async ({ page }) => {
+  await visitTenantSearch(page, 'stale')
+  const panel = page.locator('.tenant-search')
+  await button(panel, '加载更多检索结果').click()
+  await expect(panel.getByText('最新巡检记录')).toBeVisible()
+  await expect(panel.getByText('跨库检索命中的巡检片段。')).toHaveCount(0)
+  await expect(panel.getByText(/部分文档的索引已过期/)).toBeVisible()
 })
