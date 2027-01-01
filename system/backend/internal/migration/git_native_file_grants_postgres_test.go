@@ -20,6 +20,8 @@ func TestGitNativeFileGrantsForwardMigrationAgainstPostgres(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Exercise the historical constraint with its original flat identity.
+		binding.ItemFingerprint, binding.BoundaryHash = binding.PreviousGitIdentity()
 		raw, err := json.Marshal(target)
 		if err != nil {
 			t.Fatal(err)
@@ -94,6 +96,8 @@ func TestGitNativeFileGrantIdentityOrderMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Exercise the historical constraint with its original flat identity.
+	binding.ItemFingerprint, binding.BoundaryHash = binding.PreviousGitIdentity()
 	raw, err := json.Marshal(target)
 	if err != nil {
 		t.Fatal(err)

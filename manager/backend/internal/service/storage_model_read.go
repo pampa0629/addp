@@ -126,7 +126,7 @@ func (s *MetadataService) prepareStorageRead(ctx context.Context, target *Storag
 		if s.objectSourceChecker == nil {
 			return nil, commonClient.ErrManagerPreviewReadUnavailable
 		}
-		if target.item == nil || target.StorageRef != target.item.FullName || string(target.Descriptor.Layout) != "single" {
+		if target.item == nil || (target.EngineType != "git" && target.StorageRef != target.item.FullName) || string(target.Descriptor.Layout) != "single" {
 			return nil, commonClient.ErrManagerPreviewReadDenied
 		}
 		var primary plugin.EngineCatalogPath
@@ -144,7 +144,7 @@ func (s *MetadataService) prepareStorageRead(ctx context.Context, target *Storag
 			engine := target.engine
 			loc, err := resourcetree.ParseURI(target.locator)
 			path, ok := engineaccess.GitFileTarget(loc, target.item, *tenantID)
-			if err != nil || !ok || loc.ItemID == nil || path.EngineID != target.EngineID || target.ItemFingerprint != target.item.Fingerprint ||
+			if err != nil || !ok || loc.ItemID == nil || path.StringPath() != target.StorageRef || path.EngineID != target.EngineID || target.ItemFingerprint != target.item.Fingerprint ||
 				engine == nil || engine.ID != target.EngineID || engine.EngineType != target.EngineType || engine.TenantID == nil || *engine.TenantID != *tenantID {
 				return nil, commonClient.ErrManagerPreviewReadDenied
 			}

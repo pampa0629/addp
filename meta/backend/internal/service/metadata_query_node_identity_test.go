@@ -38,8 +38,8 @@ func TestResolveGitNodeIdentity(t *testing.T) {
 	root := create(nil, "service", "GitHub pampa0629 addp", "", rootPath)
 	namespace := create(&root.ID, "namespace", "pampa0629", namespacePath.StringPath(), namespacePath)
 	repository := create(&namespace.ID, "repository", "gischain", repositoryPath.StringPath(), repositoryPath)
-	ref := create(&repository.ID, "ref", "main", refPath.StringPath(), refPath)
-	create(&ref.ID, "dir", "docs", directoryPath.StringPath(), directoryPath)
+	ref := create(&repository.ID, "ref", "branch:main", refPath.StoragePath(), refPath)
+	create(&ref.ID, "dir", "docs", directoryPath.StoragePath(), directoryPath)
 	svc := NewMetadataQueryService(db)
 	for _, path := range []plugin.EngineCatalogPath{rootPath, namespacePath, repositoryPath, refPath, directoryPath} {
 		fact, err := svc.ResolveNodeIdentity(t.Context(), tenant, authorizationfacts.NodeIdentityQuery{Target: path})
@@ -53,6 +53,11 @@ func TestResolveGitNodeIdentity(t *testing.T) {
 		if err != nil || fact.Exists {
 			t.Fatalf("branch proved a tag %v: %+v %v", other, fact, err)
 		}
+	}
+	create(&repository.ID, "ref", "tag:main", tag.StoragePath(), tag)
+	refs, err := svc.QueryNodeIdentities(t.Context(), tenant, authorizationfacts.NodeIdentityOwnerPageQuery{NodeIdentityPageQuery: authorizationfacts.NodeIdentityPageQuery{Target: repositoryPath, Page: 1, PageSize: 100}})
+	if err != nil || len(refs.Nodes) != 2 || refs.Nodes[0].Target.StoragePath() != refPath.StoragePath() || refs.Nodes[1].Target.StoragePath() != tag.StoragePath() {
+		t.Fatalf("Git refs: %+v %v", refs, err)
 	}
 	page, err := svc.QueryNodeIdentities(t.Context(), tenant, authorizationfacts.NodeIdentityOwnerPageQuery{NodeIdentityPageQuery: authorizationfacts.NodeIdentityPageQuery{Target: rootPath, Page: 1, PageSize: 100}})
 	if err != nil || page.Total != 1 || len(page.Nodes) != 1 || page.Nodes[0].Target.StringPath() != namespacePath.StringPath() {

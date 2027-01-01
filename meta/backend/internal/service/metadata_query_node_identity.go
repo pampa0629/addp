@@ -70,11 +70,13 @@ func resolveNodeIdentitySnapshot(tx *gorm.DB, tenantID uint, input authorization
 			childType = "prefix"
 		}
 		var nodes []models.MetaNode
+		name := segment.Name
 		columns := "id,name,full_name"
 		if gitPath && childType == "ref" {
 			columns += ",attributes"
+			name = segment.GitRefNodeName()
 		}
-		if err := tx.Model(&models.MetaNode{}).Select(columns).Where("tenant_id=? AND engine_id=? AND parent_node_id=? AND node_type=? AND name=? AND deleted_at IS NULL", tenantID, target.EngineID, parent, childType, segment.Name).Limit(2).Find(&nodes).Error; err != nil {
+		if err := tx.Model(&models.MetaNode{}).Select(columns).Where("tenant_id=? AND engine_id=? AND parent_node_id=? AND node_type=? AND name=? AND deleted_at IS NULL", tenantID, target.EngineID, parent, childType, name).Limit(2).Find(&nodes).Error; err != nil {
 			return nil, 0, err
 		}
 		if len(nodes) == 0 {
@@ -116,7 +118,7 @@ func nodeIdentityFullName(path plugin.EngineCatalogPath) (string, error) {
 		return "", errors.New("missing node identity")
 	}
 	if authorizationfacts.IsGitNodeIdentityTarget(path) {
-		return path.StringPath(), nil
+		return path.StoragePath(), nil
 	}
 	last := path.Segments[len(path.Segments)-1]
 	switch last.Term {
@@ -213,7 +215,11 @@ func (s *MetadataQueryService) QueryNodeIdentities(ctx context.Context, tenantID
 					if !ok || len(catalogPath.Segments) == 0 || catalogPath.Segments[len(catalogPath.Segments)-1].Term != "ref" {
 						return errors.New("inconsistent Git ref node identity")
 					}
-					kind = catalogPath.Segments[len(catalogPath.Segments)-1].Kind
+					ref := catalogPath.Segments[len(catalogPath.Segments)-1]
+					if catalogPath.EngineID != target.EngineID || !slices.Equal(catalogPath.Segments[:len(catalogPath.Segments)-1], target.Segments) || node.Name != ref.GitRefNodeName() {
+						return errors.New("inconsistent Git ref scope")
+					}
+					kind, node.Name = ref.Kind, ref.Name
 				}
 			}
 			target.Segments = append(slices.Clone(input.Target.Segments), plugin.EngineCatalogSegment{Term: term, Kind: kind, Name: node.Name})

@@ -7,6 +7,7 @@ import (
 
 	"github.com/addp/common/engine/plugin"
 	commonModels "github.com/addp/common/models"
+	"github.com/addp/common/resourcetree"
 	"github.com/addp/meta/internal/metaitem"
 	"github.com/addp/meta/internal/metapath"
 	"github.com/addp/meta/internal/models"
@@ -111,6 +112,25 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 			failures.Add(dirPath, err)
 		}
 		if !scanresource.DirectDirectoryRefresh(ctx) {
+			// Repository listings enumerate branches and tags only. An explicit
+			// commit scan is independent of the current tips and their lifetimes.
+			if resource.EngineType == "git" && parentNode.NodeType == "repository" {
+				children, err := s.repo.GetChildNodes(parentNode.ID)
+				if err != nil {
+					failures.Add(dirPath, err)
+					return
+				}
+				for _, child := range children {
+					p, ok := resourcetree.CatalogPathFromAttributes(child.Attributes)
+					if !ok || p.EngineID != resource.ID || len(p.Segments) != len(catalogPath.Segments)+1 || !catalogPathIsPrefix(catalogPath, *p) {
+						continue
+					}
+					ref := p.Segments[len(p.Segments)-1]
+					if child.NodeType == "ref" && ref.Kind == "commit" && ref.ValidGitRef() && child.FullName == p.StoragePath() {
+						scannedSubdirFullNames[child.FullName] = true
+					}
+				}
+			}
 			if err := s.repo.SoftDeleteChildNodesExceptFullNames(ctx, parentNode, scannedSubdirFullNames); err != nil {
 				s.log.Warn("清理已消失的子目录节点失败", "path", dirPath, "node_id", parentNode.ID, "error", err)
 				failures.Add(dirPath, err)
@@ -218,6 +238,12 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 			return totalItems, extractionStats, failures.Err()
 		}
 		subdirName := subdir.Name
+		if resource.EngineType == "git" && len(subdir.EngineCatalogPath.Segments) > 0 {
+			leaf := subdir.EngineCatalogPath.Segments[len(subdir.EngineCatalogPath.Segments)-1]
+			if leaf.Term == "ref" {
+				subdirName = leaf.GitRefNodeName()
+			}
+		}
 		subdirAttrs := scanresource.FileDirectoryNodeAttributesWithCatalogPath(subdir.Path, subdir.EngineCatalogPath)
 		subdirFullName := metapath.JoinFSPath(parentNode.FullName, subdirName)
 		scannedSubdirFullNames[subdirFullName] = true

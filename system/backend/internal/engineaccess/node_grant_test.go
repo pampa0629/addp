@@ -122,7 +122,7 @@ func TestValidateSourceGrantTargetAcceptsGitNativeFile(t *testing.T) {
 	if err := validateSourceGrantTarget(grant); err != nil {
 		t.Fatalf("Git native file grant rejected: %v", err)
 	}
-	if got := commonmodels.GenerateItemFingerprint(target.EngineID, target.StringPath()); got != grant.ItemFingerprint {
+	if got := commonmodels.GenerateItemFingerprint(target.EngineID, target.StoragePath()); got != grant.ItemFingerprint {
 		t.Fatalf("unexpected Git item fingerprint %q", grant.ItemFingerprint)
 	}
 }

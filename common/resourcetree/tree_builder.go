@@ -316,6 +316,13 @@ func (b *TreeBuilder) convertMetaNode(engine *models.Engine, node *models.MetaNo
 			loc = structured
 		}
 	}
+	label := node.Name
+	if engine.EngineType == "git" && node.NodeType == "ref" && loc.CatalogPath != nil && len(loc.CatalogPath.Segments) > 0 {
+		ref := loc.CatalogPath.Segments[len(loc.CatalogPath.Segments)-1]
+		if ref.ValidGitRef() && ref.GitRefNodeName() == node.Name {
+			label = ref.Kind + ":" + ref.Name
+		}
+	}
 	loc.NodeID = &node.ID
 	metadata := engineTreeMetadata(engine, node.FullName, node.ScanStatus, node.LastScanAt)
 	metadata["node_id"] = node.ID
@@ -333,7 +340,7 @@ func (b *TreeBuilder) convertMetaNode(engine *models.Engine, node *models.MetaNo
 	treeNode := &TreeNode{
 		ID:          locatorURI,
 		Locator:     locatorURI,
-		Label:       node.Name,
+		Label:       label,
 		Type:        node.NodeType,
 		TypeLabel:   catalogTypeLabel(engine, node.NodeType),
 		Icon:        getIconByType(node.NodeType),
