@@ -383,15 +383,13 @@ def validate_path_selected_scheduling(repository: Path) -> list[str]:
 """
             if allowed in block.partition("    steps:\n")[0]:
                 workflow = workflow.replace(block, block.replace(allowed, "", 1), 1)
-        # The two top-level selectors use a reviewed replacement policy. It
-        # cancels a superseded first-attempt pull_request run for the same PR
-        # and an older push to the same main branch. Tag, schedule and manual
-        # runs keep a run-id group. Any other workflow/job concurrency remains
-        # rejected because it can replace hosted evidence outside that boundary.
+        # Both workflows replace superseded PR runs. On main only Release/T2
+        # cancels active runs. Platform replaces the pending push only.
+        # Keep tag, schedule and manual evidence in run-specific groups.
         reviewed = {
             "platform-ci.yml": """concurrency:
   group: ${{ github.event_name == 'pull_request' && format('platform-ci-pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'platform-ci-main') || format('platform-ci-run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 """,
             "release-and-t2-gates.yml": """concurrency:
   group: ${{ github.event_name == 'pull_request' && format('release-t2-pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'release-t2-main') || format('release-t2-run-{0}', github.run_id) }}
