@@ -132,6 +132,47 @@ addp_dev_owned_listener() {
   return 1
 }
 
+# --strictPort only protects one socket. All dev servers launched from the
+# same frontend directory also share node_modules and Vite's optimizer cache.
+addp_dev_check_vite_directory() {
+  local directory="$1" owner="${2:-}" physical pids pid
+  physical=$(cd "$directory" && pwd -P) || return 1
+  # Keep only PIDs. Never write another process's command line to the logs.
+  pids=$(
+    set -o pipefail
+    ps -A -ww -o pid=,command= | awk -v bin="$physical/node_modules/.bin/vite" '
+      $1 ~ /^[0-9]+$/ && $2 ~ /(^|\/)node$/ {
+        pid=$1
+        sub(/^[[:space:]]*[0-9]+[[:space:]]+[^[:space:]]+[[:space:]]+/, "")
+        if ($0 == bin || index($0, bin " ") == 1) print pid
+      }'
+  ) || { echo "无法核对 Vite 进程，保留 $physical" >&2; return 1; }
+  for pid in $pids; do
+    if [[ "$owner" =~ ^[1-9][0-9]+$ ]] && addp_process_is_descendant_of "$pid" "$owner"; then
+      continue
+    fi
+    echo "$physical 已有 Vite PID ${pid}，拒绝重复启动或清理共享缓存，请先核对归属" >&2
+    return 1
+  done
+  return 0
+}
+
+# A module restart must discover foreign servers before stopping any services.
+addp_dev_check_restart_frontends() {
+  local all="$1" name variable preferred module directory owner
+  shift
+  while read -r name variable preferred; do
+    [[ "$name" == *-frontend ]] || continue
+    module=$(addp_dev_process_module "$name")
+    [[ "$all" == true || " $* " == *" $module "* ]] || continue
+    directory="$ROOT_DIR/$module/frontend"
+    [ -d "$directory" ] || continue
+    owner=$(cat "$ROOT_DIR/.dev-pids/$name.pid" 2>/dev/null || true)
+    addp_dev_check_vite_directory "$directory" "$owner" || return 1
+  done < <(addp_dev_port_specs)
+  return 0
+}
+
 addp_dev_port_busy() {
   lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1
 }

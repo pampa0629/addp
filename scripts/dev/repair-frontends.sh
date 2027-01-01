@@ -28,14 +28,13 @@ if [[ "${BASH_SOURCE[0]}" == "$0" && "$#" -gt 0 ]]; then
 fi
 
 source "${SCRIPT_DIR}/node-dependencies.sh"
+source "${SCRIPT_DIR}/ports.sh"
 if [ -f "${ROOT_DIR}/.dev-state/ports.env" ]; then
   # Keep repaired Vite processes on the same dynamically allocated frontend
   # ports as Console.  The state file contains shell assignments, so export
   # them before deriving the proxy map used by createModuleFrontendProxies().
-  # shellcheck disable=SC1091
-  source "${SCRIPT_DIR}/ports.sh"
-  # shellcheck disable=SC1091
   set -a
+  # shellcheck disable=SC1091
   source "${ROOT_DIR}/.dev-state/ports.env"
   set +a
   addp_dev_apply_endpoints
@@ -70,6 +69,7 @@ start_one() {
     echo "${name}: port ${port} is occupied by unmanaged PID(s): ${listeners}" >&2
     return 1
   fi
+  addp_dev_check_vite_directory "$ROOT_DIR/$directory" || return 1
   if [ ! -x "${ROOT_DIR}/${directory}/node_modules/.bin/vite" ]; then
     addp_install_node_dependencies "${ROOT_DIR}/${directory}"
   fi

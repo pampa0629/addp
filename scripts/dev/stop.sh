@@ -316,11 +316,11 @@ while read -r name variable preferred; do
   case "$name" in *-frontend) ;; *) continue ;; esac
   stop_process_selected "$name" || continue
   frontend_dir="$ROOT_DIR/$(addp_dev_process_module "$name")/frontend"
-  if [ -d "$frontend_dir" ]; then
+  if [ -d "$frontend_dir" ] && addp_dev_check_vite_directory "$frontend_dir"; then
     rm -rf "$frontend_dir/node_modules/.vite" "$frontend_dir/.vite" 2>/dev/null || true
   fi
 done < <(addp_dev_port_specs)
-echo "✓ 前端缓存已清理"
+echo "✓ 已完成未占用前端的缓存清理"
 
 # 保留开发二进制文件（加速重启）
 # 如需清理二进制，请手动删除: rm -rf .dev-bins
