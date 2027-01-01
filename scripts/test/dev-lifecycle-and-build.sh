@@ -978,7 +978,7 @@ addp_prepare_python_backend() {
 }
 """)
     (dev / 'platform-database.sh').write_text('addp_dev_select_database() { :; }\n')
-    (dev / 'ports.sh').write_text('addp_dev_load_saved_ports() { :; }\n')
+    (dev / 'ports.sh').write_text('addp_dev_load_saved_ports() { :; }\naddp_dev_check_restart_frontends() { :; }\n')
     (root / '.env').write_text('ADDP_HOST_NODE_NAME=fixture-host-node\nADDP_HOST_NODE_IPS=192.0.2.7,2001:db8::1\n')
     infra = root / 'scripts/infra'
     infra.mkdir(parents=True)
@@ -2506,6 +2506,8 @@ for mode in ('success', 'failure', 'running'):
 set -eu
 cd "$CASE_ROOT"
 source "$NODE_RUNTIME"
+ROOT_DIR="$CASE_ROOT"
+source "$(dirname "$NODE_RUNTIME")/../dev/ports.sh"
 export NEXT_SERVICE_CLIENT_SECRET=fixture gateway_service_client_secret=fixture GATEWAY_PORT=23456
 FRONTEND_BIND_HOST=127.0.0.1
 FRONTEND_CONFIGS=("fixture:8180:fixture/frontend:/")
@@ -2577,6 +2579,8 @@ Path(os.environ['CASE_ROOT'], 'stdin.json').write_text(json.dumps({'tty': is_tty
 set -eu
 cd "$CASE_ROOT"
 source "$NODE_RUNTIME"
+ROOT_DIR="$CASE_ROOT"
+source "$(dirname "$NODE_RUNTIME")/../dev/ports.sh"
 export NEXT_SERVICE_CLIENT_SECRET=fixture gateway_service_client_secret=fixture GATEWAY_PORT=23456
 FRONTEND_BIND_HOST=127.0.0.1
 FRONTEND_CONFIGS=("fixture:8180:fixture/frontend:/")

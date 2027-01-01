@@ -54,6 +54,18 @@ kill() {
   if [[ "$MODE" != stuck ]]; then rm "$FIX/old"; fi
 }
 ps() {
+  if [[ "$1" == -A ]]; then
+    [[ "$MODE" != ps-error ]] || return 1
+    echo "41008 node $FIX/another/$TARGET/frontend/node_modules/.bin/vite --port 5193"
+    echo "41009 node $FIX/$TARGET/frontend/node_modules/.bin/vite-other --port 5193"
+    if [[ "$MODE" == orphan ]]; then
+      echo "41005 /bin/node $FIX/$TARGET/frontend/node_modules/.bin/vite --host 127.0.0.1 --port 5193 --strictPort"
+    fi
+    if [[ -e "$FIX/old" ]]; then
+      echo "41002 node $FIX/$TARGET/frontend/node_modules/.bin/vite --port $PORT --strictPort"
+    fi
+    return 0
+  fi
   case "$2:$4" in
     41002:ppid=) echo 41001 ;;
     41001:ppid=) echo 1 ;;
@@ -136,6 +148,51 @@ touch "$FIX/new"
                 result = self.invoke("--frontend", "manager", mode=mode)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertTrue((self.root / "old").exists())
+                self.assertEqual(self.events.read_text(), "")
+
+    def test_old_vite_on_default_port_survives_repair_and_reload(self):
+        for present in (True, False):
+            if not present:
+                (self.root / "old").unlink()
+            with self.subTest(managed_listener=present):
+                result = self.invoke("--frontend", "knowledge", mode="orphan",
+                                     target="knowledge", port="15193", route="/module-ui/knowledge/")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Vite PID 41005", result.stderr)
+                self.assertEqual(self.state.read_text(), self.ports)
+                self.assertFalse((self.root / ".dev-pids/knowledge-frontend.pid").exists())
+                self.assertNotIn("signal ", self.events.read_text())
+                self.assertNotIn("npm ", self.events.read_text())
+
+    def test_restart_preflight_distinguishes_owned_and_foreign_vite(self):
+        for args, mode, allowed in (("false manager", "", True), ("false manager", "orphan", False),
+                                    ("true", "orphan", False), ("false system", "orphan", True),
+                                    ("false manager", "ps-error", False)):
+            with self.subTest(args=args, mode=mode):
+                env = dict(os.environ, FIX=str(self.root), ROOT_DIR=str(self.root), TARGET="manager",
+                           BASH_ENV=str(self.root / "mocks"), MODE=mode, PORT="15174")
+                result = subprocess.run(["bash", "-c", "source scripts/dev/lifecycle-lock.sh; "
+                                         "source scripts/dev/ports.sh; addp_dev_check_restart_frontends " + args],
+                                        cwd=self.root, env=env, capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode == 0, allowed, result.stderr)
+                self.assertEqual(self.events.read_text(), "")
+
+    def test_stop_preserves_cache_for_another_vite_in_the_same_directory(self):
+        stop = (ROOT / "scripts/dev/stop.sh").read_text()
+        cleanup = stop[stop.index("# 清理 Vite 缓存"):stop.index("# 保留开发二进制文件")]
+        marker = self.root / "knowledge/frontend/node_modules/.vite/keep"
+        marker.parent.mkdir()
+        marker.touch()
+        (self.root / "old").unlink()  # The managed listener has exited.
+        for mode, preserved in [("orphan", True), ("ps-error", True), ("", False)]:
+            with self.subTest(mode=mode):
+                env = dict(os.environ, FIX=str(self.root), ROOT_DIR=str(self.root), TARGET="knowledge",
+                           BASH_ENV=str(self.root / "mocks"), MODE=mode, PORT="15193")
+                result = subprocess.run(["bash", "-c", 'source scripts/dev/ports.sh; '
+                                         'stop_process_selected() { [ "$1" = knowledge-frontend ]; }; '
+                                         + cleanup], cwd=self.root, env=env, capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(marker.exists(), preserved)
                 self.assertEqual(self.events.read_text(), "")
 
     def test_unpublished_lock_owner_blocks_restart(self):
