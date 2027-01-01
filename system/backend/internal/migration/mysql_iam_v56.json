@@ -1,0 +1,18 @@
+{
+  "permissions": [
+    {
+      "key": "iam.api_consumer_credential.update",
+      "owner_module": "system",
+      "action": "update",
+      "allowed_scope_types": [
+        "tenant"
+      ],
+      "risk_level": "medium",
+      "tenant_customizable": false,
+      "delegable": false,
+      "status": "active",
+      "name_i18n_key": "permissions.iam.api_consumer_credential.update.name",
+      "description_i18n_key": "permissions.iam.api_consumer_credential.update.description"
+    }
+  ]
+}

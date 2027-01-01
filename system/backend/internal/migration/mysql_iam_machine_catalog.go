@@ -68,7 +68,32 @@ var mysqlIAMPromptV51 []byte
 //go:embed mysql_iam_v52.json
 var mysqlIAMKnowledgeRegistryV52 []byte
 
+//go:embed mysql_iam_v56.json
+var mysqlIAMAPIConsumerCredentialV56 []byte
+
 func installMySQLIAMCatalog(tx *gorm.DB, from int64) error {
+	if err := installMySQLIAMCatalogThrough55(tx, from); err != nil || from >= 56 {
+		return err
+	}
+	if err := installMySQLCatalogRevision(tx, mysqlIAMAPIConsumerCredentialV56); err != nil {
+		return err
+	}
+	// The role_permissions insert trigger advances active holders' authorization versions.
+	result := tx.Exec(`INSERT INTO role_permissions (role_id,permission_id,source_type)
+		SELECT r.id,p.id,'product' FROM roles r
+		JOIN permissions p ON p.permission_key='iam.api_consumer_credential.update' AND p.status='active'
+		WHERE r.tenant_id IS NULL AND r.role_key='tenant.administrator'
+		  AND r.role_type='tenant_builtin' AND r.status='active'`)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return fmt.Errorf("expected one tenant administrator API consumer credential update binding, got %d", result.RowsAffected)
+	}
+	return nil
+}
+
+func installMySQLIAMCatalogThrough55(tx *gorm.DB, from int64) error {
 	if err := installMySQLIAMCatalogThrough51(tx, from); err != nil {
 		return err
 	}

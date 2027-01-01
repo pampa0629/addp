@@ -1035,6 +1035,15 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 			verify()
 		}
 	})
+	migrateThrough55 := func(t *testing.T) {
+		t.Helper()
+		if err := migrateSystemMySQL(db, mysqlIAMFoundationOwner, 55, "mysql_iam", installMySQLIAMCatalogThrough55); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.RequireMySQL(db, mysqlIAMFoundationOwner, 55); err != nil {
+			t.Fatal(err)
+		}
+	}
 	t.Run("revision 51 to 52 separates Knowledge runtime and declaration publisher", func(t *testing.T) {
 		pool, err := db.DB()
 		if err != nil {
@@ -1042,23 +1051,13 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 		}
 		verify := knowledgeRegistryUpgrade(t, pool)
 		for range 2 {
-			if err := MigrateMySQLIAMFoundation(db); err != nil {
-				t.Fatal(err)
-			}
-			if err := RequireMySQLIAMFoundation(db); err != nil {
-				t.Fatal(err)
-			}
+			migrateThrough55(t)
 			verify()
 		}
 	})
 	t.Run("revision 52 to 53 grants Knowledge protection projection runtime permissions", func(t *testing.T) {
 		for range 2 {
-			if err := MigrateMySQLIAMFoundation(db); err != nil {
-				t.Fatal(err)
-			}
-			if err := RequireMySQLIAMFoundation(db); err != nil {
-				t.Fatal(err)
-			}
+			migrateThrough55(t)
 			var count int
 			if err := db.Raw(`SELECT COUNT(*) FROM role_permissions rp
                 JOIN roles r ON r.id=rp.role_id
@@ -1071,12 +1070,7 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 	})
 	t.Run("revision 53 to 54 grants tenant administrators asset entry read", func(t *testing.T) {
 		for range 2 {
-			if err := MigrateMySQLIAMFoundation(db); err != nil {
-				t.Fatal(err)
-			}
-			if err := RequireMySQLIAMFoundation(db); err != nil {
-				t.Fatal(err)
-			}
+			migrateThrough55(t)
 			var count int
 			if err := db.Raw(`SELECT COUNT(*) FROM role_permissions rp
                 JOIN roles r ON r.id=rp.role_id
@@ -1084,6 +1078,45 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
                 WHERE r.tenant_id IS NULL AND r.role_key='tenant.administrator'
                   AND p.permission_key='asset.entry.read'`).Scan(&count).Error; err != nil || count != 1 {
 				t.Fatalf("tenant administrator asset entry read permission: %d %v", count, err)
+			}
+		}
+	})
+	t.Run("revision 55 to 56 binds API consumer credential update only to tenant administrators", func(t *testing.T) {
+		if err := RequireMySQLIAMFoundation(db); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("database=55 process=%d", mysqlIAMFoundationVersion)) {
+			t.Fatalf("unexpected revision 55 admission result: %v", err)
+		}
+		var count int
+		if err := db.Raw("SELECT COUNT(*) FROM permissions WHERE permission_key='iam.api_consumer_credential.update'").Row().Scan(&count); err != nil || count != 0 {
+			t.Fatalf("revision 55 credential update permissions: %d, %v", count, err)
+		}
+		version := func(id int64) int64 {
+			t.Helper()
+			var v int64
+			if err := db.Raw("SELECT authorization_version FROM principals WHERE id=?", id).Row().Scan(&v); err != nil {
+				t.Fatal(err)
+			}
+			return v
+		}
+		adminBefore, otherBefore := version(administrator.ID), version(100)
+		for range 2 {
+			if err := MigrateMySQLIAMFoundation(db); err != nil {
+				t.Fatal(err)
+			}
+			if err := RequireMySQLIAMFoundation(db); err != nil {
+				t.Fatal(err)
+			}
+			var valid int
+			if err := db.Raw(`SELECT COUNT(*),COUNT(CASE WHEN r.tenant_id IS NULL AND r.role_key='tenant.administrator'
+				AND r.role_type='tenant_builtin' AND r.status='active' AND rp.source_type='product' THEN 1 END)
+				FROM role_permissions rp JOIN roles r ON r.id=rp.role_id
+				JOIN permissions p ON p.id=rp.permission_id WHERE p.permission_key='iam.api_consumer_credential.update'`).Row().Scan(&count, &valid); err != nil || count != 1 || valid != 1 {
+				t.Fatalf("credential update bindings: total=%d valid=%d err=%v", count, valid, err)
+			}
+			if got := version(administrator.ID); got != adminBefore+1 {
+				t.Fatalf("administrator authorization version: got %d want %d", got, adminBefore+1)
+			}
+			if got := version(100); got != otherBefore {
+				t.Fatalf("unrelated principal authorization version: got %d want %d", got, otherBefore)
 			}
 		}
 	})
