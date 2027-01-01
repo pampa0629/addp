@@ -40,7 +40,7 @@
 - **开发与验证**　[数据库无关分析计算契约](spec/addp引擎插件接口规范.md#数据库无关分析计算契约) · [Online 场景索引](spec/addp测试与验收规范.md#online-场景索引) · [新模块开发指南](spec/addp新模块开发指南.md)
 - **观测与预览**　[模块服务运行日志规范](spec/addp模块服务运行日志规范.md) · [平台运行观测规范](spec/addp平台运行观测规范.md) · [主机接入与采集发现](spec/addp平台运行观测规范.md#四主机接入与采集发现) · [指标查询与展示](spec/addp平台运行观测规范.md#六指标查询与展示口径) · [平台告警与通知](spec/addp平台运行观测规范.md#七平台告警与通知) · [Manager 预览浏览器门禁](spec/testing/Owner补充门禁.md#manager-预览浏览器门禁) · [Engine Catalog 概念与读取边界](concepts/addp引擎体系图.md#实时-engine-catalog元数据快照和数据预览的边界)
 - **业务与规划**　[本体定义与发布规范](spec/addp本体定义与发布规范.md) · [Outdoor 业务语义](concepts/Outdoor业务语义.md) · [Outdoor 数据治理与指标实现规范](spec/Outdoor数据治理与指标实现规范.md) · [栅格计算与成果契约规范](spec/addp栅格计算与成果契约规范.md) · [规划与进行中专题](#规划与进行中专题) · [技能文档](skills/) · [平台 Skill 规范](skills/addp-Skill规范.md) · [个人 Claude Code 环境](skills/Claude-Skills使用指南.md) · [识别问题排查](skills/Skills问题排查.md)
-- **接口专题**　[引擎插件](spec/addp引擎插件接口规范.md) · [查询与联邦执行](spec/providers/查询运行与联邦执行.md) · [数据项与组成授权](spec/authorization/数据项与组成授权.md) · [上传与任务产出](spec/authorization/上传与任务产出初始授权.md)
+- **接口专题**　[引擎插件](spec/addp引擎插件接口规范.md) · [格式插件开发示例](guide/format-runtime/README.md) · [查询与联邦执行](spec/providers/查询运行与联邦执行.md) · [数据项与组成授权](spec/authorization/数据项与组成授权.md) · [上传与任务产出](spec/authorization/上传与任务产出初始授权.md)
 
 <a id="远期设计入口"></a>
 
