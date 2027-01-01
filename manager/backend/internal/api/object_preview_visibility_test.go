@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -14,17 +15,20 @@ import (
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/plugins/elasticsearch"
 	"github.com/addp/common/engine/plugins/ftp"
+	gitplugin "github.com/addp/common/engine/plugins/git"
 	"github.com/addp/common/engine/plugins/hdfs"
 	"github.com/addp/common/engine/plugins/minio"
 	"github.com/addp/common/engine/plugins/nfs"
 	"github.com/addp/common/engine/plugins/rustfs"
 	commonmodels "github.com/addp/common/models"
+	"github.com/addp/common/resourcetree"
 	"github.com/addp/manager/internal/models"
 	"github.com/addp/manager/internal/preview"
 	"github.com/gin-gonic/gin"
 )
 
 type objectVisibilityFixture struct {
+	expected                 *plugin.EngineCatalogPath
 	visible, readable, wrong bool
 	err                      error
 	calls                    int
@@ -32,6 +36,9 @@ type objectVisibilityFixture struct {
 
 func (f *objectVisibilityFixture) CheckManagerObjectPreview(_ context.Context, credential string, targets []plugin.EngineCatalogPath) (*authorization.SourceObjectPreviewCheck, error) {
 	f.calls++
+	if f.expected != nil && (len(targets) != 1 || !reflect.DeepEqual(*f.expected, targets[0])) {
+		return nil, errors.New("lost Git catalog identity")
+	}
 	if credential != "addp_at_original_user" {
 		return nil, errors.New("wrong original credential")
 	}
@@ -76,7 +83,7 @@ func (p *objectVisibilityProvider) Preview(context.Context, *preview.PreviewRequ
 
 func TestObjectPreviewVisibilityAndFinalRecheck(t *testing.T) {
 	for _, fixture := range []struct{ kind, format string }{
-		{"elasticsearch", "index"}, {"ftp", "csv"}, {"ftp", "json"}, {"ftp", "parquet"}, {"ftp", "geojson"}, {"ftp", "jpeg"}, {"ftp", "tiff"}, {"hdfs", "csv"}, {"hdfs", "json"}, {"hdfs", "parquet"}, {"nfs", "tiff"}, {"nfs", "kml"}, {"nfs", "kmz"}, {"nfs", "netcdf"}, {"rustfs", "tiff"}, {"minio", "parquet"}, {"minio", "geojson"},
+		{"git", "markdown"}, {"elasticsearch", "index"}, {"ftp", "csv"}, {"ftp", "json"}, {"ftp", "parquet"}, {"ftp", "geojson"}, {"ftp", "jpeg"}, {"ftp", "tiff"}, {"hdfs", "csv"}, {"hdfs", "json"}, {"hdfs", "parquet"}, {"nfs", "tiff"}, {"nfs", "kml"}, {"nfs", "kmz"}, {"nfs", "netcdf"}, {"rustfs", "tiff"}, {"minio", "parquet"}, {"minio", "geojson"},
 		{"rustfs", "tsv"}, {"rustfs", "feather"}, {"rustfs", "orc"}, {"rustfs", "excel"}, {"rustfs", "geopackage"},
 		{"rustfs", "netcdf"}, {"rustfs", "pdf"}, {"rustfs", "docx"}, {"rustfs", "pptx"}, {"rustfs", "glb"},
 	} {
@@ -90,6 +97,8 @@ func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind, format s
 	// are fixtures. No running service or real authorization is mutated.
 	previous, previousErr := plugin.Get(kind)
 	switch kind {
+	case "git":
+		plugin.Register(&gitplugin.Plugin{})
 	case "elasticsearch":
 		plugin.Register(&elasticsearch.ElasticsearchPlugin{})
 	case "ftp":
@@ -136,7 +145,7 @@ func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind, format s
 		{name: "checker unavailable", noChecker: true, status: 503},
 		{name: "different locator path for an authorized item ID", visible: true, readable: true, badLocator: true, status: 404},
 	} {
-		if tc.badLocator && kind != "minio" {
+		if tc.badLocator && kind != "minio" && kind != "git" {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
@@ -148,6 +157,14 @@ func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind, format s
 				itemType = "object"
 			}
 			fullName, name := "images/private.tif", "private.tif"
+			var gitPath *plugin.EngineCatalogPath
+			if kind == "git" {
+				path := gitplugin.FilePath(gitplugin.RefPath(9, []string{"team", "nested"}, "repo", gitplugin.KindBranch, "feature/api"), "docs/private.md")
+				gitPath = &path
+				fullName, name = path.StringPath(), "private.md"
+				attributes["item"] = map[string]interface{}{"data_type": "document", "format": format, "layout": "single"}
+				attributes["storage"] = map[string]interface{}{"physical_path": fullName, "catalog_path": path, "content_versions": map[string]interface{}{"sha256": "private-version-digest"}}
+			}
 			if format == "kml" || format == "kmz" || format == "netcdf" {
 				name = "private." + format
 				if format == "netcdf" {
@@ -185,7 +202,7 @@ func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind, format s
 			registry := preview.NewPreviewRegistry()
 			registry.Register(provider)
 			resolver := preview.NewPreviewResolver(registry, apiDownloadTestSystemClient(t, 9, kind), apiDownloadTestMetaItemClient(t, string(item)))
-			fixture := &objectVisibilityFixture{visible: tc.visible, readable: tc.readable, err: tc.err, wrong: tc.wrong}
+			fixture := &objectVisibilityFixture{expected: gitPath, visible: tc.visible, readable: tc.readable, err: tc.err, wrong: tc.wrong}
 			provider.during = func() {
 				switch tc.during {
 				case "hide":
@@ -209,6 +226,17 @@ func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind, format s
 				locatorPath = "samples/data/neighbor." + format
 			}
 			query := "/preview?locator=" + urlQueryEscape("addp://engine/9/path/"+locatorPath+"?type="+itemType+"&item_id=1")
+			if gitPath != nil {
+				id := uint(1)
+				loc, err := resourcetree.LocatorFromCatalogPath(*gitPath, resourcetree.TypeFile, nil, &id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.badLocator {
+					loc.CatalogPath.Segments[4].Kind = gitplugin.KindTag
+				}
+				query = "/preview?locator=" + urlQueryEscape(loc.ToURI())
+			}
 			if (format == "kml" || format == "kmz") && tc.reads == 0 {
 				// A saved layer URL must still check the parent Grant before
 				// selecting GeoPython or opening another page.

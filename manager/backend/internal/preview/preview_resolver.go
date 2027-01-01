@@ -556,8 +556,20 @@ func (r *PreviewResolver) ResolveRequestFromURIWithSelection(ctx context.Context
 		loc.Path = names
 		metaItem = &facts.Item
 	}
-	// 对文件系统类型，用 metaItem.FullName 修正 locator 路径（前端传来的路径可能缺少根目录）
-	if metaItem != nil && isFileSystemType(engine.EngineType) && metaItem.FullName != "" {
+	// Git retains the scanned ref kind and segment boundaries. Other filesystems use FullName.
+	if engine.EngineType == "git" {
+		if tenantID == nil || engine.ID != loc.EngineID {
+			return nil, ErrPreviewRequiresScannedMeta
+		}
+		path, ok := engineaccess.GitFileTarget(loc, metaItem, *tenantID)
+		if !ok {
+			return nil, ErrPreviewRequiresScannedMeta
+		}
+		loc, err = resourcetree.LocatorFromCatalogPath(*path, resourcetree.TypeFile, nil, &metaItem.ID)
+		if err != nil {
+			return nil, ErrPreviewRequiresScannedMeta
+		}
+	} else if metaItem != nil && isFileSystemType(engine.EngineType) && metaItem.FullName != "" {
 		parts := strings.Split(strings.Trim(metaItem.FullName, "/"), "/")
 		if len(parts) > 0 {
 			loc.Path = parts
@@ -1402,6 +1414,9 @@ func mapToMetaAttributes(attrs map[string]interface{}) []models.MetaAttribute {
 func (req *PreviewResolverRequest) RequiresObjectPreviewVisibility() bool {
 	if req == nil || req.Engine == nil || req.MetaItem == nil {
 		return false
+	}
+	if req.Engine.EngineType == "git" {
+		return true
 	}
 	if req.Engine.EngineType == "nfs" && isContentFileItemType(req.ItemType) {
 		switch formatNameFromMetaAttributes(req.MetadataAttributes()) {

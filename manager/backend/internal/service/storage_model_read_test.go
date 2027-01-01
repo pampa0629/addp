@@ -11,6 +11,7 @@ import (
 	"github.com/addp/common/dataitem"
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
+	gitplugin "github.com/addp/common/engine/plugins/git"
 	"github.com/addp/common/format"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/common/resourcetree"
@@ -25,12 +26,14 @@ func (f storageModelCheck) CheckManagerFileRead(ctx context.Context, token strin
 
 type storageModelIO struct {
 	*downloadTestFilePlugin
-	stats, opens int
-	reportedSize *int64
+	stats, opens       int
+	statPath, openPath plugin.EngineCatalogPath
+	reportedSize       *int64
 }
 
 func (p *storageModelIO) DescribeEngineCatalogFacts(ctx context.Context, info plugin.ConnectionInfo, path plugin.EngineCatalogPath, options plugin.EngineCatalogFactsOptions) (*plugin.EngineCatalogFacts, error) {
 	p.stats++
+	p.statPath = path
 	if info["identity"] != "same-version" {
 		return nil, errors.New("connection changed after source decision")
 	}
@@ -42,6 +45,7 @@ func (p *storageModelIO) DescribeEngineCatalogFacts(ctx context.Context, info pl
 }
 func (p *storageModelIO) OpenContent(ctx context.Context, info plugin.ConnectionInfo, path plugin.EngineCatalogPath, options plugin.ReadOptions) (io.ReadCloser, error) {
 	p.opens++
+	p.openPath = path
 	if info["identity"] != "same-version" {
 		return nil, errors.New("connection changed after source decision")
 	}
@@ -171,5 +175,72 @@ func TestModelRawReadRechecksEveryRangeRequest(t *testing.T) {
 	r, _, _, _, err = svc.StreamStorageContent(t.Context(), target, "bytes=4-7", tenant, "addp_at_current_user", true)
 	if !errors.Is(err, commonClient.ErrManagerPreviewReadDenied) || r != nil || len(scopes) != 3 || !reflect.DeepEqual(scopes[0], scopes[2]) {
 		t.Fatal("range request reused a prior Allow")
+	}
+}
+
+func TestGitStorageReadChecksExactRefBeforeStatAndOpen(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		checks, stats, opens int
+		want                 error
+	}{
+		{"allowed", 2, 1, 1, nil},
+		{"expired", 1, 0, 0, commonClient.ErrManagerPreviewReadDenied},
+		{"revoked before open", 2, 1, 0, commonClient.ErrManagerPreviewReadDenied},
+		{"service", 0, 0, 0, commonClient.ErrManagerPreviewCredentialRejected},
+		{"other ref kind", 0, 0, 0, commonClient.ErrManagerPreviewReadDenied},
+		{"no catalog", 0, 0, 0, commonClient.ErrManagerPreviewReadDenied},
+		{"other file", 0, 0, 0, commonClient.ErrManagerPreviewReadDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, seed, provider, tenant, _ := storageModelFixture(t, false, "git")
+			path := gitplugin.FilePath(gitplugin.RefPath(9, []string{"group", "team"}, "repo", gitplugin.KindBranch, "feature/api"), "doc/image.png")
+			item := seed.item
+			item.Name, item.FullName = "image.png", path.StringPath()
+			item.Fingerprint = commonModels.GenerateItemFingerprint(9, item.FullName)
+			item.Attributes = commonModels.JSONMap{"item": map[string]any{"data_type": "media", "format": "png", "layout": "single"}, "storage": map[string]any{"catalog_path": path, "physical_path": item.FullName}}
+			loc, err := resourcetree.LocatorFromCatalogPath(path, resourcetree.TypeFile, nil, &item.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target, _, err := storageDataItemFromMeta(loc, seed.engine, item, *tenant)
+			if err != nil {
+				t.Fatal(err)
+			}
+			provider.files[item.FullName] = "sample"
+			checks := 0
+			svc.SetObjectSourceReadChecker(storageWholeCheck(func(_ context.Context, token string, paths []plugin.EngineCatalogPath) error {
+				checks++
+				if token != "addp_at_current_user" || !reflect.DeepEqual(paths, []plugin.EngineCatalogPath{path}) {
+					t.Fatal("lost Git ref or original credential")
+				}
+				if tc.name == "expired" || tc.name == "revoked before open" && checks == 2 {
+					return commonClient.ErrManagerPreviewReadDenied
+				}
+				return nil
+			}))
+			switch tc.name {
+			case "no catalog":
+				delete(item.Attributes, "storage")
+			case "other ref kind":
+				loc.CatalogPath.Segments[4].Kind = gitplugin.KindTag
+				target.locator = loc.ToURI()
+			case "other file":
+				target.StorageRef = "other.png"
+			}
+			reader, n, _, _, err := svc.StreamStorageContent(t.Context(), target, "", tenant, "addp_at_current_user", tc.name != "service")
+			if reader != nil {
+				defer reader.Close()
+			}
+			if !errors.Is(err, tc.want) || checks != tc.checks || provider.stats != tc.stats || provider.opens != tc.opens || (reader == nil) != (tc.want != nil) {
+				t.Fatalf("err=%v checks=%d stats=%d opens=%d", err, checks, provider.stats, provider.opens)
+			}
+			if reader != nil {
+				raw, err := io.ReadAll(reader)
+				if err != nil || n != 6 || string(raw) != "sample" || !reflect.DeepEqual(provider.statPath, path) || !reflect.DeepEqual(provider.openPath, path) {
+					t.Fatal("Git stream identity or content changed")
+				}
+			}
+		})
 	}
 }

@@ -334,6 +334,11 @@ func exercisePersistentNodeGrants(t *testing.T, db *gorm.DB, service *Service, o
 					t.Fatalf("Git root visibility want %t, got %+v err=%v", want, tree, err)
 				}
 			}
+			previewQuery := shared.SourceMetadataCheckRequest{Targets: []plugin.EngineCatalogPath{path}}
+			preview, err := gitService.CheckManagerObjectPreview(ctx, credential, previewQuery)
+			if err != nil || !preview.Matches(previewQuery) || preview.Targets[0].Visible != want || preview.Targets[0].ContentReadable != want || want && preview.Targets[0].ItemFingerprint != facts.ItemFingerprint {
+				t.Fatalf("Git Manager preview visibility want %t, got %+v err=%v", want, preview, err)
+			}
 			result, err := gitService.ObserveCurrentSourceRead(session, credential, SourceReadCheckRequest{Targets: []plugin.EngineCatalogPath{path}})
 			if want && (err != nil || result == nil) || !want && (!errors.Is(err, commonapi.ErrForbidden) || result != nil) {
 				t.Fatalf("Git %v preview want %t, got %+v err=%v", path, want, result, err)

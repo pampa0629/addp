@@ -242,6 +242,15 @@ func (s *MetadataService) StreamStorageContent(ctx context.Context, target *Stor
 }
 
 func (s *MetadataService) streamStorageContent(ctx context.Context, resource *models.Engine, storageRef, rangeHeader string, maxBytes int64, check func() error) (io.ReadCloser, int64, string, string, error) {
+	itemPath, displayPath, err := streamStorageRefPath(resource.EngineType, resource.ID, storageRef)
+	if err != nil {
+		return nil, 0, "", "", err
+	}
+
+	return s.streamCatalogContent(ctx, resource, itemPath, displayPath, rangeHeader, maxBytes, check)
+}
+
+func (s *MetadataService) streamCatalogContent(ctx context.Context, resource *models.Engine, itemPath plugin.EngineCatalogPath, displayPath, rangeHeader string, maxBytes int64, check func() error) (io.ReadCloser, int64, string, string, error) {
 	pl, err := plugin.Get(resource.EngineType)
 	if err != nil {
 		return nil, 0, "", "", fmt.Errorf("unsupported engine type: %s", resource.EngineType)
@@ -254,11 +263,6 @@ func (s *MetadataService) streamStorageContent(ctx context.Context, resource *mo
 	}
 
 	connInfo := plugin.ConnectionInfo(resource.ConnectionInfo)
-
-	itemPath, displayPath, err := streamStorageRefPath(resource.EngineType, resource.ID, storageRef)
-	if err != nil {
-		return nil, 0, "", "", err
-	}
 
 	if err := check(); err != nil {
 		return nil, 0, "", "", err
@@ -472,7 +476,11 @@ func (s *MetadataService) resolveStorageDataItem(ctx context.Context, locatorURI
 }
 
 func storageDataItemFromMeta(loc *resourcetree.ResourceLocator, resource *models.Engine, item *commonModels.MetaItem, tenantID uint) (*StorageDataItem, *commonModels.MetaItem, error) {
-	if item == nil || item.ID != *loc.ItemID || item.TenantID != tenantID || item.EngineID != loc.EngineID ||
+	if resource.EngineType == "git" {
+		if _, ok := engineaccess.GitFileTarget(loc, item, tenantID); !ok || loc.ItemID == nil || resource.ID != loc.EngineID {
+			return nil, nil, fmt.Errorf("%w: locator does not match the current Git DataItem", ErrDownloadNotSupported)
+		}
+	} else if item == nil || item.ID != *loc.ItemID || item.TenantID != tenantID || item.EngineID != loc.EngineID ||
 		!strings.EqualFold(strings.TrimSpace(item.ItemType), strings.TrimSpace(string(loc.Type))) ||
 		!equalLocatorPath(loc.Path, resourcetree.ParseFullNamePath(resource.EngineType, item.ItemType, item.FullName)) {
 		return nil, nil, fmt.Errorf("%w: locator does not match the current Meta DataItem", ErrDownloadNotSupported)

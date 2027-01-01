@@ -112,6 +112,7 @@ func bearerToken(c *gin.Context) string {
 // @Description 根据资源定位符预览数据内容，支持表格、消息主题、文件等多种资源 | Preview data content by resource locator, including tables, message topics, files, and more
 // @Description Redis 键值数据集需先完成 Meta 扫描；key_cursor 浏览一个实时 SCAN 批次，key_name 选择原生键值，二者互斥且仅 page=1 | Redis keyspace requires scanned Meta identity; key_cursor browses a live SCAN batch, key_name selects one native value; mutually exclusive and page=1 only
 // @Description 键列表含有界原生值样本：string 最多 256 字节，集合最多 3 个条目；truncated 表示样本不完整 | Key lists include bounded native value samples: up to 256 bytes for strings or 3 collection entries; truncated marks an incomplete sample
+// @Description Git 文件按 Meta 记录的仓库、引用类型、引用名和路径核验当前用户的可见性与读取权，在返回内容前再次核验。 | Git previews check current visibility and read access against the repository, ref kind, ref name and file recorded by Meta and recheck before delivery.
 // @Description NFS TIFF／KML／KMZ 预览按当前原用户分别检查元数据与读取权；仅元数据时以metadata_only返回白名单结构、不返回统计、摘要或内容地址；交付完整结果前重新核验 | NFS TIFF, KML and KMZ previews check current original-user metadata and read access separately. Metadata-only results use metadata_only and contain whitelisted structure, without statistics, digests or content addresses; full delivery rechecks current access
 // @Description PostgreSQL 使用当前用户或委托工具凭据核验不可变分页计划的全部来源，并应用本地字段保护；未授权来源或依赖无法证明时拒绝读取 | PostgreSQL checks every source of an immutable page plan with the current user or delegated tool credential and applies local field protection; unauthorized or unprovable sources are rejected before reading
 // @Param dataset_part query string false "网络主项预览分部，默认弧段，响应 data.dataset_part 回显所选分部 | Network dataset part, defaults to edges and is returned in data.dataset_part" Enums(edges,nodes)
@@ -600,6 +601,7 @@ func (h *ExplorerHandler) ListEngines(c *gin.Context) {
 // @Description 支持 Range 请求的单存储叶子内容流式传输，用于图片、PDF、视频等在线预览；用户下载请使用 downloads/file。storage_ref 在对象存储中为 bucket/path，在文件系统中为文件路径 | Storage leaf content streaming with Range request support for online previews such as images, PDF, and video; use downloads/file for user downloads. storage_ref is bucket/path for object catalogs and file path for file catalogs
 // @Description MinIO 单文件 Parquet 的完整与 Range 请求均核验同一 Meta DataItem 的当前读权及保护状态。浏览器资源票据关联本次用户会话；内容响应禁止缓存。 | Full and Range reads of single-file MinIO Parquet check current read access and protection for the same Meta DataItem. A browser resource ticket identifies the current user session; content responses are not cacheable.
 // @Description 模型主文件及确认依赖须以当前普通用户 Bearer 核验完整组成和现行源许可，不接受 Resource Ticket 代替源授权。 | Model primaries and confirmed dependencies require the current User Bearer, complete composition and current source rules; resource tickets cannot replace source authorization.
+// @Description Git 仅允许当前用户通过 Bearer 读取已扫描的单文件，读取属性和打开内容前分别核验同一引用的读取权。 | Git requires the current user Bearer for a scanned single file and checks the same ref before stat and open.
 // @Description NFS FileGDB 内部成员须以当前普通用户 Bearer 在每次源读取前核验根 DataItem 的现行授权；不授予容器外路径读取权。 | NFS FileGDB members require the current User Bearer and a current root DataItem authorization check before each source read; paths outside the container are not authorized.
 // @Description NFS TIFF／GeoTIFF／COG 的 single 主文件及 multi 成员流须提供 Range 与当前用户 Bearer；授权完整组成直接取 Meta 正式事实，仅允许读取其成员，读取源属性和打开字节流前分别核验整项读取权。 | NFS TIFF, GeoTIFF and COG single primaries and multi members require Range and the current User Bearer. The complete composition comes from formal Meta facts; only its members can be read, with whole-DataItem read authorization checked before stat and open.
 // @Description NFS 格式尚未接入源读取授权时，在访问源存储前返回 403。 | NFS formats without source read authorization support return 403 before source storage access.
@@ -660,8 +662,10 @@ func (h *ExplorerHandler) streamStorageTarget(c *gin.Context, target *service.St
 		return
 	}
 	credential := commonauth.CanonicalBearerToken(c.GetHeader("Authorization"))
-	if target.RequiresParquetContentRead() {
+	if target.EngineType == "git" || target.RequiresParquetContentRead() {
 		commonAPI.NoStore(c)
+	}
+	if target.RequiresParquetContentRead() {
 		credential = nativeResourceCredential(c)
 	}
 	if tenantID == nil {
