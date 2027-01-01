@@ -829,7 +829,7 @@ class FrontendJobBudgetTest(unittest.TestCase):
         self.assertIn(
             "concurrency:\n"
             "  group: ${{ github.event_name == 'pull_request' && format('platform-ci-pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'platform-ci-main') || format('platform-ci-run-{0}', github.run_id) }}\n"
-            "  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}\n",
+            "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n",
             workflow,
         )
         groups = {
