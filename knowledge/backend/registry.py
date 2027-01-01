@@ -34,8 +34,10 @@ async def registered(app, config, tokens, port):
     # Check the private schema before advertising. Never create it or read business objects at startup.
     async with await psycopg.AsyncConnection.connect(config.dsn, connect_timeout=5) as db:
         await db.execute(
-            "SELECT l.owner_membership,m.membership,g.generation,g.parts "
-            "FROM library l, library_member m, pdf_generation g WHERE false"
+            "SELECT l.owner_membership,m.membership,m.role,g.generation,g.parts,g.source_format,"
+            "b.directory,d.name,c.handle,c.state,c.expires_at "
+            "FROM library l, library_member m, pdf_generation g, library_document_directory b, "
+            "library_directory d, knowledge_search_cursor c WHERE false"
         )
     async with AsyncExitStack() as stack:
         stack.push_async_callback(asyncio.to_thread, trace_runtime.start_optional(registration))
