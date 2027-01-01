@@ -68,11 +68,10 @@ def inventory_metrics(work, layout, hosts):
         raise AssertionError("invalid ADDP_TEST_CATALOG_FEED_SIZE") from exc
     if size not in (401, 1601, 3201):
         raise AssertionError(f"unsupported ADDP_TEST_CATALOG_FEED_SIZE: {size}")
-    expected_batches = (size + 799) // 800
-    expected_affected = [min(800, size - offset) for offset in range(0, size, 800)]
+    expected_affected = sorted(min(800, size - offset) for offset in range(0, size, 800))
+    expected_batches = len(expected_affected)
     claim.require(seed and len(updates) == len({r.trace for r in updates}) == expected_batches * 2
                   and len({r.sql for r in updates}) == 1 and len({r.tx for r in updates}) == 2
-                  and sorted(int(r.affected) for r in updates) == expected_affected * 2
                   and all(r.code == "0" and int(r.tx) > 0
                           and r.rpc.isdecimal() and r.retries.isdecimal() and int(r.elapsed) > 0 for r in updates),
                   "missing or ambiguous disjoint inventory audit")
@@ -83,14 +82,17 @@ def inventory_metrics(work, layout, hosts):
         batches = [r for r in updates if r.host == ip]
         claim.require(len(batches) == expected_batches and len({r.tx for r in batches}) == 1,
                       f"unexpected writer transaction: {ip}")
+        claim.require(sorted(int(r.affected) for r in batches) == expected_affected,
+                      f"unexpected writer batches: {ip}")
+        full_batches = [r for r in batches if int(r.affected) == 800]
         samples = re.findall(rf"scope={side} rows={size} batches={expected_batches} .*?tenant_wait=(\S+) first_update=(\S+) "
                              r"first_return_to_commit_response=(\S+) total=(\S+)", log)
         claim.require(len(samples) == 1, f"missing or duplicate inventory timings: {ip}")
         wait, first, remaining, total = samples[0]
         report["writers"].append(dict(host=ip, item_leader=side == 0, tx_id=batches[0].tx,
-                                      rpc_per_full_batch=[int(r.rpc) for r in batches],
-                                      full_batch_elapsed_us=[int(r.elapsed) for r in batches],
-                                      full_batch_retries=[int(r.retries) for r in batches],
+                                      rpc_per_full_batch=[int(r.rpc) for r in full_batches],
+                                      full_batch_elapsed_us=[int(r.elapsed) for r in full_batches],
+                                      full_batch_retries=[int(r.retries) for r in full_batches],
                                       tenant_wait=wait, first_update=first,
                                       first_return_to_commit_response=remaining, total=total))
     return report

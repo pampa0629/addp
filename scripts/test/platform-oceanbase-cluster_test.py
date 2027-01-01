@@ -1376,7 +1376,7 @@ docker() {
         stage = ENTRY.read_text().split('docker stop --time 10 "$meta_worker" "$meta_http" >/dev/null\n', 1)[1]
         stage = stage.split("  else\n  verify_http()", 1)[0]
         stub = r"""
-work=$1 root=$2 credentials=$1 meta_layout=$3 change=$4 http_mode=meta-scan tenant=1002
+work=$1 root=$2 credentials=$1 meta_layout=$3 change=$4 batch_count=$5 http_mode=meta-scan tenant=1002
 nodes=(first second third)
 addresses=(a b c)
 observer_home=/acceptance
@@ -1394,7 +1394,7 @@ docker() {
   if [[ "$1" == exec ]]; then
     echo "$*" >"$work/calls"
     for i in 0 1; do
-      echo "scope=$i rows=1601 batches=3 barrier_included_before_wait=1ms tenant_wait=2ms first_update=1s first_return_to_commit_response=1.1s total=2.103s"
+      echo "scope=$i rows=$ADDP_TEST_CATALOG_FEED_SIZE batches=$batch_count barrier_included_before_wait=1ms tenant_wait=2ms first_update=1s first_return_to_commit_response=1.1s total=2.103s"
     done
     echo '--- PASS: TestCatalogFeedConcurrentAppend/inventory (1s)'
     echo '--- PASS: TestCatalogFeedConcurrentAppend (2s)'
@@ -1416,24 +1416,42 @@ docker() {
                                for tablet, name in enumerate(names) for zone, ip in enumerate("abc", 1))
             together = placements([3] * 9)
             apart = placements([3, 1, 2, 2, 3, 3, 3, 2, 2])
-            audit = ("1\tb\told\tsql\t9\t700\t90\t0\t0\t800\tUPDATE\n"
-                     "2\tc\tseed\tinsert\t10\t800\t5\t0\t0\t100\tINSERT\n")
-            for i, ip in enumerate("ccaa"):
-                audit += f"{i+3}\t{ip}\tt{i}\tsql\t{11+i//2}\t900\t{10+i}\t0\t0\t800\tUPDATE\n"
-            def run(layout, replicas, data=audit, drift=""):
+            def inventory_audit(full_count, tail):
+                data = ("1\tb\told\tsql\t9\t700\t90\t0\t0\t800\tUPDATE\n"
+                        "2\tc\tseed\tinsert\t10\t800\t5\t0\t0\t100\tINSERT\n")
+                for side, ip in enumerate("ca"):
+                    tx = 11 + side
+                    start = 3 + side * (full_count + 1)
+                    for batch in range(full_count):
+                        i = side * full_count + batch
+                        data += f"{start+batch}\t{ip}\tt{i}\tsql\t{tx}\t900\t{10+i}\t0\t0\t800\tUPDATE\n"
+                    data += f"{start+full_count}\t{ip}\ttail{side}\tsql\t{tx}\t200\t99\t2\t0\t{tail}\tUPDATE\n"
+                return data
+
+            audit = inventory_audit(2, 1)
+            def run(layout, replicas, data=audit, drift="", size=1601, batches=3):
                 (work / "calls").unlink(missing_ok=True)
                 (work / "replicas").write_text(replicas)
                 (work / "audit").write_text(data)
-                return subprocess.run(["bash", "-euc", stub + stage, "_", tmp, ROOT, layout, drift],
+                return subprocess.run(["bash", "-euc", stub + stage, "_", tmp, ROOT, layout, drift, str(batches)],
+                                      env=dict(os.environ, ADDP_TEST_CATALOG_FEED_SIZE=str(size)),
                                       capture_output=True, text=True, timeout=8)
             for layout, rows in (("baseline", apart), ("grouped", together)):
-                result = run(layout, rows)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("ADDP_MYSQL_HOST=c -e ADDP_TEST_META_PEER=a -e ADDP_TEST_META_READER=b",
-                              (work / "calls").read_text())
-                report = json.loads((work / "meta-layout.json").read_text())
-                self.assertEqual(report["layout"], layout)
-                self.assertEqual([w["rpc_per_full_batch"] for w in report["writers"]], [[10, 11], [12, 13]])
+                for size, full_count, tail in ((401, 0, 401), (1601, 2, 1), (3201, 4, 1)):
+                    with self.subTest(layout=layout, size=size):
+                        result = run(layout, rows, inventory_audit(full_count, tail), size=size, batches=full_count+1)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        calls = (work / "calls").read_text()
+                        self.assertIn("ADDP_MYSQL_HOST=c -e ADDP_TEST_META_PEER=a -e ADDP_TEST_META_READER=b", calls)
+                        self.assertIn(f"ADDP_TEST_CATALOG_FEED_SIZE={size} ", calls)
+                        report = json.loads((work / "meta-layout.json").read_text())
+                        self.assertEqual(report["layout"], layout)
+                        writers = report["writers"]
+                        self.assertEqual([w["tx_id"] for w in writers], ["11", "12"])
+                        self.assertEqual([w["rpc_per_full_batch"] for w in writers],
+                                         [list(range(10, 10 + full_count)), list(range(10 + full_count, 10 + 2 * full_count))])
+                        self.assertEqual([w["full_batch_elapsed_us"] for w in writers], [[900] * full_count] * 2)
+                        self.assertEqual([w["full_batch_retries"] for w in writers], [[0] * full_count] * 2)
             self.assertNotEqual(run("baseline", together).returncode, 0)
             observer = import_module("scripts.test.platform-oceanbase-meta-scan")
             (work / "meta-layout-before.tsv").write_text(placements([3] * 8 + [2]))
@@ -1442,7 +1460,13 @@ docker() {
             self.assertEqual(pending.exception.code, 3)
             self.assertNotEqual(run("grouped", together.replace("FULL", "LOGONLY", 1)).returncode, 0)
             self.assertNotEqual(run("grouped", together, drift="drift").returncode, 0)
-            for bad in (audit.rsplit("\n", 2)[0], audit.replace("t3", "t2"), audit.replace("\t12\t900", "\t11\t900", 1),
+            # Preserve the global row counts and both transactions, but move one tail to the wrong writer.
+            swapped = audit.replace("\t10\t0\t0\t800\t", "\t10\t0\t0\t1\t").replace(
+                "tail1\tsql\t12\t200\t99\t2\t0\t1\t", "tail1\tsql\t12\t200\t99\t2\t0\t800\t")
+            self.assertIn("unexpected writer batches", run("grouped", together, swapped).stderr)
+            for bad in (audit.rsplit("\n", 2)[0], audit.replace("\t1\tUPDATE", "\t2\tUPDATE"),
+                        audit.replace("t3", "t2"), audit.replace("\t12\t900", "\t11\t900", 1),
+                        audit.replace("\t12\t", "\t11\t"),
                         audit.replace("t2\tsql", "t2\tother"), audit.replace("\t0\t800", "\t1\t800"),
                         audit.replace("\t13\t0", "\tNULL\t0"), audit.replace("\ta\tt3", "\tb\tt3")):
                 self.assertNotEqual(run("grouped", together, bad).returncode, 0)
