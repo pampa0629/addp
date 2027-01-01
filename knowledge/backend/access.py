@@ -181,6 +181,30 @@ async def require_library_member(db, tenant: int, library: int, member: int, wri
         raise PermissionError
 
 
+async def protect_document_parts(protection, tenant, fingerprint, parts, action, parser_version, normalization_profile):
+    """Apply the same Security snapshot and mapping rules to online and leased documents."""
+    if not parts:
+        raise PermissionError("empty document")
+    full = "\ue000".join(part["text"] for part in parts)
+    projection = await protection.require(tenant, fingerprint, full, False, parser_version, normalization_profile)
+    text_snapshot_hash = snapshot_hash(full, False, parser_version, normalization_profile)
+    protected = apply_projection(full, projection, action, text_snapshot_hash)
+    output = protected.split("\ue000")
+    if len(output) != len(parts):
+        raise PermissionError("protected citation mapping unavailable")
+    if any(not value.strip() for value in output):
+        raise PermissionError("protected document is empty")
+    binding = {
+        "fingerprint": fingerprint,
+        "text_snapshot_hash": text_snapshot_hash,
+        "parser_version": parser_version,
+        "normalization_profile": normalization_profile,
+        "projection_id": projection.projection_id,
+        "protection_revision": projection.revision,
+    }
+    return [dict(part, text=value) for part, value in zip(parts, output)], binding
+
+
 class RequestAccess:
     def __init__(self, db, settings, token: str, actor: AuthorizationContext, source_reader: SourceReader, protection: ProjectionStore | None = None):
         self.db, self.settings, self._token, self.user = db, settings, token, actor
@@ -381,27 +405,11 @@ class RequestAccess:
     async def protect_parts(self, doc, parts, action, parser_version, normalization_profile):
         if self.protection is None or not self.protection.enabled:
             return parts
-        if not parts:
-            raise PermissionError("empty document")
-        full = "\ue000".join(part["text"] for part in parts)
         fingerprint = await self.source_identity(doc)
-        projection = await self.protection.require(self.user.tenant_id, fingerprint, full, False, parser_version, normalization_profile)
-        text_snapshot_hash = snapshot_hash(full, False, parser_version, normalization_profile)
-        protected = apply_projection(full, projection, action, text_snapshot_hash)
-        output = protected.split("\ue000")
-        if len(output) != len(parts):
-            raise PermissionError("protected citation mapping unavailable")
-        if any(not value.strip() for value in output):
-            raise PermissionError("protected document is empty")
-        self.last_protection_metadata = {
-            "fingerprint": fingerprint,
-            "text_snapshot_hash": text_snapshot_hash,
-            "parser_version": parser_version,
-            "normalization_profile": normalization_profile,
-            "projection_id": projection.projection_id,
-            "protection_revision": projection.revision,
-        }
-        return [dict(part, text=value) for part, value in zip(parts, output)]
+        protected, self.last_protection_metadata = await protect_document_parts(
+            self.protection, self.user.tenant_id, fingerprint, parts, action, parser_version, normalization_profile,
+        )
+        return protected
 
     async def lock_publication(self, db, doc: Document) -> None:
         """Only local row locks here. Network checks must finish before this transaction."""

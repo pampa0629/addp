@@ -94,29 +94,29 @@ func (a Attempt) lockAttempt(ctx context.Context, tx *gorm.DB) (*execution.TaskE
 }
 
 // Lock the execution before the batch, then sample database time after all waits.
-func (a Attempt) lockRunning(ctx context.Context, tx *gorm.DB) error {
-	job, _, err := a.lockAttempt(ctx, tx)
+func (a Attempt) lockRunning(ctx context.Context, tx *gorm.DB) (*execution.KnowledgeBatch, error) {
+	job, config, err := a.lockAttempt(ctx, tx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	p := a.Grant.Pending
 	var ok bool
 	if err := tx.Raw(`SELECT true FROM knowledge_batch WHERE tenant=? AND library=? AND batch=?
 		AND state='running' AND NOT cancel_requested AND NOT unknown_remote_writes FOR UPDATE`,
 		p.Actor.Tenant, p.Library, p.Batch).Row().Scan(&ok); err != nil {
-		return err
+		return nil, err
 	}
 	if err := lockEditor(tx, p); err != nil {
-		return err
+		return nil, err
 	}
 	now, err := execution.DatabaseNow(tx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !now.Before(a.Grant.ExpiresAt) || !now.Before(*job.LeaseExpiresAt) {
-		return ErrScope
+		return nil, ErrScope
 	}
-	return nil
+	return config, nil
 }
 
 // Renew brackets external System and protection revalidation with local
@@ -126,7 +126,8 @@ func (a Attempt) Renew(ctx context.Context, db *gorm.DB, ttl time.Duration, veri
 		return ErrScope
 	}
 	if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		return a.lockRunning(ctx, tx)
+		_, err := a.lockRunning(ctx, tx)
+		return err
 	}); err != nil {
 		return err
 	}
@@ -134,7 +135,7 @@ func (a Attempt) Renew(ctx context.Context, db *gorm.DB, ttl time.Duration, veri
 		return err
 	}
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := a.lockRunning(ctx, tx); err != nil {
+		if _, err := a.lockRunning(ctx, tx); err != nil {
 			return err
 		}
 		return execution.RenewLeaseBefore(ctx, tx, a.Lease, ttl, &a.Grant.ExpiresAt)

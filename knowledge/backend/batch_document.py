@@ -1,0 +1,103 @@
+"""Private executor input for a single claimed item. No API or login-token fallback."""
+
+from dataclasses import dataclass, field
+from datetime import datetime
+import json
+import re
+from uuid import UUID
+
+from access import protect_document_parts
+from batch_authorization import BatchGrant, BatchLease, _manifest, _unique, access_batch_document
+from batch_worker import BatchClaim, BatchWorkerConflict
+from flow import Document, parse_index_parts
+from protection import ProjectionStore
+
+
+@dataclass(frozen=True)
+class PreparedDocument:
+    """Transient, protected parser output. It is not permission to publish."""
+
+    document: Document
+    source_format: str
+    digest: str
+    parts: list[dict] = field(repr=False)
+    protection_binding: dict | None = field(repr=False)
+
+
+def _decode(raw: bytes, claim: BatchClaim):
+    # Only the executor supplies this pipe. It has already validated the complete
+    # config with Common. Compare to the owner's claim before using credentials.
+    try:
+        if not 0 < len(raw) <= 512 * 1024 + 1024:
+            raise ValueError
+        data = json.loads(raw.decode(), object_pairs_hook=_unique)
+        if not isinstance(data, dict) or set(data) != {
+            "execution_id", "attempt", "lease_token", "tenant_id", "membership_id", "authorization_id",
+            "expires_at", "config_digest", "item_id", "config",
+        }:
+            raise ValueError
+        if (type(data["attempt"]) is not int or data["attempt"] != 1
+                or type(data["item_id"]) is not int or type(data["tenant_id"]) is not int):
+            raise ValueError
+        lease = BatchLease(UUID(data["execution_id"]), data["attempt"], UUID(data["lease_token"]))
+        if (not lease.token.int or str(lease.execution) != data["execution_id"]
+                or str(lease.token) != data["lease_token"]):
+            raise ValueError
+        config = json.dumps(data["config"], ensure_ascii=False, separators=(",", ":")).encode()
+        record = claim.record
+        digest, entries = _manifest(config, record)
+        grant = BatchGrant(
+            data["authorization_id"], data["tenant_id"], data["membership_id"], lease.execution,
+            data["config_digest"], datetime.fromisoformat(data["expires_at"]),
+        )
+        grant.require_current(record.tenant, lease.execution, digest)
+        entry = next(e for e, planned in zip(entries, record.plan.entries)
+                     if planned.idempotency_key == claim.item_key)
+        if (entry["item_id"] != data["item_id"] or type(entry["engine_id"]) is not int
+                or not 0 < entry["engine_id"] < 2**63 or entry["format"] not in ("pdf", "text", "markdown")
+                or not re.fullmatch("[0-9a-f]{64}", entry["fingerprint"])):
+            raise ValueError
+    except (AttributeError, KeyError, TypeError, ValueError, StopIteration, RecursionError):
+        raise PermissionError("invalid leased document input") from None
+    return grant, lease, config, entry
+
+
+async def prepare_batch_document(
+    raw: bytes, claim: BatchClaim, *, db, origin, tokens, require_current, parser, protection: ProjectionStore,
+) -> PreparedDocument:
+    """Read once through System. Check without opening bytes at parser boundaries,
+    then verify the actual version again before returning protected parts.
+    """
+    grant, lease, config, entry = _decode(raw, claim)
+    doc = Document(grant.tenant, claim.record.library, entry["engine_id"], entry["item_id"])
+    if protection is None or type(protection.enabled) is not bool or protection.db is not db:
+        raise PermissionError("missing protection configuration")
+    binding = None
+
+    async def consume(operation):
+        return await access_batch_document(
+            origin, tokens, grant, lease, claim, config, operation, db=db, require_current=require_current,
+        )
+
+    async def check():
+        await consume("check")
+
+    async def protect(target, parts, action, parser_version, normalization):
+        nonlocal binding
+        result, binding = await protect_document_parts(
+            protection, target.tenant, entry["fingerprint"], parts, action, parser_version, normalization,
+        )
+        return result
+
+    source = await consume("read")
+    if source is None:
+        raise BatchWorkerConflict("document unavailable")
+    parts = await parse_index_parts(
+        parser, doc, entry["format"], source, entry["source_digest"], check, protect if protection.enabled else None,
+    )
+    if protection.enabled:
+        await protection.sync(doc.tenant)
+    await consume("verify")
+    if protection.enabled:
+        await protection.lock_current(doc.tenant, binding)
+    return PreparedDocument(doc, entry["format"], entry["source_digest"], parts, binding)
