@@ -10,9 +10,11 @@ import hashlib
 import unittest
 from contextlib import asynccontextmanager
 from unittest.mock import patch
+from types import SimpleNamespace
 from uuid import UUID
 
 import httpx
+from psycopg.pq import TransactionStatus
 from addp_common.auth import AuthorizationContext
 
 from flow import Document, Knowledge
@@ -39,6 +41,7 @@ class _Result:
 
 class _MemoryDatabase:
     autocommit = True
+    info = SimpleNamespace(transaction_status=TransactionStatus.IDLE)
 
     def __init__(self):
         self.rows = {}
@@ -54,6 +57,10 @@ class _MemoryDatabase:
                 row["parts"] = None
 
     async def execute(self, statement, params=()):
+        if statement.startswith("INSERT INTO knowledge_index_delivery"):
+            return _Result(rowcount=1)
+        if statement.startswith("SELECT generation FROM pdf_generation") and "index_write_unknown" in statement:
+            return _Result(rows=())
         if statement.startswith("INSERT INTO pdf_generation"):
             tenant, library, engine, item, generation, digest, source_format, profile, git_blob = params
             self.rows[generation] = {
@@ -160,7 +167,9 @@ class _MemoryIndex:
         self.documents = {}
         self.removed = []
 
-    async def write(self, doc, generation, parts, vectors):
+    endpoint_hash = "a" * 64
+
+    async def write(self, doc, generation, parts, vectors, *, submitted):
         self.documents[generation] = [f"{generation.hex}_{i}" for i in range(len(parts))]
         if self.retire_after_write:
             self.db.retire_building()

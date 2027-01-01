@@ -11,6 +11,7 @@ from addp_common.client.inference import EmbeddingInput, InferenceClient
 from document_ingest import parse_document_text
 from format_facts import FormatFacts
 from psycopg.types.json import Jsonb
+from index_delivery import Delivery, recover_writes
 from search import IndexTaskFailed
 from search_revision import search_revision as build_search_revision
 
@@ -353,6 +354,7 @@ class Knowledge:
         # reuse the same bytes.  Boundary checks below still revalidate the
         # current source digest and generation before publication.
         source_data, git_blob = await access.index_snapshot(doc, source_format)
+        await recover_writes(self.db, self.index, doc)
         digest = sha256(source_data).hexdigest()
         generation = uuid4()
         async with self.db.transaction():
@@ -383,9 +385,13 @@ class Knowledge:
                 await check()
                 model = await self._vectors(doc, [p["text"] for p in parts], check)
             await check()
+            delivery = Delivery(self.db, self.index, generation, "write")
+            if not await delivery.reserve(doc):
+                raise PermissionError("generation is not writable")
             write_pending = True
             try:
-                await self.index.write(doc, generation, parts, model.vectors if model else None)
+                await self.index.write(doc, generation, parts, model.vectors if model else None,
+                                       submitted=delivery.submitted)
             except IndexTaskFailed:
                 write_pending = False
                 raise
@@ -980,12 +986,14 @@ class Knowledge:
             f"UPDATE pdf_generation SET state='retired',parts=NULL WHERE {MATCH} AND generation=%s",
             (*doc.key, generation),
         )
+        await recover_writes(self.db, self.index, doc)
 
     async def collect(self, doc: Document):
         retired = await (
             await self.db.execute(
                 "SELECT generation FROM pdf_generation "
-                f"WHERE {MATCH} AND state IN ('failed','retired') AND NOT writer_open",
+                f"WHERE {MATCH} AND state IN ('failed','retired') AND NOT writer_open "
+                "AND failure_code IS DISTINCT FROM 'index_write_reconciled'",
                 doc.key,
             )
         ).fetchall()
