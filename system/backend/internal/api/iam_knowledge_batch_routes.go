@@ -155,7 +155,7 @@ func (h knowledgeBatchHandler) Access(c *gin.Context) {
 		return
 	}
 	c.Header("X-Content-Type-Options", "nosniff")
-	c.Data(status, "application/octet-stream", body)
+	writeKnowledgeDocument(c, "application/octet-stream", body)
 }
 
 var errKnowledgeSize = errors.New("Knowledge document too large")
