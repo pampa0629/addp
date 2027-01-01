@@ -24,7 +24,7 @@ class RuntimeStartFailurePolicyTest(unittest.TestCase):
                 path.rmdir()
         self.temporary.rmdir()
 
-    def run_fixture(self, selected_flag, runtime_name, exit_code=17):
+    def run_fixture(self, selected_flag, runtime_name, exit_code=17, *, extra=""):
         flags = (
             "START_DUCKDB START_PYTHON_WORKFLOW START_MATH_WORKFLOW "
             "START_MODEL3D_WORKFLOW START_POINTCLOUD_WORKFLOW "
@@ -41,6 +41,7 @@ class RuntimeStartFailurePolicyTest(unittest.TestCase):
             f"for flag in {flags}; do printf -v \"$flag\" false; done\n"
             f"{selected_flag}=true\n"
             f"start_runtime_{runtime_name}() {{ return {exit_code}; }}\n"
+            f"{extra}\n"
             f"{self.function}\n"
             "start_selected_runtimes\n"
             "rc=$?\n"
@@ -49,6 +50,50 @@ class RuntimeStartFailurePolicyTest(unittest.TestCase):
         )
         script.chmod(0o755)
         return subprocess.run(["bash", str(script)], text=True, capture_output=True)
+
+    def seed_failures(self, rows):
+        path = self.temporary / ".dev-state/runtime-failures"
+        path.parent.mkdir()
+        path.write_text(rows)
+        return path
+
+    def test_meta_only_keeps_unselected_failure_file_untouched(self):
+        path = self.seed_failures("supermap\texit=1\n")
+        previous = path.stat()
+        # Meta enables no Runtime. Exercise the real phase with all its flags off.
+        result = self.run_fixture("START_META_BACKEND", "meta", 0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(path.exists(), "Meta restart discarded the SuperMap failure")
+        self.assertEqual(path.read_text(), "supermap\texit=1\n")
+        self.assertEqual((path.stat().st_ino, path.stat().st_mtime_ns),
+                         (previous.st_ino, previous.st_mtime_ns))
+        self.assertIn("未复验", result.stderr)
+
+    def test_retry_replaces_only_its_own_result_and_clears_last_success(self):
+        path = self.seed_failures("supermap\texit=1\nspark\texit=2\n")
+        for code in (17, 23, 0):
+            with self.subTest(code=code):
+                result = self.run_fixture("START_SPARK_WORKFLOW", "spark", code)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(path.read_text(), "supermap\texit=1\n" +
+                                 (f"spark\texit={code}\n" if code else ""))
+                self.assertNotIn("全部就绪", result.stdout)
+                self.assertIn("未复验", result.stderr)
+        result = self.run_fixture("START_SUPERMAP_WORKFLOW", "supermap", 0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(path.exists())
+        self.assertIn("全部就绪", result.stdout)
+
+    def test_mixed_results_survive_required_backend_failure(self):
+        path = self.seed_failures("supermap\texit=1\nspark\texit=2\n")
+        result = self.run_fixture("START_KNOWLEDGE_BACKEND", "knowledge", extra="""
+START_SPARK_WORKFLOW=true
+start_runtime_spark() { return 0; }
+START_JUPYTER=true
+start_runtime_jupyter() { return 12; }
+""")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(path.read_text(), "supermap\texit=1\njupyter\texit=12\n")
 
     def test_optional_geopython_failure_is_recorded_without_blocking_startup(self):
         result = self.run_fixture("START_PYTHON_WORKFLOW", "geopython")
