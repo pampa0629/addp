@@ -12,7 +12,6 @@ import (
 	shared "github.com/addp/common/authorization"
 	"github.com/addp/common/dataitem/authorizationfacts"
 	engineplugin "github.com/addp/common/engine/plugin"
-	"github.com/addp/system/internal/iam"
 	"github.com/addp/system/internal/models"
 	"github.com/google/uuid"
 )
@@ -108,7 +107,8 @@ func TestCatalogFulfillmentServiceAgainstMySQL(t *testing.T) {
 		t.Fatalf("historical acceptance: basis calls=%d, %v", calls, err)
 	}
 	configureSearchObservationFixture(t, svc)
-	searchToken := issueMySQLTenantSession(t, repo, confirmer.PrincipalID, confirmer.MembershipID)
+	searchSession, _ := issueGrantTenantSession(t, repo.identity(), confirmer.PrincipalID, confirmer.MembershipID)
+	searchToken := searchSession.AccessToken
 	search := shared.SourceSearchCheckRequest{QueryNonce: strings.Repeat("1", 32), Targets: []engineplugin.EngineCatalogPath{}}
 	observeSearch := func() string {
 		t.Helper()
@@ -647,41 +647,4 @@ func TestCatalogFulfillmentServiceAgainstMySQL(t *testing.T) {
 	if err != nil || missing.Found {
 		t.Fatalf("refused acceptance left receipt: %+v, %v", missing, err)
 	}
-}
-
-func issueMySQLTenantSession(t *testing.T, repo *Repository, principalID, membershipID int64) string {
-	t.Helper()
-	identity := repo.identity()
-	tokens, err := iam.NewTokenFamilyService(identity, iam.BrowserSessionConfig{ResourceTicketOwners: []string{"manager"}}, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	selection, err := iam.NewContextSelectionService(identity, tokens)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := t.Context()
-	result, err := selection.BeginContextSelection(ctx, iam.BeginContextSelectionInput{
-		PrincipalID: principalID,
-		Authentication: iam.SessionAuthentication{
-			Methods: []string{"password"}, AssuranceLevel: iam.AssuranceLevelAAL1, AuthenticatedAt: time.Now().UTC().Add(-time.Second),
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	session := result.Session
-	if result.Challenge != nil {
-		session, err = selection.ConsumeContextSelection(ctx, iam.ConsumeContextSelectionInput{
-			SelectionTicket: result.Challenge.SelectionTicket,
-			Choice:          iam.ContextSelectionChoice{Type: iam.ContextTypeTenant, TenantMembershipID: &membershipID},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	if session == nil {
-		t.Fatal("required a tenant session")
-	}
-	return session.AccessToken
 }

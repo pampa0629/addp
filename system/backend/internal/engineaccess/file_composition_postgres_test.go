@@ -637,7 +637,7 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 				}
 				if kind == "rustfs" {
 					if format == "text" {
-						exerciseKnowledgeBatch(t, db, service, ctx, actor, reader, session.AccessToken, primary, &current)
+						exerciseKnowledgeBatch(t, db, service, ctx, actor, reader, primary, &current)
 					}
 					if format == "parquet" {
 						exerciseTransferObjectAuthorization(t, db, service, ctx, actor, reader, session.AccessToken, primary, current)
