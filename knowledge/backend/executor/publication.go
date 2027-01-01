@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 	"unicode/utf8"
 
@@ -171,8 +172,11 @@ func (m publication) advanceBatch(tx *gorm.DB, p Pending, key string) error {
 	if err != nil {
 		return ErrScope
 	}
-	if err := validateSuccess(m.Prior, key, m.State); err != nil {
-		return err
+	next := maps.Clone(m.Prior)
+	next[key] = "succeeded"
+	expected, err := batchOutcome(next, false, false)
+	if err != nil || expected != m.State {
+		return ErrScope
 	}
 	// The child computes the aggregate with complete_item. Do not overwrite
 	// other items if a different child has progressed in the meantime.
@@ -184,30 +188,6 @@ func (m publication) advanceBatch(tx *gorm.DB, p Pending, key string) error {
 		return change.Error
 	}
 	if change.RowsAffected != 1 {
-		return ErrScope
-	}
-	return nil
-}
-
-func validateSuccess(prior map[string]string, key, state string) error {
-	expected := "succeeded"
-	for k, v := range prior {
-		if k == key {
-			continue
-		}
-		switch v {
-		case "pending", "building":
-			expected = "running"
-		case "failed":
-			if expected != "running" {
-				expected = "partial_failed"
-			}
-		case "skipped", "succeeded":
-		default:
-			return ErrScope
-		}
-	}
-	if state != expected {
 		return ErrScope
 	}
 	return nil
