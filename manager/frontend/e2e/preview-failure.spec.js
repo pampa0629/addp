@@ -99,6 +99,48 @@ for (const locale of ['zh-cn', 'en']) {
   }
 }
 
+test('engine polling keeps a withdrawn preview inaccessible until access returns', async ({ page }) => {
+  await page.clock.install()
+  await installBackend(page, 'zh-cn', 200, '')
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  let visible = true
+  const reads = []
+  await page.route('**/api/v1/manager/engines', route => visible ? route.fallback() : json(route, { data: [] }))
+  await page.route('**/api/v1/manager/preview?*', route => {
+    reads.push(visible)
+    return visible ? route.fallback() : json(route, {}, 404)
+  })
+  const poll = async () => {
+    const response = page.waitForResponse('**/manager/engines')
+    await page.clock.fastForward(15_001)
+    await (await response).finished()
+  }
+  await page.goto('/data-explorer?locator=' + encodeURIComponent(itemLocator('first')))
+  const content = page.locator('.preview-panel .el-table__empty-text')
+  const failure = page.getByTestId('preview-failure')
+  await expect(content).toBeVisible()
+  visible = false
+  await page.locator('.el-tree-node__content').filter({ hasText: /^\s*second\s*$/ }).click()
+  await expect(failure).toContainText('无法访问该资源')
+
+  await poll()
+  await expect(page.locator('.el-tree-node__content')).toHaveCount(0)
+  await expect(failure).toContainText('无法访问该资源')
+  await expect(page.getByTestId('preview-loading')).toHaveCount(0)
+  await poll()
+  await expect(failure).toBeVisible()
+  expect(reads).toEqual([true, false])
+
+  visible = true
+  await poll()
+  await expect(content).toBeVisible()
+  await expect(failure).toHaveCount(0)
+  expect(new URL(page.url()).searchParams.get('locator')).toBe(itemLocator('second'))
+  expect(reads).toEqual([true, false, true])
+  expect(errors).toEqual([])
+})
+
 test('direct preview starts during tree expansion and an obsolete reveal cannot reclaim selection', async ({ page }) => {
   let releasePreview
   const pending = new Promise(resolve => { releasePreview = resolve })
@@ -155,7 +197,10 @@ async function installBackend(page, locale, status, code, previewPending, detail
     if (path.endsWith('/system/users/me')) return json(route, { id: '1', display_name: 'preview-e2e', local_account: { username: 'preview-e2e' } })
     if (path.endsWith('/system/auth/context')) return json(route, managerAuthContext)
     if (path.endsWith('/manager/engines')) return json(route, { data: [{ id: 2, name: root.label, engine_type: 'postgresql', lifecycle_state: 'active', connection_status: 'online' }] })
-    if (path.endsWith('/ancestors')) return json(route, { target_locator: itemLocator('first'), ancestors: [{ ...root, children: [] }, itemNode('first')] })
+    if (path.endsWith('/ancestors')) {
+      const name = url.searchParams.get('locator') === itemLocator('second') ? 'second' : 'first'
+      return json(route, { target_locator: itemLocator(name), ancestors: [{ ...root, children: [] }, itemNode(name)] })
+    }
     if (path.endsWith('/meta/resource-tree/2') || path.endsWith('/meta/resource-tree/2/node')) return json(route, root)
     if (path.endsWith('/manager/preview')) {
       if (url.searchParams.get('locator') === itemLocator('first')) {

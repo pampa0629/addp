@@ -1321,6 +1321,10 @@ const activateGeneratedQuickView = async (locator, version, renderSource) => {
   if (generationSelectionIsCurrent(locator, version)) activePreviewMode.value = 'map_quick_view'
 }
 
+const isGraphOverview = computed(() => {
+  return props.previewData?.preview_kind === 'graph_overview'
+})
+
 const showDownloadControl = computed(() => {
   if (!props.selectedNode) return false
   if (isGraphOverview.value) return false
@@ -1520,10 +1524,6 @@ const title = computed(() => {
 // 表格信息相关计算属性
 const showTableInfo = computed(() => {
   return previewMode.value === 'table' && props.previewData
-})
-
-const isGraphOverview = computed(() => {
-  return props.previewData?.preview_kind === 'graph_overview'
 })
 
 const isEventStreamTopicPreview = computed(() => {
