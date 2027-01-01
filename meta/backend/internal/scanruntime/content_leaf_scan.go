@@ -125,7 +125,11 @@ func (s *FilesystemCatalogRuntime) ScanLeaf(ctx context.Context, resource *commo
 		return scanflow.DispatchResult{}, fmt.Errorf("engine %s does not implement ContentReadableProvider", resource.EngineType)
 	}
 	metaenrich.RegisterItemResolvers()
-	_, parent, err := s.ensureFilesystemScanRoot(tenantID, resource, enginePlugin, path.Dir(file.Path))
+	parentCatalog := parentCatalogPath(file.EngineCatalogPath)
+	if parentCatalog.Version == "" {
+		parentCatalog = plugin.FileDirectoryPath(resource.ID, path.Dir(file.Path))
+	}
+	_, parent, err := s.ensureFilesystemScanRootWithCatalogPath(tenantID, resource, enginePlugin, path.Dir(file.Path), parentCatalog)
 	if err != nil {
 		return scanflow.DispatchResult{}, err
 	}
