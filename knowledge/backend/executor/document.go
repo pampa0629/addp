@@ -2,8 +2,10 @@ package executor
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/addp/common/execution"
@@ -28,6 +30,14 @@ type documentInput struct {
 // DocumentInput uses the persisted configuration of a live attempt. A
 // successful return never replaces System's per-operation authorization.
 func (a Attempt) DocumentInput(ctx context.Context, db *gorm.DB, item int64) ([]byte, error) {
+	input, err := a.documentScope(ctx, db, item)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(input)
+}
+
+func (a Attempt) documentScope(ctx context.Context, db *gorm.DB, item int64) (*documentInput, error) {
 	var input documentInput
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		config, err := a.lockRunning(ctx, tx)
@@ -61,5 +71,38 @@ func (a Attempt) DocumentInput(ctx context.Context, db *gorm.DB, item int64) ([]
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(input)
+	return &input, nil
+}
+
+// GuardDocument serves a single private, paired pipe for one document. The
+// caller owns both ends and must close them on return or cancellation. EOF
+// ends the conversation, never confirming publication or successful parsing.
+func (a Attempt) GuardDocument(ctx context.Context, db *gorm.DB, item int64, requests io.Reader, replies io.Writer) error {
+	raw, err := a.DocumentInput(ctx, db, item)
+	if err != nil {
+		return err
+	}
+	if _, err := replies.Write(append(raw, '\n')); err != nil {
+		return err
+	}
+	// Bind each request to this exact handoff without echoing the lease.
+	expected := fmt.Sprintf("%x\n", sha256.Sum256(raw))
+	var request [sha256.Size*2 + 1]byte
+	for {
+		if _, err := io.ReadFull(requests, request[:]); err != nil {
+			if err == io.EOF {
+				return nil
+			}
+			return err
+		}
+		if string(request[:]) != expected {
+			return ErrScope
+		}
+		if _, err := a.documentScope(ctx, db, item); err != nil {
+			return err
+		}
+		if _, err := io.WriteString(replies, "true\n"); err != nil {
+			return err
+		}
+	}
 }

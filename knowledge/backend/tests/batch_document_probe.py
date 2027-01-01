@@ -11,7 +11,8 @@ from uuid import UUID
 import httpx
 import psycopg
 
-from batch_document import prepare_batch_document
+from batch_document import prepare_from_executor
+from flow import parse_index_parts
 from batch_store import BatchStore
 from batch_worker import BatchClaim
 from protection import ProjectionStore
@@ -32,10 +33,16 @@ async def main():
             return
         claim = BatchClaim(record, key)
         operations = []
-        tokens, guard = AsyncMock(), AsyncMock()
+        tokens = AsyncMock()
         tokens.token.return_value = "synthetic-machine"
-        raw = sys.stdin.buffer.read()
-        expected = json.loads(raw)
+        expected = {}
+
+        class Input:
+            def readline(self, size):
+                line = sys.stdin.buffer.readline(size)
+                if not expected:
+                    expected.update(json.loads(line))
+                return line
 
         def system(request):
             body = json.loads(request.content)
@@ -49,13 +56,23 @@ async def main():
                 return httpx.Response(200, content=b"synthetic text", headers={"Content-Type": "application/octet-stream"})
             return httpx.Response(204)
 
-        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
-                          new=httpx.MockTransport(system).handle_async_request):
-            result = await prepare_batch_document(
-                raw, claim, db=db, origin="https://system.invalid", tokens=tokens, parser=None,
-                require_current=guard, protection=ProjectionStore(db, "", None, False),
-            )
-        if (operations != ["read", "check", "verify"] or guard.await_count != 6
+        with (
+            patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
+                         new=httpx.MockTransport(system).handle_async_request),
+            patch("batch_document.parse_index_parts", wraps=parse_index_parts) as parse,
+        ):
+            try:
+                result = await prepare_from_executor(
+                    Input(), sys.stdout.buffer, claim, db=db, origin="https://system.invalid", tokens=tokens,
+                    parser=None, protection=ProjectionStore(db, "", None, False),
+                )
+            except PermissionError:
+                if phase == "stop-after-read" and operations == ["read"] and await store.get(record.batch) == record:
+                    parse.assert_not_awaited()
+                    return
+                raise
+        parse.assert_awaited_once()
+        if (phase != "prepare" or operations != ["read", "check", "verify"]
                 or result.document.key != (7, 1, 4, 9007199254740993)
                 or result.parts[0]["text"] != "synthetic text"
                 or result.parts[0]["location"]["line_start"] != 1

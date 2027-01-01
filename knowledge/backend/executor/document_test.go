@@ -2,16 +2,38 @@ package executor
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"testing"
 	"time"
 
+	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/execution"
 	"github.com/google/uuid"
 )
+
+// Count complete requests even when a pipe splits a frame across reads.
+type checkObserver struct {
+	io.Reader
+	count       int
+	beforeCheck func(int) error
+}
+
+func (r *checkObserver) Read(buf []byte) (int, error) {
+	n, err := r.Reader.Read(buf)
+	if bytes.IndexByte(buf[:n], '\n') >= 0 {
+		r.count++
+		if e := r.beforeCheck(r.count); e != nil {
+			return 0, e
+		}
+	}
+	return n, err
+}
 
 // Python owns item transitions. Use its real BatchStore against the same
 // private schema. The Go lease is only sent through the child's stdin.
@@ -43,17 +65,43 @@ func TestDocumentHandoff(t *testing.T) {
 	}
 	var schema string
 	must(t, db.Raw("SELECT current_schema()").Row().Scan(&schema))
-	probe := func(phase string, input []byte) {
+	probe := func(phase string, stopAt int) {
 		t.Helper()
-		cmd := exec.CommandContext(ctx, "venv/bin/python", "-m", "tests.batch_document_probe", schema, id, phase)
+		childCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(childCtx, "venv/bin/python", "-m", "tests.batch_document_probe", schema, id, phase)
 		cmd.Dir = ".."
-		cmd.Stdin = bytes.NewReader(input)
 		// Do not include the payload or child exception in test failures.
-		if err := cmd.Run(); err != nil {
-			t.Fatalf("Python %s probe: %v", phase, err)
+		if phase == "claim" {
+			must(t, cmd.Run())
+			return
+		}
+		input, err := cmd.StdinPipe()
+		must(t, err)
+		output, err := cmd.StdoutPipe()
+		must(t, err)
+		must(t, cmd.Start())
+		observer := &checkObserver{Reader: output, beforeCheck: func(n int) error {
+			if n == stopAt {
+				// System's response has arrived, but the owner closed this
+				// execution before the child can accept it.
+				return execution.CompleteWithLease(ctx, db, a.Lease, execution.ExecutionStatusFailed, nil)
+			}
+			return nil
+		}}
+		guardErr := a.GuardDocument(childCtx, db, item, observer, input)
+		input.Close()
+		must(t, cmd.Wait())
+		if stopAt == 0 {
+			must(t, guardErr)
+			if observer.count != 6 {
+				t.Fatalf("expected 6 checks, got %d", observer.count)
+			}
+		} else if !errors.Is(guardErr, commonapi.ErrConflict) || observer.count != stopAt {
+			t.Fatal("closed lease did not stop child")
 		}
 	}
-	probe("claim", nil)
+	probe("claim", 0)
 	if body, err := a.DocumentInput(ctx, db, item-1); !errors.Is(err, ErrScope) || body != nil {
 		t.Fatal("wrong item handed off")
 	}
@@ -62,9 +110,13 @@ func TestDocumentHandoff(t *testing.T) {
 	if body, err := stale.DocumentInput(ctx, db, item); err == nil || body != nil {
 		t.Fatal("invalid lease handed off")
 	}
-	body, err := a.DocumentInput(ctx, db, item)
-	must(t, err)
-	probe("prepare", body)
+	for _, bad := range [][]byte{[]byte("short"), bytes.Repeat([]byte{'x'}, 65)} {
+		var replies bytes.Buffer
+		if err := a.GuardDocument(ctx, db, item, bytes.NewReader(bad), &replies); err == nil || bytes.Count(replies.Bytes(), []byte("\n")) != 1 {
+			t.Fatal("malformed request received approval")
+		}
+	}
+	probe("prepare", 0)
 	must(t, db.Exec("UPDATE knowledge_batch SET item_states='{}' WHERE batch=?", id).Error)
 	if body, err := a.DocumentInput(ctx, db, item); !errors.Is(err, ErrScope) || body != nil {
 		t.Fatal("missing item state")
@@ -87,4 +139,6 @@ func TestDocumentHandoff(t *testing.T) {
 	if body, err := a.DocumentInput(ctx, db, item); err == nil || body != nil {
 		t.Fatal("canceled batch")
 	}
+	must(t, db.Exec("UPDATE knowledge_batch SET cancel_requested=false WHERE batch=?", id).Error)
+	probe("stop-after-read", 2)
 }
