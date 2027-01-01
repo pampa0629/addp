@@ -41,6 +41,24 @@ async function fixture(page, scope, permissions, initialChoice) {
     runtime_hosts: [{ engine_id: 6, engine_name: 'GeoPython', status: 'online', available: true }],
     external_table_override: false
   }
+  const builtinCapability = {
+    format_id: 'csv',
+    descriptor: { i18n_key: 'formats.csv', data_type: 'table', layouts: ['single'] },
+    origin: 'system',
+    management_kind: 'builtin',
+    runtime_required: false,
+    registration_scope: 'core',
+    runtime_bound: false,
+    runtime_capabilities: ['table'],
+    runtime_status: 'not_required',
+    runtime_available: true,
+    runtime_hosts: [],
+    external_table_override: false
+  }
+  capability.origin = 'system'
+  capability.management_kind = 'format_plugin'
+  capability.runtime_required = true
+  capability.registration_scope = 'system'
   const requests = []
   await page.route('**/api/v1/system/**/format-**', route => {
     const request = route.request()
@@ -51,7 +69,7 @@ async function fixture(page, scope, permissions, initialChoice) {
       return route.fulfill({ json: [{ id: 6, name: 'GeoPython', connection_status: 'online' }] })
     }
     if (url.pathname.endsWith('/format-releases/capabilities') || url.pathname.endsWith('/format-activations/capabilities')) {
-      return route.fulfill({ json: [capability] })
+      return route.fulfill({ json: [builtinCapability, capability] })
     }
     if (url.pathname.startsWith(tenantEndpoint)) {
       if (method === 'PUT') choice = { ...choice, selected: true }
@@ -71,9 +89,10 @@ test('tenant can pause an unavailable saved choice and start a current deploymen
   const requests = await fixture(page, 'tenant', ['system.format_activation.update'], { selected: true, available: false })
   await page.goto(path)
   await expect(page.getByRole('heading', { name: '格式插件', exact: true })).toBeVisible()
-  await expect(page.getByText('能力范围', { exact: true })).toBeVisible()
+  await expect(page.locator('section[aria-labelledby="system-format-plugins-title"]').getByText('能力范围', { exact: true })).toBeVisible()
   await expect(page.getByText('已选择，暂不可用')).toBeVisible()
-  await expect(page.locator('section[aria-labelledby="runtime-bound-formats-title"]').getByText('GeoPython (#6)', { exact: true })).toBeVisible()
+  await expect(page.locator('section[aria-labelledby="builtin-formats-title"]').getByText('csv', { exact: true })).toBeVisible()
+  await expect(page.locator('section[aria-labelledby="system-format-plugins-title"]').getByText('GeoPython (#6)', { exact: true })).toBeVisible()
   await expect(page.getByText('.las', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: '查看详情', exact: true }).first().click()
   const details = page.locator('.el-drawer').filter({ visible: true })
@@ -81,7 +100,7 @@ test('tenant can pause an unavailable saved choice and start a current deploymen
   await expect(details.getByText('单文件表格', { exact: true })).toBeVisible()
   await expect(details.getByText('GeoPython (#6)', { exact: true })).toBeVisible()
   await details.getByRole('button', { name: '关闭此对话框' }).click()
-  await page.locator('section[aria-labelledby="published-formats-title"]').getByRole('button', { name: '查看详情', exact: true }).click()
+  await page.locator('section[aria-labelledby="external-formats-title"]').getByRole('button', { name: '查看详情', exact: true }).click()
   const releaseDetails = page.locator('.el-drawer').filter({ visible: true })
   await expect(releaseDetails.getByText('插件发布详情 · well_log_las', { exact: true })).toBeVisible()
   await expect(releaseDetails.getByText(pluginID, { exact: true })).toBeVisible()
@@ -93,7 +112,7 @@ test('tenant can pause an unavailable saved choice and start a current deploymen
   await expect(page.getByText('可启用', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: '启动', exact: true }).click()
   await page.getByRole('dialog').getByRole('button', { name: '启动', exact: true }).click()
-  await expect(page.locator('section[aria-labelledby="published-formats-title"]').getByText('已启用', { exact: true })).toBeVisible()
+  await expect(page.locator('section[aria-labelledby="external-formats-title"]').getByText('已启用', { exact: true })).toBeVisible()
   expect(requests.filter(item => item.method !== 'GET')).toEqual([
     { method: 'DELETE', path: `${tenantEndpoint}/${formatID}`, query: {}, body: null },
     { method: 'PUT', path: `${tenantEndpoint}/${formatID}`, query: {}, body: { engine_id: 6, plugin_id: pluginID } }

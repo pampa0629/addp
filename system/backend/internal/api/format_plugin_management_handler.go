@@ -29,9 +29,9 @@ type TenantFormatChoicePage struct {
 	Data []repository.TenantFormatChoice `json:"data"`
 }
 
-// ListRuntimeFormatCapabilities godoc
-// @Summary 查询 Runtime-bound 内置格式能力 | List built-in Runtime-bound format capabilities
-// @Description 返回需要受控 Workflow Runtime 的内置格式及当前 GeoPython 宿主可用性。该清单不代表外部发布或租户启用。 | Returns built-in formats that require a controlled Workflow Runtime and current GeoPython host availability. This inventory is not an external release or tenant activation.
+// ListFormatCapabilities godoc
+// @Summary 查询格式能力目录 | List format capability inventory
+// @Description 返回核心内置格式和依赖可独立管理 Runtime 的系统格式插件。内置格式不需要 Runtime，系统格式插件附带当前 GeoPython 宿主可用性。该清单不代表外部发布或租户启用。 | Returns core built-in formats and system format plugins that require an independently managed runtime. Built-ins do not require a runtime. System plugins include current GeoPython host availability. This inventory is not an external release or tenant activation.
 // @Tags 格式插件 | Format plugins
 // @Security BearerAuth
 // @Produce json
@@ -42,12 +42,12 @@ type TenantFormatChoicePage struct {
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["system.format_release.update"]
 // @Router /platform/format-releases/capabilities [get]
-func (h *FormatPluginHandler) ListRuntimeFormatCapabilities(c *gin.Context) {
+func (h *FormatPluginHandler) ListFormatCapabilities(c *gin.Context) {
 	if _, err := iamPlatformUserActor(c); err != nil {
 		formatManagementError(c, err)
 		return
 	}
-	rows, err := repository.ListRuntimeFormatCapabilities(c.Request.Context(), h.db)
+	rows, err := repository.ListFormatCapabilities(c.Request.Context(), h.db)
 	if err != nil {
 		formatManagementError(c, err)
 		return
@@ -55,9 +55,9 @@ func (h *FormatPluginHandler) ListRuntimeFormatCapabilities(c *gin.Context) {
 	c.JSON(200, rows)
 }
 
-// ListTenantRuntimeFormatCapabilities godoc
-// @Summary 查询租户可见的 Runtime-bound 内置格式能力 | List tenant-visible built-in Runtime-bound format capabilities
-// @Description Runtime 可用性是平台级信号，租户启用仍然只作用于外部格式发布。 | Runtime availability is a platform signal. Tenant activation remains limited to external releases.
+// ListTenantFormatCapabilities godoc
+// @Summary 查询租户可见的格式能力目录 | List tenant-visible format capabilities
+// @Description 返回核心内置格式和系统格式插件。Runtime 可用性是平台级信号，租户启用仍然只作用于外部格式发布。 | Returns core built-in formats and system format plugins. Runtime availability is a platform signal. Tenant activation remains limited to external releases.
 // @Tags 格式插件 | Format plugins
 // @Security BearerAuth
 // @Produce json
@@ -68,12 +68,12 @@ func (h *FormatPluginHandler) ListRuntimeFormatCapabilities(c *gin.Context) {
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["system.format_activation.update"]
 // @Router /tenant/format-activations/capabilities [get]
-func (h *FormatPluginHandler) ListTenantRuntimeFormatCapabilities(c *gin.Context) {
+func (h *FormatPluginHandler) ListTenantFormatCapabilities(c *gin.Context) {
 	if _, _, err := iamTenantUserActor(c); err != nil {
 		formatManagementError(c, err)
 		return
 	}
-	rows, err := repository.ListRuntimeFormatCapabilities(c.Request.Context(), h.db)
+	rows, err := repository.ListFormatCapabilities(c.Request.Context(), h.db)
 	if err != nil {
 		formatManagementError(c, err)
 		return
