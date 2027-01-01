@@ -1,11 +1,33 @@
 """Meilisearch transport scoped to a single Knowledge-owned index."""
 
 import asyncio
+from datetime import datetime
 
 import httpx
 
 
 INDEX = "knowledge_pdf"
+
+
+class IndexTaskFailed(RuntimeError):
+    """Submission did not start, or a matching task reached failed or canceled."""
+
+
+def _task(response, key, *, kind=None, enqueued=None, correlation=None):
+    try:
+        task = response.raise_for_status().json()
+        if not isinstance(task, dict) or type(task.get(key)) is not int or task[key] < 0:
+            raise ValueError
+        if kind is not None:
+            stamp = task.get("enqueuedAt")
+            if (task.get("indexUid") != INDEX or task.get("type") != kind
+                    or not isinstance(stamp, str) or datetime.fromisoformat(stamp).tzinfo is None
+                    or (enqueued is not None and stamp != enqueued)
+                    or (correlation is not None and task.get("customMetadata") != correlation)):
+                raise ValueError
+        return task
+    except ValueError:
+        raise RuntimeError("invalid index task identity") from None
 
 
 class SearchIndex:
@@ -16,23 +38,38 @@ class SearchIndex:
         self.dimensions = dimensions
         self.path = "/indexes/" + INDEX
 
-    async def submit(self, method, suffix, body):
-        task = (await self.client.request(method, self.path + suffix, json=body)).raise_for_status().json()
-        await self.wait(task["taskUid"])
+    async def submit(self, method, suffix, body, *, kind=None, correlation=None):
+        params = {"customMetadata": correlation} if correlation is not None else None
+        try:
+            response = await self.client.request(method, self.path + suffix, params=params, json=body)
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+            # Only the initial request failed before sending. The same errors
+            # during polling must keep the original write unresolved.
+            raise IndexTaskFailed("index connection unavailable") from exc
+        task = _task(response, "taskUid", kind=kind)
+        await self.wait(task["taskUid"], kind=kind, enqueued=task.get("enqueuedAt"), correlation=correlation)
 
-    async def wait(self, uid):
+    async def wait(self, uid, *, kind=None, enqueued=None, correlation=None):
+        if type(uid) is not int or uid < 0:
+            raise RuntimeError("invalid index task id")
         async with asyncio.timeout(30):
             while True:
-                receipt = (await self.client.get(f"/tasks/{uid}")).raise_for_status().json()
-                if receipt["status"] == "succeeded":
+                response = await self.client.get(f"/tasks/{uid}")
+                receipt = _task(response, "uid", kind=kind, enqueued=enqueued, correlation=correlation)
+                if receipt["uid"] != uid:
+                    raise RuntimeError("index task id mismatch")
+                status = receipt.get("status")
+                if status == "succeeded":
                     return
-                if receipt["status"] not in ("enqueued", "processing"):
-                    raise RuntimeError(f"index task {uid} failed")
+                if status in ("failed", "canceled"):
+                    raise IndexTaskFailed("index task did not succeed")
+                if status not in ("enqueued", "processing"):
+                    raise RuntimeError("unknown index task status")
                 await asyncio.sleep(0.05)
 
     async def write(self, doc, generation, parts, vectors):
         if vectors is not None and len(vectors) != len(parts):
-            raise ValueError("missing document vectors")
+            raise IndexTaskFailed("missing document vectors")
         await self.submit(
             "POST",
             "/documents",
@@ -51,6 +88,8 @@ class SearchIndex:
                 }
                 for i, part in enumerate(parts)
             ],
+            kind="documentAdditionOrUpdate",
+            correlation=str(generation),
         )
 
     async def search(self, doc, generation, query, vector):
@@ -111,4 +150,5 @@ class SearchIndex:
         return [row["id"] for row in response.raise_for_status().json()["hits"]]
 
     async def remove(self, generation):
-        await self.submit("POST", "/documents/delete", {"filter": f'generation = "{generation.hex}"'})
+        await self.submit("POST", "/documents/delete", {"filter": f'generation = "{generation.hex}"'},
+                          kind="documentDeletion", correlation=str(generation))

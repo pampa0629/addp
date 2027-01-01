@@ -11,6 +11,7 @@ from addp_common.client.inference import EmbeddingInput, InferenceClient
 from document_ingest import parse_document_text
 from format_facts import FormatFacts
 from psycopg.types.json import Jsonb
+from search import IndexTaskFailed
 from search_revision import search_revision as build_search_revision
 
 PARSER_VERSION = "knowledge-pdf-reader/v1"
@@ -367,6 +368,7 @@ class Knowledge:
         async def check():
             await self._require(access, doc, generation, digest, "building", source_format)
 
+        write_pending = False
         try:
             parts = await parse_index_parts(
                 self.parser, doc, source_format, source_data, digest, check, getattr(access, "protect_parts", None)
@@ -376,7 +378,13 @@ class Knowledge:
                 await check()
                 model = await self._vectors(doc, [p["text"] for p in parts], check)
             await check()
-            await self.index.write(doc, generation, parts, model.vectors if model else None)
+            write_pending = True
+            try:
+                await self.index.write(doc, generation, parts, model.vectors if model else None)
+            except IndexTaskFailed:
+                write_pending = False
+                raise
+            write_pending = False
             protection_metadata = getattr(access, "last_protection_metadata", None)
             protection = getattr(access, "protection", None)
             if protection is not None and protection.enabled:
@@ -417,14 +425,22 @@ class Knowledge:
                 # activation and its protection binding before either is visible.
                 await access.lock_publication(self.db, doc)
         finally:
-            # Retired writers can still have pending index tasks. Keep their receipt until they return.
-            await self.db.execute(
-                "UPDATE pdf_generation SET writer_open=false, "
-                "state=CASE WHEN state='building' THEN 'failed' ELSE state END, "
-                "failure_code=CASE WHEN state='building' THEN COALESCE(failure_code, 'publication_failed') ELSE failure_code END "
-                "WHERE generation=%s",
-                (generation,),
-            )
+            if write_pending:
+                # Neither a broken HTTP exchange nor cancellation proves the
+                # remote task has stopped. Keep its durable writer barrier.
+                await self.db.execute(
+                    "UPDATE pdf_generation SET state=CASE WHEN state='building' THEN 'failed' ELSE state END, "
+                    "failure_code='index_write_unknown' WHERE generation=%s AND writer_open",
+                    (generation,),
+                )
+            else:
+                await self.db.execute(
+                    "UPDATE pdf_generation SET writer_open=false, "
+                    "state=CASE WHEN state='building' THEN 'failed' ELSE state END, "
+                    "failure_code=CASE WHEN state='building' THEN COALESCE(failure_code, 'publication_failed') ELSE failure_code END "
+                    "WHERE generation=%s",
+                    (generation,),
+                )
         return generation
 
     async def link(self, access: Access, doc: Document, *, replacing: UUID | None = None) -> UUID:

@@ -161,7 +161,7 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                 if req.method == "POST" and req.url.path == "/indexes":
                     return httpx.Response(202, json={"taskUid": 42})
                 if req.url.path == "/tasks/42":
-                    return httpx.Response(200, json={"status": "failed", "error": {"code": "index_already_exists"}})
+                    return httpx.Response(200, json={"uid": 42, "status": "failed", "error": {"code": "index_already_exists"}})
                 self.fail("installer tried to update existing resources")
 
             admin = SearchIndex("http://search.invalid", secrets.token_hex(16), 0)
