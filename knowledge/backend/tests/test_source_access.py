@@ -6,7 +6,7 @@ import httpx
 
 from access import RequestAccess
 from flow import Document
-from source import SourceAuthorizationBoundaryChanged
+from source import SourceAuthorizationBoundaryChanged, SourceAuthorizationRequired
 
 
 class _MetaClient:
@@ -45,6 +45,31 @@ class TestSourceAuthorizationProbe(unittest.IsolatedAsyncioTestCase):
 
         access.require_library = allow_library
         return access
+
+    async def test_only_explicit_source_denial_offers_a_read_request(self):
+        code = "source_authorization_required"
+        for status, headers, expected in (
+            (403, {"X-ADDP-Error-Code": code}, SourceAuthorizationRequired),
+            (403, {}, PermissionError),
+            (403, {"X-ADDP-Error-Code": "forbidden"}, PermissionError),
+            (401, {"X-ADDP-Error-Code": code}, PermissionError),
+        ):
+            def remote(request):
+                self.assertEqual(request.method, "HEAD")
+                return httpx.Response(status, headers=headers)
+
+            with (
+                self.subTest(status=status, headers=headers),
+                patch("access.MetaClient", _MetaClient),
+                patch.object(
+                    httpx.AsyncHTTPTransport,
+                    "handle_async_request",
+                    new=httpx.MockTransport(remote).handle_async_request,
+                ),
+            ):
+                with self.assertRaises(PermissionError) as raised:
+                    await self._access().check_source_read(Document(1, 9, 4, 7), "pdf")
+                self.assertIs(type(raised.exception), expected)
 
     async def test_head_boundary_error_uses_response_header_without_body(self):
         def remote(request):
