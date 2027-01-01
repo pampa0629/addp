@@ -599,7 +599,11 @@ addp_acquire_lifecycle_lock() {
   fi
 
   if ! mkdir "$ADDP_LIFECYCLE_LOCK_DIR" 2>/dev/null; then
-    local holder_pid holder_operation holder_args holder_started holder_command holder_workspace holder_start_token current_start_token stale_reclaimed=0
+    local holder_pid holder_operation holder_args holder_started holder_command holder_workspace holder_start_token current_start_token
+    if [ ! -s "$ADDP_LIFECYCLE_LOCK_METADATA" ]; then
+      echo "❌ 生命周期锁身份尚未写入，拒绝执行 ${operation}" >&2
+      return 1
+    fi
     holder_pid=$(addp_read_lifecycle_lock_field pid "$ADDP_LIFECYCLE_LOCK_METADATA")
     holder_operation=$(addp_read_lifecycle_lock_field operation "$ADDP_LIFECYCLE_LOCK_METADATA")
     holder_args=$(addp_read_lifecycle_lock_field args "$ADDP_LIFECYCLE_LOCK_METADATA")
@@ -608,28 +612,28 @@ addp_acquire_lifecycle_lock() {
     holder_workspace=$(addp_read_lifecycle_lock_field workspace "$ADDP_LIFECYCLE_LOCK_METADATA")
     holder_start_token=$(addp_read_lifecycle_lock_field pid_start "$ADDP_LIFECYCLE_LOCK_METADATA")
 
-    if [ -z "$holder_pid" ] || ! [[ "$holder_pid" =~ ^[0-9]+$ ]] || ! ps -p "$holder_pid" >/dev/null 2>&1; then
+    if ! [[ "$holder_pid" =~ ^[1-9][0-9]*$ ]]; then
+      echo "❌ 生命周期锁 PID 无效，拒绝执行 ${operation}" >&2
+      return 1
+    fi
+    if ! kill -0 "$holder_pid" 2>/dev/null && ! ps -p "$holder_pid" >/dev/null 2>&1; then
       addp_quarantine_stale_lifecycle_lock "$ADDP_LIFECYCLE_LOCK_DIR" "$ADDP_LIFECYCLE_STATE_DIR" \
         "owner_pid=${holder_pid:-unknown}; owner process is absent" || {
           echo "❌ 检测到失效的开发环境生命周期锁，但无法原子隔离：${ADDP_LIFECYCLE_LOCK_DIR}" >&2
           return 1
         }
-      stale_reclaimed=1
-    elif [ -n "$holder_start_token" ]; then
-      current_start_token=$(addp_lifecycle_process_start_token "$holder_pid")
-      if [ -z "$current_start_token" ] || [ "$current_start_token" != "$holder_start_token" ]; then
-        addp_quarantine_stale_lifecycle_lock "$ADDP_LIFECYCLE_LOCK_DIR" "$ADDP_LIFECYCLE_STATE_DIR" \
-          "owner_pid=$holder_pid; recorded_start=$holder_start_token; current_start=${current_start_token:-unknown}" || {
-            echo "❌ 检测到 PID 已被复用的失效生命周期锁，但无法原子隔离：${ADDP_LIFECYCLE_LOCK_DIR}" >&2
-            return 1
-          }
-        stale_reclaimed=1
-      fi
-    fi
-
-    if [ "$stale_reclaimed" -eq 0 ]; then
+      mkdir "$ADDP_LIFECYCLE_LOCK_DIR" 2>/dev/null || {
+        echo "❌ 生命周期锁在失效锁隔离后被其他操作占用，请稍后重试 ${operation}" >&2
+        return 1
+      }
+    else
       if [ -z "$holder_start_token" ]; then
         echo "❌ 生命周期锁缺少 PID 启动身份，拒绝执行 ${operation} 以避免误杀存活服务。" >&2
+        return 1
+      fi
+      current_start_token=$(addp_lifecycle_process_start_token "$holder_pid" || true)
+      if [ -z "$current_start_token" ] || [ "$current_start_token" != "$holder_start_token" ]; then
+        echo "❌ 生命周期锁 PID 已被复用或启动身份无法确认，保留存活进程 ${holder_pid} 和锁，拒绝执行 ${operation}" >&2
         return 1
       fi
 
@@ -641,13 +645,6 @@ addp_acquire_lifecycle_lock() {
       echo "   工作树: ${holder_workspace:-unknown}" >&2
       return 1
     fi
-  fi
-
-  if [ ! -d "$ADDP_LIFECYCLE_LOCK_DIR" ]; then
-    mkdir "$ADDP_LIFECYCLE_LOCK_DIR" 2>/dev/null || {
-      echo "❌ 生命周期锁在失效锁隔离后被其他操作占用，请稍后重试 ${operation}" >&2
-      return 1
-    }
   fi
 
   ADDP_LIFECYCLE_OWNER_PID="$$"

@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-(cd "$ROOT_DIR" && python3 -m unittest scripts/test/dev-metrics-certificates_test.py)
+(cd "$ROOT_DIR" && python3 -m unittest scripts/test/dev-metrics-certificates_test.py scripts/test/restart-frontend_test.py)
 LOCK_SCRIPT="${ROOT_DIR}/scripts/dev/lifecycle-lock.sh"
 BUILD_SCRIPT="${ROOT_DIR}/scripts/dev/build-identity.sh"
 PORT_SCRIPT="${ROOT_DIR}/scripts/dev/ports.sh"
@@ -480,9 +480,9 @@ test_lifecycle_lock_records_owner_identity_and_rejects_pid_reuse() {
   local workspace="${TEST_ROOT}/lock-owner-identity"
   mkdir -p "$workspace"
 
-  ROOT_DIR="$workspace" bash -c 'source "$1"; addp_acquire_lifecycle_lock holder; cat "$ADDP_LIFECYCLE_LOCK_METADATA"; sleep 3' _ "$LOCK_SCRIPT" > "$workspace/metadata" &
+  ROOT_DIR="$workspace" bash -c 'source "$1"; addp_acquire_lifecycle_lock holder && touch "$ROOT_DIR/acquired"; sleep 3' _ "$LOCK_SCRIPT" &
   local holder_pid=$!
-  wait_for_path "$workspace/.dev-state/lifecycle.lock/owner" || fail "owner metadata not created"
+  wait_for_path "$workspace/acquired" || fail "owner metadata not created"
   grep -q '^pid_start=' "$workspace/.dev-state/lifecycle.lock/owner" || fail "owner start token missing"
   grep -q '^command=' "$workspace/.dev-state/lifecycle.lock/owner" || fail "owner command missing"
   grep -q '^workspace=' "$workspace/.dev-state/lifecycle.lock/owner" || fail "owner workspace missing"
@@ -2507,7 +2507,8 @@ set -eu
 cd "$CASE_ROOT"
 source "$NODE_RUNTIME"
 export NEXT_SERVICE_CLIENT_SECRET=fixture gateway_service_client_secret=fixture GATEWAY_PORT=23456
-FRONTEND_CONFIGS=("fixture:8180:fixture/frontend")
+FRONTEND_BIND_HOST=127.0.0.1
+FRONTEND_CONFIGS=("fixture:8180:fixture/frontend:/")
 FRONTEND_PID_FILE="$CASE_ROOT/pids"
 check_service_running() { [ "$MODE" != running ]; }
 ensure_node_modules() {
@@ -2577,7 +2578,8 @@ set -eu
 cd "$CASE_ROOT"
 source "$NODE_RUNTIME"
 export NEXT_SERVICE_CLIENT_SECRET=fixture gateway_service_client_secret=fixture GATEWAY_PORT=23456
-FRONTEND_CONFIGS=("fixture:8180:fixture/frontend")
+FRONTEND_BIND_HOST=127.0.0.1
+FRONTEND_CONFIGS=("fixture:8180:fixture/frontend:/")
 FRONTEND_PID_FILE="$CASE_ROOT/pids"
 check_service_running() { return 0; }
 ensure_node_modules() { :; }
@@ -2619,7 +2621,7 @@ source = (Path(sys.argv[1]) / 'scripts/dev/start.sh').read_text()
 assert 'FRONTEND_BIND_HOST="${FRONTEND_BIND_HOST:-127.0.0.1}"' in source
 assert 'FRONTEND_HEALTH_HOST="${FRONTEND_HEALTH_HOST:-127.0.0.1}"' in source
 assert 'npm run dev -- --host "$FRONTEND_BIND_HOST"' in source
-assert 'curl -fsS "http://${FRONTEND_HEALTH_HOST}:${port}"' in source
+assert 'curl -fsS "http://${FRONTEND_HEALTH_HOST}:${port}${health_path}"' in source
 assert 'npm run dev -- --host "${SERVICE_HOST:-0.0.0.0}"' not in source
 print('PASS: frontend bind and health addresses are explicit and independent of SERVICE_HOST')
 PY
@@ -2705,13 +2707,14 @@ workspace.mkdir()
 health=source[source.index('# 并发等待所有前端的健康检查'):source.index('echo -e "${GREEN}✓ 本次前端清单全部就绪')]
 script=base+helpers+r'''
 GREEN=
-FRONTEND_CONFIGS=("fixture:8180:unused")
+FRONTEND_HEALTH_HOST=127.0.0.1
+FRONTEND_CONFIGS=("fixture:8180:unused:/check")
 FRONTEND_PID_FILE="$CASE_ROOT/pids"
 kill() {
   echo probe >> process-probes
   [ "$(wc -l < process-probes | tr -d ' ')" -eq 1 ]
 }
-curl() { touch foreign-http-success; return 0; }
+curl() { [ "$2" = "http://127.0.0.1:8180/check" ] || exit 1; touch foreign-http-success; return 0; }
 '''+health+'\ntouch completed\n'
 result=subprocess.run(['bash','-c',script],env=dict(os.environ,CASE_ROOT=str(workspace),MODE='race'),capture_output=True,text=True,timeout=10)
 assert result.returncode!=0 and not (workspace/'completed').exists(), result.stdout+result.stderr
