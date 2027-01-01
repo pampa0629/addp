@@ -163,6 +163,23 @@ async def visible_meta_items(meta, item_ids):
     return result
 
 
+async def require_library_member(db, tenant: int, library: int, member: int, write: bool):
+    """Knowledge role only. System separately checks the actor's current permissions."""
+    if type(member) is not int or member <= 0:
+        raise PermissionError
+    row = await (
+        await db.execute(
+            """
+            SELECT l.owner_membership, m.membership, m.role FROM library l
+            LEFT JOIN library_member m ON m.tenant=l.tenant AND m.library=l.id AND m.membership=%s
+            WHERE l.tenant=%s AND l.id=%s""",
+            (member, tenant, library),
+        )
+    ).fetchone()
+    if not row or (row[0] != member and ((write and row[2] != "editor") or (not write and row[1] != member))):
+        raise PermissionError
+
+
 class RequestAccess:
     def __init__(self, db, settings, token: str, actor: AuthorizationContext, source_reader: SourceReader, protection: ProjectionStore | None = None):
         self.db, self.settings, self._token, self.user = db, settings, token, actor
@@ -181,18 +198,7 @@ class RequestAccess:
 
     async def library(self, library, write):
         await self.require_permission(KNOWLEDGE_LIBRARY_UPDATE if write else KNOWLEDGE_LIBRARY_READ)
-        member = self.user.tenant_membership_id
-        row = await (
-            await self.db.execute(
-                """
-                SELECT l.owner_membership, m.membership, m.role FROM library l
-            LEFT JOIN library_member m ON m.tenant=l.tenant AND m.library=l.id AND m.membership=%s
-            WHERE l.tenant=%s AND l.id=%s""",
-                (member, self.user.tenant_id, library),
-            )
-        ).fetchone()
-        if not row or (row[0] != member and ((write and row[2] != "editor") or (not write and row[1] != member))):
-            raise PermissionError
+        await require_library_member(self.db, self.user.tenant_id, library, self.user.tenant_membership_id, write)
 
     async def library_exists(self, library):
         """Check tenant ownership without requiring direct library membership."""
