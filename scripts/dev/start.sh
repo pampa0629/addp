@@ -2405,7 +2405,7 @@ start_selected_runtimes() {
   local task_names=()
   local started=$SECONDS
   local runtime_failures_file="$ROOT_DIR/.dev-state/runtime-failures"
-  local required_failure=0 index exit_code
+  local required_failure=0 index exit_code selected_optional="" failure_rows=""
   failed_optional_runtimes=""
 
   # Native workflow runtimes are optional capabilities of the development
@@ -2423,7 +2423,6 @@ start_selected_runtimes() {
   }
 
   mkdir -p "$(dirname "$runtime_failures_file")" || return 1
-  rm -f "$runtime_failures_file" || return 1
 
   echo "并行启动 Runtime/Python 服务..."
   for task in "${tasks[@]}"; do
@@ -2431,6 +2430,9 @@ start_selected_runtimes() {
     if [ "${!flag}" != true ]; then
       printf -v "$pidvar" '%s' ''
       continue
+    fi
+    if runtime_is_optional "$name"; then
+      selected_optional="$selected_optional $name"
     fi
     (
       task_started=$SECONDS
@@ -2450,13 +2452,35 @@ start_selected_runtimes() {
     name="${task_names[$index]}"
     if runtime_is_optional "$name"; then
       failed_optional_runtimes="${failed_optional_runtimes:+$failed_optional_runtimes }$name"
-      printf '%s\texit=%s\n' "$name" "$exit_code" >> "$runtime_failures_file"
+      printf -v failure_rows '%s%s\texit=%s\n' "$failure_rows" "$name" "$exit_code"
       echo "⚠ Runtime/Python ${name} 启动失败 (PID: ${task_pids[$index]}, 退出码: ${exit_code})，继续启动 Gateway/前端；详情见 ${runtime_failures_file}" >&2
     else
       required_failure=1
       echo "✗ Runtime/Python ${name} 启动失败 (PID: ${task_pids[$index]}, 退出码: ${exit_code})，停止后续 Gateway/前端启动" >&2
     fi
   done
+  # 在生命周期锁内合并本次结果。未选中任何可选 Runtime 时不写文件。
+  # 即使必选后端失败，已执行的可选项仍要保留准确结果。
+  local retained=""
+  if [[ -s "$runtime_failures_file" ]]; then
+    retained=$(awk -F '\t' -v selected="$selected_optional " 'index(selected, " " $1 " ") == 0' \
+      "$runtime_failures_file")
+  fi
+  if [[ -n "$selected_optional" ]]; then
+    if [[ -n "$retained" || -n "$failure_rows" ]]; then
+      (
+        tmp=$(mktemp "$runtime_failures_file.XXXXXX")
+        trap 'rm -f "$tmp"' EXIT
+        printf '%s%s' "${retained:+$retained$'\n'}" "$failure_rows" > "$tmp"
+        mv -f "$tmp" "$runtime_failures_file"
+      )
+    else
+      rm -f "$runtime_failures_file"
+    fi
+  fi
+  if [[ -n "$retained" ]]; then
+    echo "⚠ 仍有本次未复验的可选 Runtime 失败记录，见 $runtime_failures_file" >&2
+  fi
   if [ "$required_failure" -ne 0 ]; then
     return 1
   fi
@@ -2472,7 +2496,7 @@ start_selected_runtimes() {
   done
   if [[ -n "$failed_optional_runtimes" ]]; then
     echo "⚠ Runtime/Python 部分未就绪: $failed_optional_runtimes ($((SECONDS - started))s)，继续启动 Gateway/前端" >&2
-  elif (( ${#task_pids[@]} > 0 )); then
+  elif [[ -z "$retained" && ${#task_pids[@]} -gt 0 ]]; then
     echo "✓ Runtime/Python 全部就绪 ($((SECONDS - started))s)"
   fi
 }
@@ -2480,6 +2504,8 @@ start_selected_runtimes() {
 report_start_completion() {
   if [[ -n "$failed_optional_runtimes" ]]; then
     echo "⚠ ADDP 开发环境已降级启动，可选 Runtime 未就绪: $failed_optional_runtimes" >&2
+  elif [[ -s "$ROOT_DIR/.dev-state/runtime-failures" ]]; then
+    echo "⚠ 本次启动完成，仍有可选 Runtime 失败记录未复验" >&2
   else
     echo -e "${GREEN}✓ ADDP 开发环境启动完成！${NC}"
   fi

@@ -56,7 +56,7 @@ const html = computed(() => DOMPurify.sanitize(
 const copyLabel = computed(() => t('common.markdown.copyCode'))
 let controls = new WeakMap()
 let decorations = []
-let imageObjectURLs = new Set()
+const imageObjectURLs = new Set()
 let imageRevision = 0
 
 function decorateCode() {
@@ -95,22 +95,42 @@ async function handleCopy(event) {
   }
 }
 
+function releaseImages() {
+  imageRevision++
+  for (const url of imageObjectURLs) URL.revokeObjectURL(url)
+  imageObjectURLs.clear()
+}
+
 async function hydrateImages() {
-  const current = ++imageRevision
+  releaseImages()
+  const current = imageRevision
   const root = body.value
   const resolver = props.imageResolver
   if (!root || typeof resolver !== 'function') return
-  const images = [...root.querySelectorAll('img[data-markdown-src]')]
-  await Promise.all(images.map(async (image) => {
-    const reference = image.getAttribute('data-markdown-src') || ''
+  const groups = new Map()
+  for (const image of root.querySelectorAll('img[data-markdown-src]')) {
+    const reference = image.dataset.markdownSrc
+    if (!groups.has(reference)) groups.set(reference, [])
+    groups.get(reference).push(image)
+  }
+  await Promise.all([...groups].map(async ([reference, images]) => {
+    let blob
     try {
-      const objectURL = await resolver(reference)
-      if (!objectURL || current !== imageRevision || !root.contains(image)) return
-      image.src = objectURL
-      image.removeAttribute('data-markdown-src')
-      imageObjectURLs.add(objectURL)
+      blob = await resolver(reference)
     } catch {
-      if (current === imageRevision) image.setAttribute('data-markdown-error', 'true')
+      // Hidden and missing items both keep their Markdown alt text.
+    }
+    if (current !== imageRevision) return
+    const url = blob && URL.createObjectURL(blob)
+    if (url) imageObjectURLs.add(url)
+    for (const image of images) {
+      if (url) {
+        image.src = url
+        image.removeAttribute('data-markdown-error')
+      } else {
+        image.removeAttribute('src')
+        image.dataset.markdownError = 'true'
+      }
     }
   }))
 }
@@ -119,16 +139,9 @@ onMounted(() => {
   decorateCode()
   hydrateImages()
 })
-watch([html, copyLabel, () => props.copyCode], () => {
-  decorateCode()
-  hydrateImages()
-}, { flush: 'post' })
-watch(() => props.imageResolver, hydrateImages, { flush: 'post' })
-onBeforeUnmount(() => {
-  imageRevision++
-  for (const objectURL of imageObjectURLs) URL.revokeObjectURL(objectURL)
-  imageObjectURLs = new Set()
-})
+watch([html, copyLabel, () => props.copyCode], decorateCode, { flush: 'post' })
+watch([html, () => props.imageResolver], hydrateImages, { flush: 'post' })
+onBeforeUnmount(releaseImages)
 </script>
 
 <style scoped>
