@@ -79,7 +79,7 @@ func TestQueryCatalogPathFromMetaPreservesGitRefKind(t *testing.T) {
 	tenant, itemID, engineID := uint(3), uint(19), uint(77)
 	path := gitplugin.FilePath(gitplugin.RefPath(engineID, []string{"group"}, "demo", gitplugin.KindTag, "release/v1"), "docs/guide.md")
 	item := commonModels.MetaItem{
-		ID: itemID, TenantID: tenant, EngineID: engineID, ItemType: "file", Name: "guide.md", FullName: path.StringPath(),
+		ID: itemID, TenantID: tenant, EngineID: engineID, ItemType: "file", Name: "guide.md", FullName: path.StoragePath(),
 		Attributes: map[string]interface{}{"storage": map[string]interface{}{"catalog_path": path}},
 	}
 	req := &PreviewResolverRequest{

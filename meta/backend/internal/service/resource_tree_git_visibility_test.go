@@ -27,7 +27,7 @@ func TestGitVisibilityUsesStructuredRefKindForNavigation(t *testing.T) {
 		return &resourcetree.TreeNode{
 			ID: locator.ToURI(), Locator: locator.ToURI(), Label: label, Type: string(typ),
 			Metadata: map[string]interface{}{
-				"engine_id": engineID, "engine_type": "git", "full_name": path.StringPath(),
+				"engine_id": engineID, "engine_type": "git", "full_name": path.StoragePath(),
 				"node_id": nodeID, "storage": map[string]interface{}{"catalog_path": path},
 			}, Children: []*resourcetree.TreeNode{}, HasChildren: true,
 		}
@@ -41,7 +41,7 @@ func TestGitVisibilityUsesStructuredRefKindForNavigation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file := &resourcetree.TreeNode{ID: fileLocator.ToURI(), Locator: fileLocator.ToURI(), Label: "README.md", Type: "file", Metadata: map[string]interface{}{"engine_id": engineID, "engine_type": "git", "item_id": itemID, "full_name": filePath.StringPath()}, Children: []*resourcetree.TreeNode{}}
+	file := &resourcetree.TreeNode{ID: fileLocator.ToURI(), Locator: fileLocator.ToURI(), Label: "README.md", Type: "file", Metadata: map[string]interface{}{"engine_id": engineID, "engine_type": "git", "item_id": itemID, "full_name": filePath.StoragePath()}, Children: []*resourcetree.TreeNode{}}
 	root.Children = []*resourcetree.TreeNode{namespace}
 	namespace.Children = []*resourcetree.TreeNode{repository}
 	repository.Children = []*resourcetree.TreeNode{ref}

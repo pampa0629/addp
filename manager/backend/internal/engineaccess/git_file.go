@@ -15,12 +15,12 @@ func GitFileTarget(loc *resourcetree.ResourceLocator, item *models.MetaItem, ten
 	if tenant == 0 || loc == nil || loc.Type != resourcetree.TypeFile || loc.NodeID != nil ||
 		item == nil || item.ID == 0 || item.TenantID != tenant || item.EngineID != loc.EngineID ||
 		item.ItemType != "file" || loc.ItemID != nil && *loc.ItemID != item.ID ||
-		loc.PathString() != item.FullName || item.Fingerprint != models.GenerateItemFingerprint(item.EngineID, item.FullName) {
+		item.Fingerprint != models.GenerateItemFingerprint(item.EngineID, item.FullName) {
 		return nil, false
 	}
 	path, ok := resourcetree.CatalogPathFromAttributes(item.Attributes)
 	if !ok || !authorizationfacts.IsGitFileTarget(*path) || path.EngineID != item.EngineID ||
-		path.StringPath() != item.FullName || path.Segments[len(path.Segments)-1].Name != item.Name ||
+		path.StoragePath() != item.FullName || loc.PathString() != path.StringPath() || path.Segments[len(path.Segments)-1].Name != item.Name ||
 		loc.CatalogPath != nil && !reflect.DeepEqual(path, loc.CatalogPath) {
 		return nil, false
 	}

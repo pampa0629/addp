@@ -15,24 +15,31 @@ func mysqlSourceReadTargets(paths []plugin.EngineCatalogPath, rules []sourceRule
 		Direct bool                     `json:"direct"`
 	}
 	type target struct {
-		Iceberg      bool       `json:"iceberg"`
-		EngineID     uint       `json:"engine_id"`
-		Term         string     `json:"term"`
-		Action       string     `json:"action"`
-		Fingerprint  string     `json:"fingerprint"`
-		Hash         string     `json:"hash"`
-		WholeHash    string     `json:"whole_hash,omitempty"`
-		Parquet      bool       `json:"parquet"`
-		FTPReadable  bool       `json:"ftp_readable"`
-		TableFile    bool       `json:"table_file"`
-		ExactNFSRead bool       `json:"exact_nfs_read"`
-		Nodes        []ancestor `json:"nodes,omitempty"`
+		GitPath                *plugin.EngineCatalogPath `json:"git_path,omitempty"`
+		PreviousGitFingerprint string                    `json:"previous_git_fingerprint,omitempty"`
+		PreviousGitHash        string                    `json:"previous_git_hash,omitempty"`
+		Iceberg                bool                      `json:"iceberg"`
+		EngineID               uint                      `json:"engine_id"`
+		Term                   string                    `json:"term"`
+		Action                 string                    `json:"action"`
+		Fingerprint            string                    `json:"fingerprint"`
+		Hash                   string                    `json:"hash"`
+		WholeHash              string                    `json:"whole_hash,omitempty"`
+		Parquet                bool                      `json:"parquet"`
+		FTPReadable            bool                      `json:"ftp_readable"`
+		TableFile              bool                      `json:"table_file"`
+		ExactNFSRead           bool                      `json:"exact_nfs_read"`
+		Nodes                  []ancestor                `json:"nodes,omitempty"`
 	}
 	targets := make([]target, len(paths))
 	for i, path := range paths {
 		b := rules[i].Binding
 		t := target{Iceberg: b.TableUUID != "", EngineID: path.EngineID, Term: path.Segments[len(path.Segments)-1].Term, Action: rules[i].Action,
 			Fingerprint: b.ItemFingerprint, Hash: b.BoundaryHash, WholeHash: rules[i].WholeReadHash, Parquet: b.Scope != nil && b.Scope.Format == "parquet", FTPReadable: rules[i].FTPReadable, TableFile: b.FileComposition.SingleTableFile(), ExactNFSRead: b.FileComposition.RequiresExactNFSRead()}
+		if rules[i].PreviousGitFingerprint != "" {
+			t.GitPath = &b.NativeTarget
+			t.PreviousGitFingerprint, t.PreviousGitHash = rules[i].PreviousGitFingerprint, rules[i].PreviousGitHash
+		}
 		covers := func(scope authorization.SourceNodeScope) bool {
 			if !scope.Covers(path) {
 				return false
@@ -72,10 +79,11 @@ const mysqlCurrentSourceReadRulesSQL = mysqlSourceSubjectInput + sourceReadSubje
  SELECT t.* FROM JSON_TABLE(CAST(? AS JSON),'$[*]' COLUMNS (
    position FOR ORDINALITY, engine_id BIGINT PATH '$.engine_id', term VARCHAR(64) PATH '$.term', iceberg BOOLEAN PATH '$.iceberg',
    action VARCHAR(32) PATH '$.action', fingerprint CHAR(64) PATH '$.fingerprint', boundary_hash CHAR(64) PATH '$.hash',
-   whole_hash CHAR(64) PATH '$.whole_hash', parquet BOOLEAN PATH '$.parquet', ftp_readable BOOLEAN PATH '$.ftp_readable', table_file BOOLEAN PATH '$.table_file', exact_nfs_read BOOLEAN PATH '$.exact_nfs_read',
+   git_path JSON PATH '$.git_path', previous_git_fingerprint CHAR(64) PATH '$.previous_git_fingerprint',
+   previous_git_hash CHAR(64) PATH '$.previous_git_hash', whole_hash CHAR(64) PATH '$.whole_hash', parquet BOOLEAN PATH '$.parquet', ftp_readable BOOLEAN PATH '$.ftp_readable', table_file BOOLEAN PATH '$.table_file', exact_nfs_read BOOLEAN PATH '$.exact_nfs_read',
    NESTED PATH '$.nodes[*]' COLUMNS (path JSON PATH '$.path', direct BOOLEAN PATH '$.direct'))) t
 ), targets AS (
- SELECT DISTINCT position,engine_id,term,iceberg,action,fingerprint,boundary_hash,whole_hash,parquet,ftp_readable,table_file,exact_nfs_read FROM expanded
+ SELECT DISTINCT position,engine_id,term,iceberg,action,fingerprint,boundary_hash,whole_hash,git_path,previous_git_fingerprint,previous_git_hash,parquet,ftp_readable,table_file,exact_nfs_read FROM expanded
 ), candidates AS (
  SELECT t.position, (g.node_recursive IS NOT NULL) AS is_node,
    COALESCE(LEAST(g.expires_at,s.membership_expires_at),g.expires_at,s.membership_expires_at) AS deadline
@@ -84,8 +92,9 @@ const mysqlCurrentSourceReadRulesSQL = mysqlSourceSubjectInput + sourceReadSubje
  JOIN recipients r ON r.recipient_type=g.recipient_type AND r.recipient_id=g.recipient_id
  WHERE (g.action=t.action OR (t.action='metadata_read' AND g.action='read'))
  AND ` + sourceGrantCurrentPredicate + `
- AND ((g.node_recursive IS NULL AND g.item_fingerprint=t.fingerprint AND
+ AND ((g.node_recursive IS NULL AND ((g.item_fingerprint=t.fingerprint AND
        (g.boundary_hash=t.boundary_hash OR (t.action='metadata_read' AND g.action='read' AND g.boundary_hash=t.whole_hash)))
+       OR (g.item_fingerprint=t.previous_git_fingerprint AND g.boundary_hash=t.previous_git_hash AND g.catalog_path=t.git_path)))
  OR (g.node_recursive IS NOT NULL AND EXISTS (SELECT 1 FROM expanded n
      WHERE n.position=t.position AND n.path=g.catalog_path AND (g.node_recursive OR n.direct))))
 ), ranked AS (

@@ -33,23 +33,26 @@ func (s *FilesystemCatalogRuntime) ensureFilesystemScanRootWithCatalogPath(tenan
 		return nil, nil, err
 	}
 	scanPath = metapath.SanitizeFSPath(scanPath)
-	if scanPath == "" {
+	if scanPath == "" && len(catalogPath.Segments) <= 1 {
 		return rootNode, rootNode, nil
 	}
 	if catalogPath.Version == plugin.EngineCatalogPathVersion && len(catalogPath.Segments) > 1 {
 		current := rootNode
-		parts := make([]string, 0, len(catalogPath.Segments)-1)
-		for _, segment := range catalogPath.Segments[1:] {
+		for i, segment := range catalogPath.Segments[1:] {
 			if segment.Name == "" {
 				continue
 			}
-			parts = append(parts, segment.Name)
-			fullName := strings.Join(parts, "/")
+			prefix := catalogPathPrefix(catalogPath, i+2)
+			fullName := prefix.StoragePath()
+			name := segment.Name
+			if segment.Term == "ref" {
+				name = segment.GitRefNodeName()
+			}
 			nodeType := segment.Term
 			if nodeType == plugin.EngineCatalogTermDirectory {
 				nodeType = "dir"
 			}
-			node, err := s.repo.UpsertNode(tenantID, resource.ID, current, nodeType, segment.Name, &fullName, scanresource.FileDirectoryNodeAttributesWithCatalogPath(fullName, catalogPathPrefix(catalogPath, len(parts)+1)))
+			node, err := s.repo.UpsertNode(tenantID, resource.ID, current, nodeType, name, &fullName, scanresource.FileDirectoryNodeAttributesWithCatalogPath(prefix.StringPath(), prefix))
 			if err != nil {
 				return rootNode, nil, err
 			}

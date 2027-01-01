@@ -47,7 +47,7 @@ func (f *objectVisibilityFixture) CheckManagerObjectPreview(_ context.Context, c
 	}
 	fp := ""
 	if f.visible {
-		fp = commonmodels.GenerateItemFingerprint(targets[0].EngineID, targets[0].StringPath())
+		fp = commonmodels.GenerateItemFingerprint(targets[0].EngineID, targets[0].StoragePath())
 	}
 	if f.wrong {
 		fp = strings.Repeat("f", 64)
@@ -161,7 +161,7 @@ func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind, format s
 			if kind == "git" {
 				path := gitplugin.FilePath(gitplugin.RefPath(9, []string{"team", "nested"}, "repo", gitplugin.KindBranch, "feature/api"), "docs/private.md")
 				gitPath = &path
-				fullName, name = path.StringPath(), "private.md"
+				fullName, name = path.StoragePath(), "private.md"
 				attributes["item"] = map[string]interface{}{"data_type": "document", "format": format, "layout": "single"}
 				attributes["storage"] = map[string]interface{}{"physical_path": fullName, "catalog_path": path, "content_versions": map[string]interface{}{"sha256": "private-version-digest"}}
 			}

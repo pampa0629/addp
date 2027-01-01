@@ -102,11 +102,13 @@ func (request sourceReadRequest) encode() ([]engineplugin.EngineCatalogPath, []s
 }
 
 type sourceRuleTarget struct {
-	FTPReadable        bool                       `json:"ftp_readable,omitempty"`
-	Binding            authorizationfacts.Binding `json:"binding"`
-	Action             string                     `json:"requested_action"`
-	NativeObjectFormat string                     `json:"native_object_format,omitempty"`
-	WholeReadHash      string                     `json:"whole_read_hash,omitempty"`
+	PreviousGitFingerprint string                     `json:"previous_git_fingerprint,omitempty"`
+	PreviousGitHash        string                     `json:"previous_git_hash,omitempty"`
+	FTPReadable            bool                       `json:"ftp_readable,omitempty"`
+	Binding                authorizationfacts.Binding `json:"binding"`
+	Action                 string                     `json:"requested_action"`
+	NativeObjectFormat     string                     `json:"native_object_format,omitempty"`
+	WholeReadHash          string                     `json:"whole_read_hash,omitempty"`
 }
 
 func bindSourceReadTargets(paths []engineplugin.EngineCatalogPath, bindings []authorizationfacts.Binding, action string, formats map[string]string) ([]sourceRuleTarget, error) {
@@ -226,6 +228,7 @@ func (r *Repository) queryCurrentSourceRules(ctx context.Context, request source
 		return nil, errSourceReadRules
 	}
 	for i := range targets {
+		targets[i].PreviousGitFingerprint, targets[i].PreviousGitHash = targets[i].Binding.PreviousGitIdentity()
 		targets[i].FTPReadable = targets[i].Binding.FileComposition.FTPReadable()
 	}
 	var rows []sourceReadRuleRow
@@ -286,6 +289,8 @@ const sourceReadRuleCTEs = `, targets AS (
        (primary_path.path->>'engine_id')::bigint AS engine_id,
        target.value->'binding'->>'item_fingerprint' AS item_fingerprint, target.value->'binding'->>'boundary_hash' AS boundary_hash,
        target.value->>'whole_read_hash' AS whole_read_hash,
+       target.value->>'previous_git_fingerprint' AS previous_git_fingerprint,
+       target.value->>'previous_git_hash' AS previous_git_hash,
        COALESCE(target.value->'binding'->'file_composition'->>'format' IN ('kml','kmz','netcdf','html'), false) AS exact_nfs_read
 	FROM input, jsonb_array_elements(input.targets) WITH ORDINALITY AS target(value, ordinality)
  CROSS JOIN LATERAL (SELECT CASE WHEN jsonb_exists(target.value->'binding', 'file_composition') THEN
@@ -313,9 +318,11 @@ const sourceReadRuleCTEs = `, targets AS (
   LEAST(g.expires_at, (SELECT membership_expires_at FROM current_source)) AS effective_expires_at
  FROM targets target CROSS JOIN input
  JOIN system.engine_access_grants g ON g.tenant_id=input.tenant_id AND g.engine_id=target.engine_id
-  AND g.node_recursive IS NULL AND g.item_fingerprint = target.item_fingerprint
+  AND g.node_recursive IS NULL AND ((g.item_fingerprint = target.item_fingerprint
   AND (g.boundary_hash = target.boundary_hash OR
-       (target.requested_action='metadata_read' AND g.action='read' AND g.boundary_hash=target.whole_read_hash))
+       (target.requested_action='metadata_read' AND g.action='read' AND g.boundary_hash=target.whole_read_hash)))
+  OR (g.item_fingerprint=target.previous_git_fingerprint AND g.boundary_hash=target.previous_git_hash
+      AND g.catalog_path=target.path))
  JOIN recipients r ON r.recipient_type=g.recipient_type AND r.recipient_id=g.recipient_id
  WHERE (NOT input.node_first OR NOT EXISTS (SELECT 1 FROM node_grants n WHERE n.position=target.position))
   AND (g.action = target.requested_action OR (target.requested_action='metadata_read' AND g.action='read'))

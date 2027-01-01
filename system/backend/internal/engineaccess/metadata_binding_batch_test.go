@@ -272,7 +272,7 @@ func gitFileFacts(t *testing.T, path plugin.EngineCatalogPath) *authorizationfac
 		t.Fatal(err)
 	}
 	return &authorizationfacts.AuthorizationFacts{SchemaVersion: authorizationfacts.AuthorizationFactsSchemaV1,
-		EngineID: path.EngineID, ItemType: "file", FullName: path.StringPath(), ItemFingerprint: binding.ItemFingerprint, ObservedAt: time.Now().UTC(),
+		EngineID: path.EngineID, ItemType: "file", FullName: path.StoragePath(), ItemFingerprint: binding.ItemFingerprint, ObservedAt: time.Now().UTC(),
 		BasisState: authorizationfacts.AuthorizationBasisComplete, BoundaryHash: &binding.BoundaryHash,
 		Boundary: &authorizationfacts.AuthorizationBoundary{Layout: "single", NativeTarget: path}}
 }
@@ -286,6 +286,9 @@ func TestGitMetadataBindingPreservesRepositoryAndRefIdentity(t *testing.T) {
 	tag, branch := file(gitplugin.KindTag), file(gitplugin.KindBranch)
 	facts := gitFileFacts(t, tag)
 	service := NewService(NewRepository(db), nil).WithAuthorizationFactsReader(bindingFactsReaderFunc(func(_ context.Context, tenant uint, fp string) (*authorizationfacts.AuthorizationFacts, error) {
+		if tenant == 7 && fp == gitFileFacts(t, branch).ItemFingerprint {
+			return nil, &client.TenantAPIError{StatusCode: http.StatusNotFound}
+		}
 		if tenant != 7 || fp != facts.ItemFingerprint {
 			t.Fatal("unexpected Meta query")
 		}

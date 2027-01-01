@@ -351,7 +351,7 @@ func exercisePersistentNodeGrants(t *testing.T, db *gorm.DB, service *Service, o
 			RecipientType: "user", RecipientID: user.PrincipalID, Action: shared.SourceAccessRead, ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: "Git repository scope"}
 		if os.Getenv("ADDP_GIT_SCOPE_TEST_DIR") != "" {
 			t.Run("scan and preview", func(t *testing.T) {
-				exerciseGitScopeScan(t, db, NewService(repo, service.catalogEligible), command, credential, identity)
+				exerciseGitScopeScan(t, db, NewService(repo, service.catalogEligible), command, credential, identity, user)
 			})
 		}
 		grant, err := gitService.CreateIndependentGrant(ctx, command)
