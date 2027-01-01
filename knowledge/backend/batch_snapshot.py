@@ -27,6 +27,10 @@ async def _catalog(access: RequestAccess, record: BatchRecord):
         if max(doc.key) > 2**63 - 1:
             raise PermissionError("batch identifier out of range")
         target = document_target(doc, item, ("pdf", "text", "markdown"))
+        # Meta projects catalog_path for provider-specific identities. A v1
+        # file path cannot bind e.g. a Git branch and tag with the same name.
+        if "catalog_path" in item["attributes"].get("storage", {}):
+            raise PermissionError("typed catalog identity requires a structured execution scope")
         fingerprint = item.get("fingerprint")
         if not isinstance(fingerprint, str) or not re.fullmatch("[0-9a-f]{64}", fingerprint):
             raise PermissionError("batch item identity unavailable")
