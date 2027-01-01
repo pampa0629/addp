@@ -1,10 +1,13 @@
 package scanruntime
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -134,6 +137,9 @@ func TestGitIncremental(t *testing.T) {
 			}
 			move.Store(true)
 			run("deep", false)
+			if reads.Load() != 3 {
+				t.Errorf("initial deep scan fetched %d file bodies for 3 files", reads.Load())
+			}
 			first := item("old.md", true)
 			hash := func(v *models.MetaItem) string { return commonJSON.String(v.Attributes, "storage", "content_hash") }
 			if hash(first) != fmt.Sprintf("%x", sha256.Sum256([]byte("AAA"))) || first.SizeBytes == nil || *first.SizeBytes != 3 || refs.Load() != 1 {
@@ -153,7 +159,7 @@ func TestGitIncremental(t *testing.T) {
 			fail.Store(false)
 			run("deep", false)
 			changed := item("old.md", true)
-			if changed.ID != first.ID || hash(changed) == hash(first) || docs.Load() != 0 || reads.Load() == 0 {
+			if changed.ID != first.ID || hash(changed) == hash(first) || docs.Load() != 0 || reads.Load() != 1 {
 				t.Fatalf("same-size edit missed or untouched subtree fetched: docs=%d reads=%d", docs.Load(), reads.Load())
 			}
 			item("delete.md", false)
@@ -187,5 +193,48 @@ func TestGitIncremental(t *testing.T) {
 				t.Fatal("forced scan reused checkpoint")
 			}
 		})
+	}
+}
+
+func TestGitFileReaderWindows(t *testing.T) {
+	branch := gitplugin.RefPath(91, []string{"team"}, "repo", "branch", "main")
+	path := gitplugin.FilePath(branch, "note.md")
+	base := &recordingObjectContentReader{content: "abcdef"}
+	snapshot := &gitSnapshot{objects: map[string]string{catalogPathKey(branch): strings.Repeat("a", 40)}}
+	r := &gitFileReader{gitSnapshotReader: gitSnapshotReader{base, snapshot}, key: catalogPathKey(path)}
+	open := func(offset, length int64) io.ReadCloser {
+		t.Helper()
+		stream, err := r.OpenContent(t.Context(), nil, path, plugin.ReadOptions{Offset: offset, Length: length})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stream
+	}
+	check := func(stream io.ReadCloser, want string) {
+		t.Helper()
+		defer stream.Close()
+		b, err := io.ReadAll(stream)
+		if err != nil || string(b) != want {
+			t.Fatalf("read %q, want %q, err=%v", b, want, err)
+		}
+	}
+	part := open(2, 2)
+	check(open(0, 0), "abcdef")
+	check(part, "cd")
+	check(open(4, 99), "ef")
+	check(open(10, 0), "")
+	if _, err := r.OpenContent(t.Context(), nil, path, plugin.ReadOptions{Offset: -1}); err == nil {
+		t.Fatal("negative offset allowed")
+	}
+	if _, err := r.OpenContent(t.Context(), nil, gitplugin.FilePath(branch, "other.md"), plugin.ReadOptions{}); err == nil {
+		t.Fatal("returned bytes for a different file")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := r.OpenContent(ctx, nil, path, plugin.ReadOptions{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled read: %v", err)
+	}
+	if len(base.openedPaths) != 1 {
+		t.Fatalf("opens: %v", base.openedPaths)
 	}
 }
