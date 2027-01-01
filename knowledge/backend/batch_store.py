@@ -9,6 +9,7 @@ from uuid import UUID, uuid4, uuid5
 
 from psycopg.types.json import Jsonb
 
+from access import require_library_member
 from batch_ingest import BatchPlan
 from batch_state import BatchRecord
 from batch_worker import (
@@ -87,8 +88,11 @@ class BatchStore:
             raise PermissionError("batch plan changed")
         return current
 
-    async def create(self, plan: BatchPlan) -> BatchRecord:
-        return await self._insert(plan, uuid4())
+    async def create(self, plan: BatchPlan, *, member: int) -> BatchRecord:
+        async with self.db.transaction():
+            record = await self._insert(plan, uuid4())
+            await require_library_member(self.db, self.tenant, self.library, member, True, lock=True)
+            return record
 
     async def _insert(self, plan: BatchPlan, batch: UUID) -> BatchRecord:
         if (plan.tenant, plan.library) != (self.tenant, self.library):
@@ -115,9 +119,11 @@ class BatchStore:
         )).fetchone()
         return self._decode(row)
 
-    async def cancel(self, expected: BatchRecord) -> BatchRecord:
+    async def cancel(self, expected: BatchRecord, *, member: int) -> BatchRecord:
         async with self.db.transaction():
-            return await self._save(request_cancel(await self._locked(expected)))
+            record = await self._save(request_cancel(await self._locked(expected)))
+            await require_library_member(self.db, self.tenant, self.library, member, True, lock=True)
+            return record
 
     async def claim(self, expected: BatchRecord, item_key: str) -> BatchClaim:
         async with self.db.transaction():

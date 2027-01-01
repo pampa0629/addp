@@ -188,17 +188,17 @@ class RequestAccess:
         self.protection = protection
         self.last_protection_metadata = None
 
-    async def require_permission(self, permission):
+    async def require_permission(self, permission, *additional):
         current = await authenticate(self.settings.system_url, self._token)
         if (current.tenant_id, current.tenant_membership_id, current.principal_id) != (
             self.user.tenant_id,
             self.user.tenant_membership_id,
             self.user.principal_id,
-        ) or not allows_permissions(current, (permission,)):
+        ) or not allows_permissions(current, (permission, *additional)):
             raise PermissionError
 
-    async def library(self, library, write):
-        await self.require_permission(KNOWLEDGE_LIBRARY_UPDATE if write else KNOWLEDGE_LIBRARY_READ)
+    async def library(self, library, write, *additional):
+        await self.require_permission(KNOWLEDGE_LIBRARY_UPDATE if write else KNOWLEDGE_LIBRARY_READ, *additional)
         await require_library_member(self.db, self.user.tenant_id, library, self.user.tenant_membership_id, write)
 
     async def library_exists(self, library):
