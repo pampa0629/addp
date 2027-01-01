@@ -1,3 +1,5 @@
+import { buildLocator, parseLocator } from '../types/resourceLocator.js'
+
 const IMAGE_SCHEME = /^[a-z][a-z\d+.-]*:/i
 
 /** Only relative references are resolved against the current catalog item. */
@@ -16,7 +18,7 @@ function decodePath(value) {
 }
 
 /** Resolve a relative Markdown image without crossing a Git repository/ref root. */
-export function resolveMarkdownImagePath(sourcePath, reference, engineType = '') {
+export function resolveMarkdownImagePath(sourcePath, reference, minimumDepth = 0) {
   if (!isRelativeMarkdownImageReference(reference)) return null
   const raw = String(reference).trim().split(/[?#]/, 1)[0]
   const decoded = decodePath(raw.replace(/\\/g, '/'))
@@ -28,7 +30,6 @@ export function resolveMarkdownImagePath(sourcePath, reference, engineType = '')
   if (base.length === 0) return null
   base.pop()
 
-  const minimumDepth = String(engineType || '').toLowerCase() === 'git' ? 3 : 0
   for (const segment of decoded.split('/')) {
     if (!segment || segment === '.') continue
     if (segment === '..') {
@@ -42,11 +43,47 @@ export function resolveMarkdownImagePath(sourcePath, reference, engineType = '')
   return { path: base, catalogPath: base.join('/') }
 }
 
-export function buildStorageAssetURL(engineId, itemId, storageRef) {
-  const engine = Number(engineId)
-  const item = Number(itemId)
-  const ref = String(storageRef || '').replaceAll('\\', '/').replace(/^\/+|\/+$/g, '')
-  if (!Number.isInteger(engine) || engine <= 0 || !Number.isInteger(item) || item <= 0 || !ref) return ''
-  const encodedRef = ref.split('/').filter(Boolean).map(part => encodeURIComponent(part)).join('/')
-  return `/api/v1/manager/storage-assets/${engine}/items/${item}/${encodedRef}`
+// A Git ref can contain slashes, and GitLab can have nested namespaces.
+// Keep the exact typed prefix from the source locator for the Manager read.
+export function resolveMarkdownImageTarget(locator, engineType, reference) {
+  const source = parseLocator(locator)
+  const encoded = new URL(locator).searchParams.get('catalog_path')
+  let catalog
+  if (encoded) {
+    const binary = atob(encoded.replaceAll('-', '+').replaceAll('_', '/'))
+    catalog = JSON.parse(new TextDecoder().decode(Uint8Array.from(binary, c => c.charCodeAt(0))))
+  }
+  const ref = catalog?.segments?.findIndex(segment => segment.term === 'ref') ?? -1
+  const git = engineType?.toLowerCase() === 'git' || ref >= 0
+  let path = source.path
+  if (git) {
+    if (ref < 1 || catalog.version !== 'catalog.path/v1' || catalog.engine_id !== source.engineId ||
+        catalog.segments.at(-1).term !== 'file') return null
+    path = catalog.segments.slice(1).map(segment => segment.name)
+    if (path.join('/') !== source.path.join('/')) return null
+  }
+  const resolved = resolveMarkdownImagePath(path, reference, git ? ref : 0)
+  if (!resolved) return null
+  const target = { ...resolved, engineId: source.engineId, type: source.type }
+  if (git) {
+    const children = resolved.path.slice(ref).map((name, i, parts) => {
+      const term = i === parts.length - 1 ? 'file' : 'directory'
+      return { term, kind: term, name }
+    })
+    target.catalog = { ...catalog, segments: [...catalog.segments.slice(0, ref + 1), ...children] }
+  }
+  return target
+}
+
+export function buildMarkdownImageURL(target, item) {
+  if (!Number.isSafeInteger(item?.id) || item.id <= 0 || item.engine_id !== target.engineId ||
+      item.full_name !== target.catalogPath || item.item_type !== target.type ||
+      !['file', 'object'].includes(item.item_type)) return ''
+  let locator = buildLocator({ engineId: target.engineId, path: target.path, type: target.type, itemId: item.id })
+  if (target.catalog) {
+    const bytes = new TextEncoder().encode(JSON.stringify(target.catalog))
+    const encoded = btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
+    locator += '&catalog_path=' + encoded
+  }
+  return '/api/v1/manager/storage-stream?' + new URLSearchParams({ locator, storage_ref: item.full_name })
 }
