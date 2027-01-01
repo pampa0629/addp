@@ -15,6 +15,18 @@ func (s *FilesystemCatalogRuntime) ensureFilesystemScanRoot(tenantID uint, resou
 	return s.ensureFilesystemScanRootWithCatalogPath(tenantID, resource, enginePlugin, scanPath, plugin.EngineCatalogPath{})
 }
 
+// parentCatalogPath returns the directory identity for an exact leaf. Keeping
+// the provider path on the parent avoids replacing catalog facts with the flat
+// filesystem projection during a precise content refresh.
+func parentCatalogPath(path plugin.EngineCatalogPath) plugin.EngineCatalogPath {
+	if path.Version != plugin.EngineCatalogPathVersion || len(path.Segments) <= 1 {
+		return plugin.EngineCatalogPath{}
+	}
+	parent := path
+	parent.Segments = append([]plugin.EngineCatalogSegment(nil), path.Segments[:len(path.Segments)-1]...)
+	return parent
+}
+
 func (s *FilesystemCatalogRuntime) ensureFilesystemScanRootWithCatalogPath(tenantID uint, resource *commonModels.Engine, enginePlugin plugin.EnginePlugin, scanPath string, catalogPath plugin.EngineCatalogPath) (*models.MetaNode, *models.MetaNode, error) {
 	rootNode, err := metaRepo.EnsureEngineCatalogRootNodeWithNativeName(s.repo, tenantID, resource, enginePlugin, "/")
 	if err != nil {

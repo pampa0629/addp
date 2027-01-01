@@ -93,7 +93,13 @@ func scanFileRefGroups(
 			reporter.Message(fmt.Sprintf("扫描内容引用组 %s", primary))
 		}
 
-		_, parentNode, err := runtime.ensureFilesystemScanRoot(tenantID, resource, enginePlugin, parentDirPath)
+		parentCatalog := plugin.FileDirectoryPath(resource.ID, parentDirPath)
+		if len(candidates.Files) > 0 {
+			if candidateParent := parentCatalogPath(candidates.Files[0].EngineCatalogPath); candidateParent.Version != "" {
+				parentCatalog = candidateParent
+			}
+		}
+		_, parentNode, err := runtime.ensureFilesystemScanRootWithCatalogPath(tenantID, resource, enginePlugin, parentDirPath, parentCatalog)
 		if err != nil {
 			return result, err
 		}
