@@ -50,6 +50,9 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 		t.Fatalf("descriptor count = %d, want 589", len(descriptors))
 	}
 	for _, descriptor := range descriptors {
+		if descriptor.Key == "copilot.sql.execute" && (descriptor.Status != "active" || descriptor.OwnerModule != "copilot" || descriptor.Action != "execute" || !descriptor.Delegable || !slices.Equal(descriptor.AllowedScopeTypes, []string{"tenant"})) {
+			t.Fatal("query.draft.generate requires the tenant-only Copilot permission")
+		}
 		if strings.HasPrefix(descriptor.Key, "system.infra_configuration.") &&
 			(descriptor.TenantCustomizable || descriptor.Delegable || !reflect.DeepEqual(descriptor.AllowedScopeTypes, []string{"platform"})) {
 			t.Fatalf("Infra configuration permission escaped its fixed Platform scope: %s", descriptor.Key)
@@ -521,6 +524,8 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 		"workbench.data_application.read",
 		"workbench.data_application.update",
 	})
+	assertRepositoryRolePrincipalTypes(t, roles, "tenant.ai_user", []string{"user"})
+	assertRepositoryRoleScopes(t, roles, "tenant.ai_user", []string{"tenant"})
 	assertRepositoryRolePermissions(t, roles, "tenant.ai_user", []string{
 		"agent.run.cancel",
 		"agent.run.create",

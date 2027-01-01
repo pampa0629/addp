@@ -18,7 +18,7 @@ import (
 const mysqlIAMFoundationOwner = "system_iam_foundation"
 
 // MySQLIAMFoundationVersion is the shared MySQL and OceanBase IAM installation revision.
-const MySQLIAMFoundationVersion int64 = 57
+const MySQLIAMFoundationVersion int64 = 58
 
 //go:embed mysql_iam/[0-9]*.sql mysql_module_registry/[0-9]*.sql mysql_engine_catalog/[0-9]*.sql mysql_target_locks/[0-9]*.sql mysql_source_grant_catalog/[0-9]*.sql mysql_engine_delegations/[0-9]*.sql mysql_cleanup/[0-9]*.sql mysql_execution_authorization/[0-9]*.sql mysql_search_authorization/[0-9]*.sql oceanbase_iam/[0-9]*.sql
 var mysqlIAMFoundationSQL embed.FS

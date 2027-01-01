@@ -492,7 +492,9 @@ PostgreSQL 000376、MySQL 与 OceanBase 的 IAM 57 及执行授权 11 对应角�
 
 PostgreSQL 的 `catalog-integrity`、MySQL 的 `platform-system-iam-foundation` 和 OceanBase 中断恢复安装后的 `TestOceanBasePublishedCatalog` 使用同一套目录检查。按模块权限清单与 System 角色清单逐项核对有效权限属性、内置角色及其主体和作用域、产品绑定。对机器身份另核初始客户端状态、凭据是否为空、授权方式、受众和平台分配。缺项、多项、来源或属性不符均失败。OceanBase 目录检查只接收公开清单和运行账号，升级场景另核三个节点上的版本、管理员身份、授权版本与重复安装结果。
 
-当前保留一组历史差异。清单中 `copilot.sql.execute` 可委托，PostgreSQL 安装值为不可委托。MySQL IAM 56 及共用该安装链的 OceanBase 未发布此权限和 `tenant.ai_user` 角色的 12 条绑定。该差异仅描述安装目录，不能据此推断运行时 Tool 委托是否放行。核验不改库、不补角色分配或数据 Grant。调整委托范围需先核定 `query.draft.generate` 的授权边界，再通过前向迁移和委托正反例验证。
+PostgreSQL 000377 将现有 `copilot.sql.execute` 的委托标记与正式 Tool 清单对齐，由既有触发器推进持有者的授权版本。MySQL IAM 58 和共用安装链的 OceanBase 补齐这项权限及 `tenant.ai_user` 的 12 条产品绑定。三个目录按同一份清单逐项核验，安装不分配该角色，不增加来源 Grant。
+
+`copilot.sql.execute` 只对应 Copilot 的 [查询草稿生成](../../docs/spec/addp智能体Tool开放规范.md#46-querydraftgenerate)。System 按当前用户有效权限和 Tool 清单签发，接收方限定为 `copilot`，唯一作用域为 `query.draft.generate`。角色撤销后旧委托失效。原件读取、执行查询和目标写入仍各自核权。
 
 ### 具体迁移约束
 

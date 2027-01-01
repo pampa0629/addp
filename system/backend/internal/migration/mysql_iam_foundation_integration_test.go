@@ -1123,7 +1123,7 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 		}
 	})
 	t.Run("revision 56 to 57 grants only Knowledge runtime execution", func(t *testing.T) {
-		if err := RequireMySQLIAMFoundation(db); err == nil || !strings.Contains(err.Error(), "database=56 process=57") {
+		if err := RequireMySQLIAMFoundation(db); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("database=56 process=%d", MySQLIAMFoundationVersion)) {
 			t.Fatal("stale IAM admitted", err)
 		}
 		var holder int64
@@ -1132,10 +1132,10 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 		}
 		before, admin := version(t, holder), version(t, administrator.ID)
 		for range 2 {
-			if err := MigrateMySQLIAMFoundation(db); err != nil {
+			if err := migrateSystemMySQL(db, mysqlIAMFoundationOwner, 57, "mysql_iam", installMySQLIAMCatalogThrough57); err != nil {
 				t.Fatal(err)
 			}
-			if err := RequireMySQLIAMFoundation(db); err != nil {
+			if err := schema.RequireMySQL(db, mysqlIAMFoundationOwner, 57); err != nil {
 				t.Fatal(err)
 			}
 			var count int
@@ -1144,6 +1144,39 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 			}
 			if got := version(t, holder); got != before+1 || version(t, administrator.ID) != admin {
 				t.Fatalf("Knowledge version %d -> %d; administrator %d -> %d", before, got, admin, version(t, administrator.ID))
+			}
+		}
+	})
+	t.Run("revision 57 to 58 publishes the AI role without assigning it", func(t *testing.T) {
+		if err := RequireMySQLIAMFoundation(db); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("database=57 process=%d", MySQLIAMFoundationVersion)) {
+			t.Fatal("stale IAM admitted", err)
+		}
+		count := func(query string) int64 {
+			t.Helper()
+			var n int64
+			if err := db.Raw(query).Row().Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		const permissions = "SELECT COUNT(*) FROM permissions"
+		const assignments = "SELECT COUNT(*) FROM role_assignments"
+		const roles = "SELECT COUNT(*) FROM roles"
+		const bindings = "SELECT COUNT(*) FROM role_permissions"
+		p, a, r, b := count(permissions), count(assignments), count(roles), count(bindings)
+		admin := version(t, administrator.ID)
+		for range 2 {
+			if err := MigrateMySQLIAMFoundation(db); err != nil {
+				t.Fatal(err)
+			}
+			if err := RequireMySQLIAMFoundation(db); err != nil {
+				t.Fatal(err)
+			}
+			if count(permissions) != p+1 || count(roles) != r+1 || count(bindings) != b+12 || count(assignments) != a || version(t, administrator.ID) != admin {
+				t.Fatal("AI catalog affected assignments, an existing principal or unexpected bindings")
+			}
+			if count("SELECT COUNT(*) FROM role_assignments a JOIN roles r ON a.role_id=r.id WHERE r.tenant_id IS NULL AND r.role_key='tenant.ai_user'") != 0 {
+				t.Fatal("AI role assigned at installation")
 			}
 		}
 	})
