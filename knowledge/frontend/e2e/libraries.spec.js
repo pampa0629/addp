@@ -553,6 +553,7 @@ test('metadata catalog permission hides the resource picker and does not enumera
   const state = await visit(page, [read])
   await button(page, '水利工程档案').click()
   await expect(page.getByText('选择文档需要元数据目录读取权限。')).toBeVisible()
+  await expect(button(page, '导入批次')).toHaveCount(0)
   await expect(page.getByRole('heading', { name: '从元数据目录选择文档' })).toHaveCount(0)
   expect(state.calls.filter(call => call.includes('/api/v1/meta/'))).toEqual([])
   expect(state.unexpected).toEqual([])
@@ -1008,5 +1009,95 @@ test('list errors remove old rows and retry without Meta access', async ({ page 
   state.down = false
   await button(page, '刷新列表').click()
   await expect(page.getByRole('heading', { name: '水利工程档案' })).toBeVisible()
+  expect(state.unexpected).toEqual([])
+})
+
+async function savedBatch(page, edit = false, membership = '23') {
+  const state = await visit(page, edit ? [read, meta, 'knowledge.library.update'] : [read, meta], 'zh-cn', 'pdf', membership)
+  const record = {
+    batch: revision, library: 2, state: 'running', updated_at: '2027-01-01T09:00:00Z',
+    cancel_requested: false, unknown_remote_writes: false,
+    plan: { entries: [
+      { idempotency_key: '7:version', relative_path: '目录/手册.pdf' },
+      { idempotency_key: '8:version', relative_path: '目录/草案.md' }
+    ] },
+    item_states: { '7:version': 'building', '8:version': 'pending' }
+  }
+  const base = root + '/2/batches'
+  const requests = []
+  await page.route('**/api/v1/knowledge/libraries/2/batches**', route => {
+    const req = route.request(), url = new URL(req.url())
+    const call = req.method() + ' ' + url.pathname.slice(base.length) + url.search
+    requests.push(call)
+    if (req.headers().authorization !== 'Bearer isolated-knowledge') state.unexpected.push('missing auth')
+    if (call === 'GET ?limit=20') return route.fulfill({ json: { data: [record], limit: 20 } })
+    if (call === 'GET /' + revision) return route.fulfill({ json: record })
+    if (call === 'POST /' + revision + '/cancel' && edit) {
+      record.item_states['8:version'] = 'canceled'
+      return route.fulfill({ json: { ...record, cancel_requested: true, unknown_remote_writes: true } })
+    }
+    state.unexpected.push(call)
+    return route.fulfill({ status: 403, json: {} })
+  })
+  await expect(button(page, '导入批次')).toBeVisible()
+  expect(requests).toEqual([])
+  await button(page, '导入批次').click()
+  const dialog = page.getByRole('dialog', { name: '导入批次' })
+  await expect(dialog.getByText('已处理 0 / 2')).toBeVisible()
+  await button(dialog, '查看明细').click()
+  await expect(dialog.getByText('目录/手册.pdf')).toBeVisible()
+  return { dialog, requests, state }
+}
+
+test('saved batch cancellation confirms once and keeps unresolved writes visible', async ({ page }) => {
+  const { dialog, requests, state } = await savedBatch(page, true)
+  await button(dialog, '取消批次').click()
+  await button(dialog, '保留批次').click()
+  expect(requests).toEqual(['GET ?limit=20', 'GET /' + revision])
+  await button(dialog, '取消批次').click()
+  await button(dialog, '确认取消批次').click()
+  await expect(dialog.getByText('已处理 1 / 2')).toBeVisible()
+  await expect(dialog.getByText('索引构建中')).toBeVisible()
+  await expect(dialog.getByText('已取消', { exact: true })).toBeVisible()
+  await expect(dialog.getByText(/已请求取消/)).toBeVisible()
+  await expect(dialog.getByText(/索引写入结果尚未核实/)).toBeVisible()
+  await expect(button(dialog, '取消批次')).toHaveCount(0)
+  expect(requests).toEqual(['GET ?limit=20', 'GET /' + revision, 'POST /' + revision + '/cancel'])
+  expect(state.unexpected).toEqual([])
+})
+
+test('saved batch viewer cannot cancel and permission loss clears all paths', async ({ page }) => {
+  const { dialog, state } = await savedBatch(page)
+  await expect(button(dialog, '取消批次')).toHaveCount(0)
+  await page.route('**/batches/' + revision, route => route.fulfill({ status: 403, json: {} }))
+  await button(dialog, '刷新批次').click()
+  await expect(dialog.getByText(/操作未获授权/)).toBeVisible()
+  await expect(dialog.getByText(/目录\//)).toHaveCount(0)
+  await expect(dialog.getByText(revision)).toHaveCount(0)
+  expect(state.unexpected).toEqual([])
+})
+
+test('saved batch conflict never replays cancellation or offers a stale action', async ({ page }) => {
+  const { dialog, state } = await savedBatch(page, true)
+  let attempts = 0
+  await page.route('**/batches/' + revision + '/cancel', route => {
+    attempts++
+    return route.fulfill({ status: 409, json: {} })
+  })
+  await button(dialog, '取消批次').click()
+  await button(dialog, '确认取消批次').click()
+  await expect(dialog.getByText(/批次状态已变化/)).toBeVisible()
+  await expect(button(dialog, '确认取消批次')).toHaveCount(0)
+  await button(dialog, '刷新批次').click()
+  await expect(button(dialog, '查看明细')).toBeVisible()
+  expect(attempts).toBe(1)
+  expect(state.unexpected).toEqual([])
+})
+
+test('saved batch hides cancellation from library viewers with module update permission', async ({ page }) => {
+  const { dialog, state } = await savedBatch(page, true, '24')
+  await expect(button(dialog, '取消批次')).toHaveCount(0)
+  await button(dialog, '返回批次列表').click()
+  await expect(button(dialog, '查看明细')).toBeVisible()
   expect(state.unexpected).toEqual([])
 })

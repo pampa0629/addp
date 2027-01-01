@@ -47,6 +47,8 @@
                 {{ t('knowledge.renameLibrary') }}
               </el-button>
               <el-button text :icon="User" @click="showMembers">{{ t('knowledge.members') }}</el-button>
+              <ImportBatches v-if="auth.hasPermission('meta.catalog.read')" :key="current.id"
+                             :library="current.id" :can-edit="canManageLibrary" />
               <el-button text :icon="Folder" @click="showDirectories">{{ t('knowledge.directories') }}</el-button>
             </div>
           </div>
@@ -221,9 +223,10 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { Collection, Edit, Folder, FolderAdd, Plus, Refresh, Tickets, User, UserFilled } from '@element-plus/icons-vue'
 import { createLatestRequestScope, LangSwitcher } from '@common-ui'
-import { libraries } from '../api/libraries'
+import { libraries, currentLibraryRole } from '../api/libraries'
 import { useAuthStore } from '../store/auth'
 import DocumentPanel from './DocumentPanel.vue'
+import ImportBatches from './ImportBatches.vue'
 import TenantSearch from './TenantSearch.vue'
 
 const { t } = useI18n()
@@ -260,10 +263,7 @@ const directoryOptions = computed(() => {
   visit(directoryRoots.value)
   return output
 })
-const isLibraryOwner = computed(() => {
-  const membership = auth.authContext?.context?.tenant_membership_id
-  return membership != null && members.value.some(row => String(row.membership) === String(membership) && row.role === 'owner')
-})
+const isLibraryOwner = computed(() => currentLibraryRole(members.value, auth.authContext) === 'owner')
 const canManageMembers = computed(() => canManageLibrary.value && auth.hasPermission('iam.tenant_membership.read') && isLibraryOwner.value)
 
 async function load(number, preferred = current.value?.id) {
