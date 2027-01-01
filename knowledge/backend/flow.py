@@ -196,6 +196,14 @@ class Knowledge:
                 raise ValueError("text citation line range is required")
         return parts
 
+    @staticmethod
+    async def _require_protection(access, doc, generation):
+        if getattr(getattr(access, "protection", None), "enabled", False):
+            verifier = getattr(access, "require_protected_generation", None)
+            if verifier is None:
+                raise PermissionError("protected generation verifier unavailable")
+            await verifier(doc, generation)
+
     async def _require_active_generation(
         self, access, doc, generation, source_format="pdf", *, verify_protection=True
     ):
@@ -212,11 +220,8 @@ class Knowledge:
             )
         ).fetchone():
             raise PermissionError("inactive generation")
-        if verify_protection and getattr(getattr(access, "protection", None), "enabled", False):
-            verifier = getattr(access, "require_protected_generation", None)
-            if verifier is None:
-                raise PermissionError("protected generation verifier unavailable")
-            await verifier(doc, generation)
+        if verify_protection:
+            await self._require_protection(access, doc, generation)
 
     async def _parts(self, access, doc, active, *, source_verified=False):
         # Load plaintext only after live checks, even for an existing citation.
@@ -228,11 +233,7 @@ class Knowledge:
             await self._require(
                 access, doc, active.generation, active.digest, "active", active.source_format
             )
-            if getattr(getattr(access, "protection", None), "enabled", False):
-                verifier = getattr(access, "require_protected_generation", None)
-                if verifier is None:
-                    raise PermissionError("protected generation verifier unavailable")
-                await verifier(doc, active.generation)
+            await self._require_protection(access, doc, active.generation)
         row = await (
             await self.db.execute(
                 f"SELECT parts FROM pdf_generation WHERE {MATCH} AND generation=%s AND state='active'",
@@ -475,6 +476,8 @@ class Knowledge:
                 )
             )
         await self._require(access, doc, generation, digest, "active", source_format)
+        if hits:
+            await self._require_protection(access, doc, generation)
         return hits
 
     async def _search_scope(
@@ -637,11 +640,7 @@ class Knowledge:
                         # permission-equivalent to citation delivery while
                         # avoiding repeated original reads per candidate.
                         await access.check_source_read(doc, source_format)
-                        if getattr(getattr(access, "protection", None), "enabled", False):
-                            verifier = getattr(access, "require_protected_generation", None)
-                            if verifier is None:
-                                raise PermissionError("protected generation verifier unavailable")
-                            await verifier(doc, generation)
+                        await self._require_protection(access, doc, generation)
                     except PermissionError as exc:
                         if getattr(exc, "error_code", "") == "source_authorization_required":
                             source_denied = True
@@ -698,11 +697,7 @@ class Knowledge:
                 # indexed passage must not remain visible until the next
                 # request merely because the original was not reopened.
                 await access.check_source_read(doc, source_format)
-                if getattr(getattr(access, "protection", None), "enabled", False):
-                    verifier = getattr(access, "require_protected_generation", None)
-                    if verifier is None:
-                        raise PermissionError("protected generation verifier unavailable")
-                    await verifier(doc, generation)
+                await self._require_protection(access, doc, generation)
                 # A library search may span several requests to Meilisearch.
                 # Recheck the generation state immediately before delivery so
                 # an unlink or replacement that retires a generation after its
@@ -930,6 +925,7 @@ class Knowledge:
                 NORMALIZATION_PROFILE,
             )
             await self._require(access, doc, row.generation, row.digest, "active", row.source_format)
+            await self._require_protection(access, doc, row.generation)
             if citation.part >= len(protected):
                 raise PermissionError("unknown part")
             return protected[citation.part]["text"], protected[citation.part]["location"]
