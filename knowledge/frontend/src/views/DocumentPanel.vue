@@ -5,9 +5,12 @@
         <h3>{{ selection?.display.label || t('knowledge.pick') }}</h3>
         <small v-if="selection">{{ selection.display.engine_name }} · {{ selection.display.path }}</small>
       </div>
-      <el-button :icon="FolderOpened" :disabled="busy" @click="choose">{{ t('knowledge.choose') }}</el-button>
+      <el-button :icon="FolderOpened" :disabled="busy || !!batch" @click="choose(false)">{{ t('knowledge.choose') }}</el-button>
+      <el-button v-if="canEdit" :disabled="busy || !!batch" @click="choose(true)">{{ t('knowledge.batchLink') }}</el-button>
     </div>
     <p>{{ t('knowledge.hint') }}</p>
+    <BatchLinkList v-if="batch && canEdit" :library="library" :selections="batch" :documents="documents"
+                   @preview="previewNode" @finished="loadDocuments(true)" @close="batch = null" />
     <section class="documents" :aria-label="t('knowledge.indexedDocuments')">
       <div class="row">
         <h4>{{ t('knowledge.indexedDocuments') }}</h4>
@@ -30,7 +33,7 @@
       <el-empty v-else-if="!documentsLoading && !documents.length" :description="t('knowledge.documentsEmpty')" :image-size="60" />
       <div v-for="document in documents" :key="document.engine_id + ':' + document.item_id" class="document-row">
         <button class="document" :aria-pressed="selection?.identity?.locator === document.locator"
-                :disabled="document.status !== 'active'"
+                :disabled="busy || !!batch || document.status !== 'active'"
                 @click="selectListed(document); previewListed(document)">
           <span class="document-name">{{ document.name }}</span>
           <span class="document-source">{{ t('knowledge.engineNumber', { id: document.engine_id }) }} · {{ t('knowledge.itemNumber', { id: document.item_id }) }}</span>
@@ -39,7 +42,7 @@
             {{ t('knowledge.status_' + document.status) }}
           </el-tag>
         </button>
-        <el-button v-if="canEdit" text size="small" :disabled="document.status !== 'active'" @click="openDirectoryDialog(document)">
+        <el-button v-if="canEdit" text size="small" :disabled="busy || !!batch || document.status !== 'active'" @click="openDirectoryDialog(document)">
           {{ t('knowledge.setDirectory') }}
         </el-button>
       </div>
@@ -47,20 +50,23 @@
         {{ t('knowledge.loadMoreDocuments') }}
       </el-button>
     </section>
-    <el-dialog v-model="picking" destroy-on-close :title="t('knowledge.choose')" width="min(960px, 96vw)">
+    <el-dialog v-model="picking" destroy-on-close :title="t(multiple ? 'knowledge.batchLink' : 'knowledge.choose')" width="min(960px, 96vw)">
       <el-form label-position="top">
-      <ResourceTreePicker v-model="draft" mode="item" :engine-filter="documentEngine" :node-filter="documentNodeVisible"
+      <ResourceTreePicker v-model="draft" :multiple="multiple" :max-selections="100" mode="item" :engine-filter="documentEngine" :node-filter="documentNodeVisible"
           :selectable-filter="selectableDocument" search-selectable-only
           engine-multiple select-all-engines-by-default :show-engine-selector="false"
           defer-engine-roots :default-expand-root="false"
           :engine-label="t('knowledge.engine')" :engine-placeholder="t('knowledge.engineHint')"
           :title="t('knowledge.metadata')" :search-placeholder="t('knowledge.find')"
           :search-empty-text="t('knowledge.noSource')" :show-selection-summary="false" tree-height="520px"
-          @node-click="previewNode" />
+          @node-click="!multiple && previewNode($event)" />
       </el-form>
       <template #footer>
         <el-button @click="picking = false">{{ t('knowledge.cancel') }}</el-button>
-        <el-button type="primary" :disabled="!draft" @click="select">{{ t('knowledge.select') }}</el-button>
+        <el-button v-if="multiple" type="primary" :disabled="!canEdit || !draft.length" @click="select">
+          {{ t('knowledge.reviewBatch', { count: draft.length }) }}
+        </el-button>
+        <el-button v-else type="primary" :disabled="!draft" @click="select">{{ t('knowledge.select') }}</el-button>
       </template>
     </el-dialog>
     <el-dialog v-model="directoryDialogVisible" :title="t('knowledge.directoryBinding')" width="min(440px, 92vw)"
@@ -154,9 +160,10 @@
 import { computed, ref, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { FolderOpened, Search } from '@element-plus/icons-vue'
-import { ResourceTreePicker, createLatestRequestScope, isDocumentReadableStorageEngine, isSearchableDocument } from '@common-ui'
+import { ResourceTreePicker, createLatestRequestScope, documentCapabilityFacts, isDocumentReadableStorageEngine, isSearchableDocument } from '@common-ui'
 import DocumentPreview from '@common-ui/components/previews/DocumentPreview.vue'
-import { libraries } from '../api/libraries'
+import { libraries, linkDocument } from '../api/libraries'
+import BatchLinkList from './BatchLinkList.vue'
 import { knowledgeSource } from '../api/source'
 import SourceReadRequest from './SourceReadRequest.vue'
 import { parseLocatorSafe } from '../../../../common-frontend/basic/src/types/resourceLocator.js'
@@ -172,6 +179,7 @@ const auth = useAuthStore()
 const canEdit = computed(() => auth.hasPermission('knowledge.library.update'))
 const scope = createLatestRequestScope(), documentsScope = createLatestRequestScope(), previewScope = createLatestRequestScope(), directoryScope = createLatestRequestScope()
 const draft = ref(null), selection = ref(null), picking = ref(false)
+const multiple = ref(false), batch = ref(null)
 const query = ref(''), message = ref(''), failed = ref(false), busy = ref(false)
 const hits = ref([]), pdfUrl = ref(''), textCitation = ref(''), generation = ref('')
 const documents = ref([]), documentCursor = ref(null), documentsLoading = ref(false), documentsFailed = ref(false)
@@ -191,12 +199,12 @@ const documentNodeVisible = (node, { locator }) => {
   if (!['object', 'file'].includes(locator.type)) return true
   return isSearchableDocument(node, { readerCapability: facts => supportedFormats.has(facts.format) })
 }
-const selectableDocument = (node, { locator }) => documentNodeVisible(node, { locator })
-const selectionFormat = selection => selection?.resource?.format || selection?.raw?.node?.metadata?.format || 'pdf'
-const previewFormat = node => String(node?.metadata?.format || '').trim().toLowerCase()
+const selectableDocument = (node, { locator }) => ['object', 'file'].includes(locator.type) && documentNodeVisible(node, { locator })
+const selectionFormat = item => item.raw?.node ? documentCapabilityFacts(item.raw.node).format : item.resource.format
 const previewTitleFor = node => node?.label || node?.metadata?.name || t('knowledge.preview')
-function choose() {
-  draft.value = null
+function choose(multi) {
+  multiple.value = multi
+  draft.value = multi ? [] : null
   picking.value = true
 }
 function revokePreviewObjectUrl() {
@@ -220,7 +228,7 @@ function bytesFromResponse(value) {
   throw new Error('invalid_preview_payload')
 }
 async function previewNode(node) {
-  const format = previewFormat(node)
+  const { format } = documentCapabilityFacts(node)
   const locator = node?.locator
   const parsed = parseLocatorSafe(locator)
   if (!locator || !['object', 'file'].includes(parsed.type) || !parsed.itemId || !parsed.engineId || !supportedFormats.has(format)) return
@@ -259,11 +267,12 @@ async function previewNode(node) {
   }
 }
 function select() {
-  if (!draft.value) return
+  if (busy.value || !draft.value || (multiple.value && (!canEdit.value || !draft.value.length))) return
   scope.invalidate()
   closePdf()
   textCitation.value = ''
-  selection.value = draft.value
+  selection.value = multiple.value ? null : draft.value
+  batch.value = multiple.value ? draft.value : null
   query.value = message.value = generation.value = ''
   searchCursor.value = ''
   hits.value = []
@@ -444,12 +453,13 @@ async function confirm() {
   pending.value = ''
   if (!action || !canEdit.value) return
   await run(action, (path, options) => {
-    const text = ['text', 'markdown'].includes(selectionFormat(selection.value))
+    const format = selectionFormat(selection.value)
+    if (action === 'link') return linkDocument(path, format, options)
+    const text = ['text', 'markdown'].includes(format)
     const collection = text ? '/text-generations/' : '/generations/'
     const revision = path + collection + encodeURIComponent(generation.value)
     if (action === 'unlink') return libraries.delete(revision, options)
-    const target = action === 'link' && text ? path + '/text-link' : action === 'link' ? path : revision + '/refresh'
-    return libraries.post(target, null, { ...options, timeout: 120000 })
+    return libraries.post(revision + '/refresh', null, { ...options, timeout: 120000 })
   })
 }
 function search() {
@@ -494,7 +504,14 @@ function hitSource(hit) {
   return document?.name || `${t('knowledge.engineNumber', { id: hit.engine_id })} · ${t('knowledge.itemNumber', { id: hit.item_id })}`
 }
 onMounted(() => loadDocuments(true))
+watch(canEdit, allowed => {
+  if (!allowed) {
+    batch.value = null
+    if (multiple.value) picking.value = false
+  }
+})
 watch(() => props.library, () => {
+  batch.value = null
   scope.invalidate()
   closePdf()
   textCitation.value = ''

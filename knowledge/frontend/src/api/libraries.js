@@ -5,3 +5,9 @@ export const libraries = createAPIClient(useAuthStore, {
   moduleName: 'Knowledge',
   baseURL: '/api/v1/knowledge/libraries'
 })
+
+export function linkDocument(path, format, options) {
+  if (!['pdf', 'text', 'markdown'].includes(format)) throw new Error('unsupported_document_format')
+  const target = format === 'pdf' ? path : path + '/text-link'
+  return libraries.post(target, null, { ...options, timeout: 120000 })
+}
