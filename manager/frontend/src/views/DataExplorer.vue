@@ -29,7 +29,7 @@
 
       <!-- 右侧预览面板（独立滚动容器） -->
       <div class="preview-container">
-        <PreviewFailure v-if="locatorFailure" :failure="locatorFailure" />
+        <PreviewFailure v-if="resourceFailure" :failure="resourceFailure" />
         <div v-else-if="selectedEngineUnavailable" class="engine-unavailable-panel">
           <el-alert
             :title="t('manager.explorer.engineUnavailableTitle')"
@@ -219,6 +219,12 @@ const selectedEngine = computed(() => {
   if (!store.selectedLocator) return null
   const loc = parseLocator(store.selectedLocator)
   return store.engines.find(e => e.id === loc.engineId) || null
+})
+
+// 引擎从可见列表消失时，轮询会清空预览和请求错误。保留定位身份，恢复可见后重新核验。
+const resourceFailure = computed(() => {
+  if (locatorFailure.value) return locatorFailure.value
+  return store.selectedLocator && !selectedEngine.value ? { status: 404 } : null
 })
 
 const selectedEngineTree = computed(() => {
