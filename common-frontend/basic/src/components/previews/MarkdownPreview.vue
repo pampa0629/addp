@@ -5,7 +5,7 @@
       v-else-if="rawText"
       class="markdown-body"
       :text="parsedContent.html"
-      :image-resolver="imageResolver"
+      :image-resolver="resolveMarkdownImage"
       breaks
     />
     <p v-else class="markdown-body markdown-empty">{{ t('common.markdown.empty') }}</p>
@@ -87,8 +87,6 @@ const resolveMarkdownImage = async (reference) => {
   imageResolutionCache.set(cacheKey, pending)
   return pending
 }
-const imageResolver = computed(() => props.sourceLocator ? resolveMarkdownImage : null)
-
 const truncated = computed(() => {
   return Boolean(rawText.value && (props.data?.object?.content?.truncated || props.data?.object?.truncated))
 })
