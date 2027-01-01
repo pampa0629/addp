@@ -71,8 +71,8 @@ test('Markdown images use their own visible item and reload after raw mode', asy
   const reads = []
   await page.route('**/api/v1/meta/items/by-catalog-path?*', route => {
     const full_name = new URL(route.request().url()).searchParams.get('catalog_path')
-    if (full_name === 'team/repo/main/doc/hidden.png') return fulfillJSON(route, {}, 404)
-    const id = full_name === 'team/repo/main/doc/ok.png' ? 81 : 82
+    if (!['team/repo/branch:main/doc/ok.png', 'team/repo/branch:main/doc/denied.png'].includes(full_name)) return fulfillJSON(route, {}, 404)
+    const id = full_name === 'team/repo/branch:main/doc/ok.png' ? 81 : 82
     return fulfillJSON(route, { id, full_name, engine_id: ENGINE.id, item_type: 'file' })
   })
   await page.route('**/api/v1/manager/storage-**', route => {
