@@ -304,6 +304,79 @@ test('source read denial exposes a pending request that can be refreshed and wit
   expect(state.unexpected).toEqual([])
 })
 
+test('library hits keep maintenance on the selected document generation', async ({ page }) => {
+  const state = await visit(page, [read, meta, 'knowledge.library.update'])
+  state.setLinked(true)
+  const expected = root + '/2/engines/4/items/8/generations/' + secondRevision + '/refresh'
+  await page.route('**' + expected, route => route.fulfill({ json: { generation: secondRevision } }))
+  await page.getByRole('button', { name: 'design.pdf' }).click()
+  await expect(page.getByRole('dialog', { name: 'design.pdf' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await page.getByPlaceholder('输入关键词，检索当前知识库').fill('巡检')
+  await button(page, '检索').click()
+  await expect(page.getByRole('article')).toHaveCount(2)
+  const request = page.waitForRequest(req => req.url().endsWith('/refresh'))
+  await confirm(page, '刷新索引')
+  expect(new URL((await request).url()).pathname).toBe(expected)
+  expect(state.unexpected).toEqual([])
+})
+
+test('library hits never mark a different unlinked document as indexed', async ({ page }) => {
+  const state = await visit(page, [read, meta, 'knowledge.library.update'])
+  await choose(page, 'manual.md')
+  await expect(button(page, '关联文档')).toBeVisible()
+  await page.getByPlaceholder('输入关键词，检索当前知识库').fill('巡检')
+  await button(page, '检索').click()
+  await expect(page.getByRole('article')).toHaveCount(2)
+  await expect(button(page, '解除关联')).toHaveCount(0)
+  await expect(button(page, '关联文档')).toBeVisible()
+  expect(state.unexpected).toEqual([])
+})
+
+test('a cancelled picker preview cannot retarget the selected document access request', async ({ page }) => {
+  const state = await visit(page, [read, meta, 'knowledge.library.update'])
+  await choose(page)
+  await page.route('**' + root + '/2/engines/4/items/7', route =>
+    route.fulfill({ status: 403, json: { error_code: 'source_authorization_required' } }))
+  await confirm(page, '关联文档')
+  await expect(button(page, '申请原件读取权限')).toBeVisible()
+  await button(page, '选择文档').click()
+  const picker = page.getByRole('dialog', { name: '选择文档' })
+  await picker.locator('.el-tree-node').filter({ hasText: 'RustFS 文档' }).first().locator('.el-tree-node__expand-icon').click()
+  await picker.getByText('manual.md', { exact: true }).click()
+  await expect(page.getByRole('dialog', { name: 'manual.md' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await button(picker, '取消').click()
+  await button(page, '申请原件读取权限').click()
+  await expect(page.getByText(/读取权限申请已提交/)).toBeVisible()
+  expect(state.sourceRequests.map(request => request.body.item_id)).toEqual(['7'])
+  expect(state.unexpected).toEqual([])
+})
+
+test('a delayed source request never exposes withdrawal on another document', async ({ page }) => {
+  const state = await visit(page, [read, meta])
+  state.setLinked(true)
+  state.previewDenied = true
+  await page.getByRole('button', { name: 'manual.pdf' }).click()
+  const endpoint = '/api/v1/system/source-read-requests'
+  const pending = Promise.withResolvers()
+  await page.route('**' + endpoint, route => pending.resolve(route))
+  await button(page, '申请原件读取权限').click()
+  const route = await pending.promise
+  expect(route.request().postDataJSON().item_id).toBe('7')
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'design.pdf' }).click()
+  const dialog = page.getByRole('dialog', { name: 'design.pdf' })
+  await expect(dialog).toContainText('当前账号没有原件读取权限')
+  const done = page.waitForResponse(response => response.url().endsWith(endpoint))
+  await route.fulfill({ status: 201, json: { request_id: 'request-1', status: 'pending' } })
+  await (await done).finished()
+  await expect(button(dialog, '申请原件读取权限')).toBeEnabled()
+  await expect(button(dialog, '撤回申请')).toHaveCount(0)
+  await expect(button(dialog, '刷新申请状态')).toHaveCount(0)
+  expect(state.unexpected).toEqual([])
+})
+
 test('revoked library membership clears prior search results', async ({ page }) => {
   const state = await visit(page, [read, meta])
   state.setLinked(true)

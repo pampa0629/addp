@@ -123,6 +123,7 @@
     "preview": "Document preview",
     "previewFailed": "Document preview failed. The current account may not have source read permission.",
     "sourceUnavailable": "The document source is currently unavailable. Check the storage engine connection and try again.",
+    "sourceReadReason": "Preview, link and search {name} in library {library}",
     "requestSourceRead": "Request original read access",
     "refreshSourceReadRequest": "Refresh request status",
     "cancelSourceReadRequest": "Withdraw request",
