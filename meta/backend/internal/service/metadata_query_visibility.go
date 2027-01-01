@@ -72,7 +72,18 @@ func (s *ResourceTreeService) FilterMetadataItems(ctx context.Context, tenantID 
 		}
 		for _, item := range candidates {
 			if key, ok := keys[item.ID]; ok && visibility[key] {
-				projected[item.ID] = metaquery.MetadataOnlyItem(item)
+				safe := metaquery.MetadataOnlyItem(item)
+				// Project only the typed identity that was just authorized. A
+				// flattened file path cannot distinguish Git refs. Never copy
+				// the original storage map, even for a visible document.
+				target := targetsByID[item.ID]
+				if resourcetree.CatalogPathHasProviderSpecificSegments(target) {
+					if item.ItemType != "file" || item.FullName != target.StoragePath() {
+						continue
+					}
+					safe.Attributes["storage"] = map[string]any{"catalog_path": target}
+				}
+				projected[item.ID] = safe
 			}
 		}
 	}

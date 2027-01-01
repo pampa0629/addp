@@ -122,6 +122,7 @@ func (h *Handler) QueryItemByCatalogPath(c *gin.Context) {
 // @Description PG 用户查询按当前 metadata_read/read 权限过滤，仅返回身份与结构，不含样本、源数据统计或原始 attributes；不可见单项与不存在均返回 404；受控机器事实查询保留既有契约 | PG user queries enforce current metadata_read/read visibility and return identity and structure only, without samples, source statistics or raw attributes; hidden and absent single targets both return 404; guarded machine facts retain their contract
 // @Description 可见 SMWU 的结构投影通过 attributes.format_info.smwu.map_names 返回地图名称，来源绑定仅供受控机器查询 | The visible SMWU structure exposes map names at attributes.format_info.smwu.map_names; source bindings are available only to guarded machine queries
 // @Description 用户读取可见数据项时附带同租户登记的引擎名称，名称不可用时省略 | User reads of visible items include the registered engine name in the current tenant when available
+// @Description 可见 Git 文件的 attributes.storage.catalog_path 保留引用类型与原名，不含物理路径和连接信息 | Visible Git files preserve the ref kind and original name in attributes.storage.catalog_path without physical paths or connection details
 // @Tags Meta Query
 // @Produce json
 // @Param item_id path int true "数据项ID | Item ID"
@@ -172,6 +173,7 @@ func (h *Handler) GetItemByID(c *gin.Context) {
 // retaining the exact same tenant and metadata visibility checks.
 // @Summary 批量获取数据项详情 | Get item details in a batch
 // @Description 按数据项 ID 批量获取当前账号可见的元数据结构投影。隐藏或不存在的数据项不出现在响应中，不返回正文、样本、源统计或原始 attributes | Return visible metadata structure projections for a bounded item ID batch. Hidden or absent items are omitted, and no source content, samples, source statistics or raw attributes are returned
+// @Description 可见 Git 文件的 attributes.storage.catalog_path 保留引用类型与原名，不含物理路径和连接信息 | Visible Git files preserve the ref kind and original name in attributes.storage.catalog_path without physical paths or connection details
 // @Tags Meta Query
 // @Accept json
 // @Produce json

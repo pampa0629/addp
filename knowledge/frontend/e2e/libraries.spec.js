@@ -96,6 +96,7 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membersh
       return reply([{ id: '5', name: '运行手册', parent: null }])
     }
     if (path === '/api/v1/system/knowledge/source-stream' && method === 'GET') {
+      if (state.previewConflict) return reply({ error_code: 'authorization_boundary_changed' }, 409)
       if (state.previewBareDenied) return reply({}, 403)
       if (state.previewDenied) return reply({ error_code: 'source_authorization_required' }, 403)
       if (state.previewUnavailable) return reply({ error_code: 'source_unavailable' }, 503)
@@ -928,6 +929,18 @@ test('bare source 403 still offers the source-read request', async ({ page }) =>
   const dialog = page.getByRole('dialog', { name: 'manual.pdf' })
   await expect(dialog).toContainText('当前账号没有原件读取权限，请向数据授权管理员申请。')
   await expect(dialog.getByRole('button', { name: '申请原件读取权限' })).toBeVisible()
+  expect(state.unexpected).toEqual([])
+})
+
+test('a source identity conflict does not suggest a grant or empty document', async ({ page }) => {
+  const state = await visit(page, [read, meta], 'zh-cn', 'markdown')
+  state.setLinked(true)
+  state.previewConflict = true
+  await page.getByRole('button', { name: 'manual.md' }).click()
+  const dialog = page.getByRole('dialog', { name: 'manual.md' })
+  await expect(dialog).toContainText('无法核对原件与目录中的文档是否一致，请刷新文档列表后重试。')
+  await expect(dialog).not.toContainText('读取权限')
+  await expect(dialog).not.toContainText('暂无可预览内容')
   expect(state.unexpected).toEqual([])
 })
 

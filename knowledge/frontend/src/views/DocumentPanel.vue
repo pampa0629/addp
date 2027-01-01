@@ -97,9 +97,11 @@
     <el-dialog v-model="previewVisible" destroy-on-close :title="previewTitle" width="min(960px, 96vw)"
                @closed="closePreview">
       <el-skeleton v-if="previewLoading" :rows="8" animated />
-      <el-alert v-else-if="previewError" type="error" :title="previewAuthorizationRequired ? t('knowledge.sourceAuthorizationRequired') : previewSourceUnavailable ? t('knowledge.sourceUnavailable') : t('knowledge.previewFailed')" :closable="false" show-icon />
-      <SourceReadRequest v-if="previewAuthorizationRequired" :key="previewLocator"
-                         :library="library" :locator="previewLocator" :name="previewTitle" />
+      <template v-else-if="previewError">
+        <el-alert type="error" :title="t('knowledge.' + previewError)" :closable="false" show-icon />
+        <SourceReadRequest v-if="previewError === 'sourceAuthorizationRequired'" :key="previewLocator"
+                           :library="library" :locator="previewLocator" :name="previewTitle" />
+      </template>
       <DocumentPreview v-else-if="previewData" :data="previewData" />
       <el-empty v-else :description="t('knowledge.previewEmpty')" />
     </el-dialog>
@@ -179,7 +181,7 @@ import { parseLocatorSafe } from '../../../../common-frontend/basic/src/types/re
 import { documentPath, documentPathFromIds } from '../document'
 import { useAuthStore } from '../store/auth'
 import { invalidatesSearchResults, knowledgeActionMessage, searchErrorMessage } from '../errorMessages'
-import { sourceReadAuthorizationRequired, sourceUnavailable } from '../sourceReadRequest'
+import { sourcePreviewError } from '../sourceReadRequest'
 import { buildSearchPayload } from '../searchFilters'
 import { batchLimit, discoverFolderDocuments, selectableDocument, selectableFolder, supportedFormats } from '../folderDocuments'
 
@@ -202,8 +204,7 @@ const searchFormat = ref(''), searchStatus = ref(''), searchDirectory = ref('')
 const searchCursor = ref('')
 const documentStatus = ref(''), documentFormat = ref('')
 const directoryOptions = ref([]), directoryLoading = ref(false), directorySaving = ref(false), directoryBindingFailed = ref(false)
-const previewVisible = ref(false), previewLoading = ref(false), previewError = ref(false), previewData = ref(null), previewTitle = ref('')
-const previewAuthorizationRequired = ref(false), previewSourceUnavailable = ref(false)
+const previewVisible = ref(false), previewLoading = ref(false), previewError = ref(''), previewData = ref(null), previewTitle = ref('')
 const previewLocator = ref('')
 const directoryFilterTreeProps = { value: 'id', label: 'name', children: 'children', isLeaf: 'leaf' }
 let previewObjectUrl = ''
@@ -231,9 +232,7 @@ function closePreview() {
   previewScope.invalidate()
   revokePreviewObjectUrl()
   previewData.value = null
-  previewError.value = false
-  previewAuthorizationRequired.value = false
-  previewSourceUnavailable.value = false
+  previewError.value = ''
   previewLoading.value = false
 }
 function bytesFromResponse(value) {
@@ -253,9 +252,7 @@ async function previewNode(node) {
   previewTitle.value = previewTitleFor(node)
   previewVisible.value = true
   previewLoading.value = true
-  previewError.value = false
-  previewAuthorizationRequired.value = false
-  previewSourceUnavailable.value = false
+  previewError.value = ''
   previewData.value = null
   previewLocator.value = locator
   try {
@@ -272,9 +269,7 @@ async function previewNode(node) {
     previewData.value = { object: { path: storageRef, name: node.label, content } }
   } catch (error) {
     if (previewScope.current(ticket)) {
-      previewError.value = true
-      previewAuthorizationRequired.value = sourceReadAuthorizationRequired(error)
-      previewSourceUnavailable.value = sourceUnavailable(error)
+      previewError.value = sourcePreviewError(error)
     }
   } finally {
     if (previewScope.current(ticket)) previewLoading.value = false

@@ -14,6 +14,8 @@
 | NFS 文件存储（受控本地文件路径） | `file` | 支持 | 通过 Manager 或 System `source-stream`，由现有 NFS Provider 和当前用户权限复核；Knowledge 不接触挂载凭据 |
 | 其他声明文档读取能力的 `file`/`object` 插件 | `file` 或 `object` | 按 Common 能力和当前来源授权决定 | 选择器只列出同时声明 catalog、`stream_read` 和实时目录能力的实例；每个数据项仍须通过 System/Manager 的当前来源授权，不能由插件注册自动推导内容可读性 |
 
+Git 文件的单项详情与批量列表使用 Meta 已核验的 `attributes.storage.catalog_path` 构造定位符。定位符保留分支、标签或固定提交的类型和原名，`storage_ref` 使用目录段原名拼接的显示路径。索引状态“已生效”只说明文档已有生效版本。预览仍按当前账号核验原件，来源身份冲突（409）时刷新文档列表，原件读取被拒绝（403）时才提供申请入口。
+
 本地文件不作为 Knowledge 自己注册的引擎。只有部署侧将其纳入现有受控 file 读取适配器，并由 Meta 生成 `item_type=file` 的正式事实时，才能按上表处理。Knowledge 不复制存储引擎注册表、连接信息或业务凭据。当前已验证的公开组合是 RustFS/MinIO object 与 NFS file，其他插件仍以其现有来源授权和格式事实为准。
 
 Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge/libraries`。开发入口 `-knowledge` 准备公共依赖并启动前端，首选端口 5193，以本次端口分配为准。界面通过同源 `/api/v1` 请求，未部署后端时会提示不可用，不切换到演示数据。

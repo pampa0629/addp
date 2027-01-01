@@ -1,5 +1,7 @@
 """Request-bound knowledge access. A selected SourceReader opens Business objects."""
 
+import base64
+import json
 from datetime import UTC, datetime
 from hashlib import sha256
 from urllib.parse import quote
@@ -41,6 +43,44 @@ async def authenticate(system_url: str, token: str) -> AuthorizationContext:
     return actor
 
 
+def _source_path(item):
+    """Keep Meta's authorized segment boundaries, including slashes inside a ref."""
+    storage = item["attributes"].get("storage", {})
+    if not isinstance(storage, dict):
+        raise PermissionError
+    if "catalog_path" not in storage:
+        path = item.get("full_name")
+        if not isinstance(path, str):
+            raise PermissionError
+        return path.split("/"), ""
+
+    catalog = storage["catalog_path"]
+    if (
+        not isinstance(catalog, dict)
+        or set(catalog) != {"version", "engine_id", "segments"}
+        or catalog["version"] != "catalog.path/v1"
+        or type(catalog["engine_id"]) is not int
+        or catalog["engine_id"] != item["engine_id"]
+    ):
+        raise PermissionError
+    parts = catalog["segments"]
+    if not isinstance(parts, list) or len(parts) < 2:
+        raise PermissionError
+    for part in parts:
+        if (
+            not isinstance(part, dict)
+            or set(part) != {"term", "kind", "name"}
+            or not all(isinstance(value, str) for value in part.values())
+            or not part["term"] or not part["kind"]
+        ):
+            raise PermissionError
+    if parts[0]["name"] or parts[-1]["kind"] != item["item_type"] or parts[-1]["name"] != item.get("name"):
+        raise PermissionError
+    payload = json.dumps(catalog, ensure_ascii=False, separators=(",", ":")).encode()
+    encoded = base64.urlsafe_b64encode(payload).rstrip(b"=").decode("ascii")
+    return [part["name"] for part in parts[1:]], "&catalog_path=" + encoded
+
+
 def document_target(doc, item, allowed_formats):
     """Bind a source target to Meta's canonical document facts.
 
@@ -64,11 +104,11 @@ def document_target(doc, item, allowed_formats):
     facts.require_single_document()
     if facts.format not in allowed_formats:
         raise PermissionError
-    path = item.get("full_name")
-    segments = path.split("/") if isinstance(path, str) else ()
+    names, catalog_query = _source_path(item)
+    path = "/".join(names)
+    segments = path.split("/")
     if (
-        not isinstance(path, str)
-        or path.strip() != path
+        path.strip() != path
         or not segments
         or (item_type == "object" and len(segments) < 2)
         or any(p in ("", ".", "..") for p in segments)
@@ -76,7 +116,8 @@ def document_target(doc, item, allowed_formats):
         or not path.isprintable()
     ):
         raise PermissionError
-    locator = f"addp://engine/{doc.engine}/path/{quote(path, safe='/')}?type={item_type}&item_id={doc.item}"
+    encoded_path = "/".join(quote(name, safe="") for name in names)
+    locator = f"addp://engine/{doc.engine}/path/{encoded_path}?type={item_type}&item_id={doc.item}{catalog_query}"
     return {"locator": locator, "storage_ref": path, "format": facts.format}
 
 
