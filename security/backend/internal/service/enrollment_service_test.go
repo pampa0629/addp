@@ -174,7 +174,82 @@ func assertEnrollmentLockOrder(t *testing.T, db *gorm.DB) {
 	}
 }
 
+func testEnrollmentOwnerSets(t *testing.T, check func(*testing.T, []string)) {
+	t.Helper()
+	base := []string{"develop", "manager", "service", "transfer", "graph"}
+	t.Run("default", func(t *testing.T) {
+		t.Setenv("ADDP_SECURITY_PROTECTION_OWNERS", "")
+		check(t, base)
+	})
+	t.Run("with_knowledge", func(t *testing.T) {
+		t.Setenv("ADDP_SECURITY_PROTECTION_OWNERS", "knowledge")
+		check(t, append(base, "knowledge"))
+	})
+}
+
+func TestEnrollmentRejectsIncompleteOwnerSet(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		atCreation string
+		atAck      string
+	}{
+		{"legacy_five_without_knowledge", "", "knowledge"},
+		{"knowledge_cannot_replace_graph", "knowledge", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ADDP_SECURITY_PROTECTION_OWNERS", tc.atCreation)
+			db := openSecurityTestDB(t)
+			svc := NewEnrollmentService(db, testEnrollmentIdentity)
+			created, err := svc.Create(t.Context(), 7, 11, testDataItemEnrollmentRequest(11, resourcetree.TypeCollection, "Outdoor.Persons"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ack := func(owner string) {
+				t.Helper()
+				changes, err := svc.ListChanges(t.Context(), 7, owner, "", 20)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := svc.Acknowledge(t.Context(), 7, owner, changes.NextCursor); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.atCreation == "knowledge" {
+				// A previously acknowledged optional owner leaves five rows, but Graph is missing.
+				ack("knowledge")
+				result := db.Where("enrollment_id = ? AND consumer_owner = ?", created.ID, "graph").Delete(&models.ProtectionProjectionRecord{})
+				if result.Error != nil || result.RowsAffected != 1 {
+					t.Fatalf("remove Graph projection: rows=%d err=%v", result.RowsAffected, result.Error)
+				}
+			}
+			t.Setenv("ADDP_SECURITY_PROTECTION_OWNERS", tc.atAck)
+			for _, owner := range []string{"develop", "manager", "service", "transfer", "graph"} {
+				ack(owner)
+			}
+			current, err := svc.Get(t.Context(), 7, created.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if current.State != models.EnrollmentStateActivating || current.Version != created.Version {
+				t.Errorf("incomplete owner set advanced enrollment to %s v%d", current.State, current.Version)
+			}
+			var discoveries int64
+			if err := db.Model(&commonexecution.TaskExecution{}).Where("tenant_id = ? AND source_task_id = ?", 7, created.ID).Count(&discoveries).Error; err != nil || discoveries != 0 {
+				t.Fatalf("incomplete owner set: discovery count=%d err=%v", discoveries, err)
+			}
+			if _, err := svc.UpdateValidity(t.Context(), 7, 11, created.ID, models.UpdateProtectionValidityRequest{Version: current.Version, ValidityMode: "permanent"}); !errors.Is(err, commonapi.ErrConflict) {
+				t.Errorf("validity update with incomplete owner set: got %v, want conflict", err)
+			}
+		})
+	}
+}
+
 func TestEnrollmentRequiresEveryOwnerAcknowledgementBeforeEnrolling(t *testing.T) {
+	testEnrollmentOwnerSets(t, assertEveryOwnerBeforeEnrolling)
+}
+
+func assertEveryOwnerBeforeEnrolling(t *testing.T, owners []string) {
+	t.Helper()
 	db := openSecurityTestDB(t)
 	svc := NewEnrollmentService(db, testEnrollmentIdentity)
 	now := time.Date(2026, 9, 1, 8, 0, 0, 0, time.UTC)
@@ -184,7 +259,7 @@ func TestEnrollmentRequiresEveryOwnerAcknowledgementBeforeEnrolling(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created.State != models.EnrollmentStateActivating || len(created.OwnerProgress) != len(requiredProtectionOwnerContracts) {
+	if created.State != models.EnrollmentStateActivating || len(created.OwnerProgress) != len(owners) {
 		t.Fatalf("created state/progress = %s/%d", created.State, len(created.OwnerProgress))
 	}
 	if created.TargetSnapshot.EngineID != 11 || created.TargetSnapshot.ItemType != "collection" || created.TargetSnapshot.FullName != "Outdoor.Persons" {
@@ -196,7 +271,7 @@ func TestEnrollmentRequiresEveryOwnerAcknowledgementBeforeEnrolling(t *testing.T
 		}
 	}
 
-	for index, owner := range allRequiredProtectionOwners() {
+	for index, owner := range owners {
 		changes, err := svc.ListChanges(context.Background(), 7, owner, "", 20)
 		if err != nil {
 			t.Fatal(err)
@@ -212,7 +287,7 @@ func TestEnrollmentRequiresEveryOwnerAcknowledgementBeforeEnrolling(t *testing.T
 			t.Fatal(err)
 		}
 		want := models.EnrollmentStateActivating
-		if index == len(requiredProtectionOwnerContracts)-1 {
+		if index == len(owners)-1 {
 			want = models.EnrollmentStateEnrolling
 		}
 		if current.State != want {
@@ -223,7 +298,7 @@ func TestEnrollmentRequiresEveryOwnerAcknowledgementBeforeEnrolling(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, owner := range allRequiredProtectionOwners() {
+	for _, owner := range owners {
 		changes, err := svc.ListChanges(context.Background(), 7, owner, "", 20)
 		if err != nil {
 			t.Fatal(err)
@@ -239,7 +314,9 @@ func TestEnrollmentRequiresEveryOwnerAcknowledgementBeforeEnrolling(t *testing.T
 }
 
 func TestEnrollmentRequiresLatestEffectiveProjectionAcknowledgementsBeforeActive(t *testing.T) {
-	assertEnrollmentEffectiveProjectionActivation(t, openSecurityTestDB(t))
+	testEnrollmentOwnerSets(t, func(t *testing.T, _ []string) {
+		assertEnrollmentEffectiveProjectionActivation(t, openSecurityTestDB(t))
+	})
 }
 
 func assertEnrollmentEffectiveProjectionActivation(t *testing.T, db *gorm.DB) {
@@ -264,7 +341,7 @@ func assertEnrollmentEffectiveProjectionActivation(t *testing.T, db *gorm.DB) {
 	for _, owner := range owners[:len(owners)-1] {
 		acknowledge(owner)
 	}
-	// Replace the effective revision after three owners have acknowledged it.
+	// Replace the effective revision while the last owner is still pending.
 	if _, err := NewAssessmentService(db, nil).ReviewFinding(ctx, 7, 21, finding.ID, models.FindingReviewRequest{
 		Decision: models.FindingReviewDecisionConfirm, Rationale: "确认有效投影激活屏障",
 	}); err != nil {
@@ -437,13 +514,18 @@ func assertExplicitRediscoveryRenewal(t *testing.T, changedSchema bool) {
 }
 
 func TestEnrollmentReleaseWaitsForEveryOwnerAndRemovesFeedProjection(t *testing.T) {
+	testEnrollmentOwnerSets(t, assertReleaseWaitsForEveryOwner)
+}
+
+func assertReleaseWaitsForEveryOwner(t *testing.T, owners []string) {
+	t.Helper()
 	db := openSecurityTestDB(t)
 	svc := NewEnrollmentService(db, testEnrollmentIdentity)
 	created, err := svc.Create(context.Background(), 7, 11, testDataItemEnrollmentRequest(11, resourcetree.TypeCollection, "Outdoor.Persons"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, owner := range allRequiredProtectionOwners() {
+	for _, owner := range owners {
 		changes, _ := svc.ListChanges(context.Background(), 7, owner, "", 20)
 		if err := svc.Acknowledge(context.Background(), 7, owner, changes.NextCursor); err != nil {
 			t.Fatal(err)
@@ -457,7 +539,7 @@ func TestEnrollmentReleaseWaitsForEveryOwnerAndRemovesFeedProjection(t *testing.
 	if releasing.State != models.EnrollmentStateReleasing {
 		t.Fatalf("release state = %s", releasing.State)
 	}
-	for index, owner := range allRequiredProtectionOwners() {
+	for index, owner := range owners {
 		first, _ := svc.ListChanges(context.Background(), 7, owner, "", 1)
 		second, err := svc.ListChanges(context.Background(), 7, owner, first.NextCursor, 20)
 		if err != nil {
@@ -471,7 +553,7 @@ func TestEnrollmentReleaseWaitsForEveryOwnerAndRemovesFeedProjection(t *testing.
 		}
 		current, _ = svc.Get(context.Background(), 7, created.ID)
 		want := models.EnrollmentStateReleasing
-		if index == len(requiredProtectionOwnerContracts)-1 {
+		if index == len(owners)-1 {
 			want = models.EnrollmentStateReleased
 		}
 		if current.State != want {

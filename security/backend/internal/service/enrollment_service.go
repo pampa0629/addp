@@ -486,6 +486,24 @@ func (s *EnrollmentService) Acknowledge(ctx context.Context, tenantID int64, con
 	})
 }
 
+// A deployment change can leave projections for a different set of owners,
+// even when the number of projections still matches.
+func matchesRequiredOwners(projections []models.ProtectionProjectionRecord, required []string) bool {
+	if len(projections) != len(required) {
+		return false
+	}
+	owners := make(map[string]struct{}, len(projections))
+	for i := range projections {
+		owners[projections[i].ConsumerOwner] = struct{}{}
+	}
+	for _, owner := range required {
+		if _, ok := owners[owner]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *EnrollmentService) advanceEnrollmentStates(tx *gorm.DB, tenantID int64, now time.Time) error {
 	var enrollments []models.ProtectionEnrollment
 	// Each conditional update holds its row until the acknowledgement commits.
@@ -494,12 +512,16 @@ func (s *EnrollmentService) advanceEnrollmentStates(tx *gorm.DB, tenantID int64,
 		Order("id ASC").Find(&enrollments).Error; err != nil {
 		return err
 	}
+	required := allRequiredProtectionOwners()
 	for _, enrollment := range enrollments {
 		var projections []models.ProtectionProjectionRecord
 		if err := tx.Where("tenant_id = ? AND enrollment_id = ?", tenantID, enrollment.ID).Find(&projections).Error; err != nil {
 			return err
 		}
-		covered := len(projections) == len(requiredProtectionOwnerContracts)
+		if !matchesRequiredOwners(projections, required) {
+			continue
+		}
+		covered := true
 		for _, projection := range projections {
 			if enrollment.State == models.EnrollmentStateEnrolling && projection.State != dataprotection.ProjectionStateActive {
 				covered = false
@@ -800,7 +822,7 @@ func (s *EnrollmentService) UpdateValidity(ctx context.Context, tenantID, userID
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND enrollment_id = ?", tenantID, id).Order("consumer_owner ASC").Find(&records).Error; err != nil {
 			return err
 		}
-		if len(records) != len(allRequiredProtectionOwners()) {
+		if !matchesRequiredOwners(records, allRequiredProtectionOwners()) {
 			return commonapi.ErrConflict
 		}
 		for _, record := range records {
