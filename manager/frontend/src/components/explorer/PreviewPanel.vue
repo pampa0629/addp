@@ -732,7 +732,11 @@ const previewComponentProps = computed(() => {
     'onUpdate:temporaryCrs': value => { temporaryPreviewCrs.value = value }
   }
   if (isMarkdownContent.value) {
-    return { rawMode: markdownRawMode.value }
+    return {
+      rawMode: markdownRawMode.value,
+      sourceLocator: props.selectedNode?.locator || '',
+      sourceEngineType: props.selectedNode?.engineType || props.selectedNode?.engine_type || ''
+    }
   }
   if (previewPluginName.value === 'grid-file-preview') {
     const locator = props.selectedNode?.locator || ''
