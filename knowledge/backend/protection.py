@@ -116,45 +116,117 @@ class ProjectionStore:
         row = await (await self.db.execute("SELECT cursor FROM knowledge_protection_checkpoint WHERE tenant=%s", (tenant,))).fetchone()
         cursor = row[0] if row else ""
         token = await self.token_source.token(tenant)
-        params = {"limit": "200"}
-        if cursor:
-            params["after_cursor"] = cursor
+        headers = {"Authorization": f"Bearer {token}"}
+        seen = {cursor}
         async with httpx.AsyncClient(base_url=self.security_url, timeout=15, trust_env=False) as client:
-            response = await client.get("/api/v1/security/runtime/protection-projections/changes", params=params, headers={"Authorization": f"Bearer {token}"})
-        if response.status_code != 200:
-            raise PermissionError("Security protection projection unavailable")
-        payload = response.json()
-        if payload.get("schema_version") != "security.protection_projection_changes/v1":
-            raise PermissionError("unsupported Security projection feed")
-        changes = payload.get("changes", [])
-        next_cursor = payload.get("next_cursor") or cursor
+            while True:
+                params = {"limit": "200"}
+                if cursor:
+                    params["after_cursor"] = cursor
+                response = await client.get("/api/v1/security/runtime/protection-projections/changes",
+                                            params=params, headers=headers)
+                if response.status_code != 200:
+                    raise PermissionError("Security protection projection unavailable")
+                try:
+                    page = response.json()
+                except ValueError:
+                    raise PermissionError("invalid Security projection feed") from None
+                if not isinstance(page, dict) or page.get("schema_version") != "security.protection_projection_changes/v1":
+                    raise PermissionError("unsupported Security projection feed")
+                changes, more, next_cursor = page.get("changes"), page.get("has_more"), page.get("next_cursor")
+                if (not isinstance(changes, list) or type(more) is not bool or not isinstance(next_cursor, str)
+                        or (not changes and (more or next_cursor != cursor))
+                        or (changes and (not next_cursor.strip() or next_cursor in seen))):
+                    raise PermissionError("invalid Security projection page")
+                if changes:
+                    await self._install_page(tenant, cursor, next_cursor, changes)
+                    cursor = next_cursor
+                    seen.add(cursor)
+                if not more:
+                    break
+
+            # A replay can start behind Security's last acknowledged cursor.
+            # An empty final page also retries a previously failed acknowledgement.
+            if await self._can_acknowledge(tenant, cursor):
+                ack = await client.post("/api/v1/security/runtime/protection-projection-acknowledgements",
+                                        json={"applied_cursor": cursor}, headers=headers)
+                if ack.status_code not in (200, 204):
+                    raise PermissionError("Security projection acknowledgement failed")
+
+    async def _can_acknowledge(self, tenant: int, cursor: str) -> bool:
+        # A sync inside a writer cannot confirm the outcome of its own
+        # pending publication. A later sync can acknowledge after it closes.
+        current, idle = await (await self.db.execute(
+            """SELECT COALESCE((SELECT cursor FROM knowledge_protection_checkpoint WHERE tenant=%s), ''),
+                      NOT EXISTS (SELECT 1 FROM pdf_generation WHERE tenant=%s AND writer_open)""",
+            (tenant, tenant),
+        )).fetchone()
+        if current != cursor:
+            raise PermissionError("Security projection checkpoint changed concurrently")
+        return bool(cursor) and idle
+
+    async def _install_page(self, tenant: int, cursor: str, next_cursor: str, changes: list) -> None:
+        # Serialize the first page too. No HTTP call runs under this transaction.
         async with self.db.transaction():
+            if cursor:
+                moved = await self.db.execute(
+                    "UPDATE knowledge_protection_checkpoint SET cursor=%s WHERE tenant=%s AND cursor=%s",
+                    (next_cursor, tenant, cursor),
+                )
+            else:
+                moved = await self.db.execute(
+                    "INSERT INTO knowledge_protection_checkpoint(tenant,cursor) VALUES (%s,%s) ON CONFLICT DO NOTHING",
+                    (tenant, next_cursor),
+                )
+            if moved.rowcount != 1:
+                raise PermissionError("Security projection checkpoint changed concurrently")
             for change in changes:
-                operation = change.get("operation")
-                projection = change.get("projection")
-                if operation == "upsert" and isinstance(projection, dict) and projection.get("consumer_owner") == OWNER:
-                    target = projection.get("target") or {}
-                    await self.db.execute(
-                        """INSERT INTO knowledge_protection_projection
-                           (tenant,fingerprint,projection_id,revision,state,source_snapshot_hash,payload,expires_at)
-                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
-                           ON CONFLICT (tenant,fingerprint) DO UPDATE SET projection_id=EXCLUDED.projection_id,
-                           revision=EXCLUDED.revision,state=EXCLUDED.state,source_snapshot_hash=EXCLUDED.source_snapshot_hash,
-                           payload=EXCLUDED.payload,expires_at=EXCLUDED.expires_at""",
-                        (tenant, target.get("resource_identity", ""), projection.get("projection_id"), projection.get("revision"),
-                         projection.get("state"), projection.get("source_snapshot_hash"), json.dumps(projection), projection.get("expires_at")),
-                    )
-                elif operation == "release":
-                    release = change.get("release") or {}
-                    await self.db.execute("DELETE FROM knowledge_protection_projection WHERE tenant=%s AND projection_id=%s", (tenant, release.get("projection_id")))
-            if next_cursor:
-                await self.db.execute("""INSERT INTO knowledge_protection_checkpoint(tenant,cursor) VALUES (%s,%s)
-                    ON CONFLICT (tenant) DO UPDATE SET cursor=EXCLUDED.cursor""", (tenant, next_cursor))
-        if next_cursor:
-            async with httpx.AsyncClient(base_url=self.security_url, timeout=15, trust_env=False) as client:
-                ack = await client.post("/api/v1/security/runtime/protection-projection-acknowledgements", json={"applied_cursor": next_cursor}, headers={"Authorization": f"Bearer {token}"})
-            if ack.status_code not in (200, 204):
-                raise PermissionError("Security projection acknowledgement failed")
+                await self._apply_change(tenant, change)
+
+    async def _apply_change(self, tenant: int, change: dict) -> None:
+        if not isinstance(change, dict) or not isinstance(change.get("change_id"), str) or not change["change_id"].strip():
+            raise PermissionError("invalid Security projection change")
+        operation = change.get("operation")
+        if operation == "upsert" and change.get("release") is None:
+            record = change.get("projection")
+        elif operation == "release" and change.get("projection") is None:
+            record = change.get("release")
+        else:
+            raise PermissionError("unsupported Security projection change")
+        if not isinstance(record, dict) or not isinstance(record.get("target"), dict):
+            raise PermissionError("missing Security projection target")
+        fingerprint = record["target"].get("resource_identity")
+        identity, revision = record.get("projection_id"), record.get("revision")
+        if (not all(isinstance(value, str) and value.strip() for value in (fingerprint, identity, revision))
+                or not re.fullmatch("[0-9]{20}", revision)):
+            raise PermissionError("invalid Security projection identity")
+        if operation == "release":
+            result = await self.db.execute(
+                """DELETE FROM knowledge_protection_projection
+                   WHERE tenant=%s AND fingerprint=%s AND projection_id=%s AND revision<%s
+                     AND payload->'target'=%s::jsonb""",
+                (tenant, fingerprint, identity, revision, json.dumps(record["target"])),
+            )
+        else:
+            if (record.get("consumer_owner") != OWNER or record.get("schema_version") != "addp.protection_projection/v5"
+                    or record.get("state") not in ("active", "enrolling")
+                    or not isinstance(record.get("source_snapshot_hash"), str)):
+                raise PermissionError("invalid Knowledge protection projection")
+            result = await self.db.execute(
+                """INSERT INTO knowledge_protection_projection AS current
+                   (tenant,fingerprint,projection_id,revision,state,source_snapshot_hash,payload,expires_at)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                   ON CONFLICT (tenant,fingerprint) DO UPDATE SET revision=EXCLUDED.revision,state=EXCLUDED.state,
+                   source_snapshot_hash=EXCLUDED.source_snapshot_hash,payload=EXCLUDED.payload,expires_at=EXCLUDED.expires_at
+                   WHERE current.projection_id=EXCLUDED.projection_id
+                     AND current.payload->'target'=EXCLUDED.payload->'target'
+                     AND (current.revision<EXCLUDED.revision OR
+                          (current.revision=EXCLUDED.revision AND current.payload=EXCLUDED.payload))""",
+                (tenant, fingerprint, identity, revision, record["state"], record["source_snapshot_hash"],
+                 json.dumps(record), record.get("expires_at")),
+            )
+        if result.rowcount != 1:
+            raise PermissionError("Security projection revision or target conflict")
 
     async def lock_current(self, tenant: int, binding: dict | None) -> None:
         """Serialize publication against replacement and release of the local projection."""

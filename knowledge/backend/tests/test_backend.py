@@ -257,6 +257,160 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await (await self.db.execute(query)).fetchone(), ("editor",))
         self.assertEqual(await (await self.db.execute("SELECT state FROM pdf_generation")).fetchone(), ("active",))
 
+    async def projection_feed(self, pages):
+        await self.db.execute(Path("migrations/000003_security_protection_projection.sql").read_text())
+        calls = []
+        tokens = AsyncMock()
+        tokens.token.return_value = "synthetic"
+        store = ProjectionStore(self.db, "https://security.invalid", tokens, True)
+
+        async def remote(request):
+            if request.url.host != "security.invalid":
+                return self.remote(request)
+            self.assertEqual(request.headers["authorization"], "Bearer synthetic")
+            if request.method == "POST":
+                self.assertEqual(request.url.path, "/api/v1/security/runtime/protection-projection-acknowledgements")
+                calls.append(("ack", json.loads(request.content)["applied_cursor"]))
+                return httpx.Response(204)
+            self.assertEqual(request.url.path, "/api/v1/security/runtime/protection-projections/changes")
+            self.assertEqual(request.url.params["limit"], "200")
+            calls.append(("get", request.url.params.get("after_cursor")))
+            page = pages.pop(0)
+            return await page() if callable(page) else httpx.Response(200, json=page)
+
+        self.enterContext(patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
+                                       new=httpx.MockTransport(remote).handle_async_request))
+        return store, calls
+
+    @staticmethod
+    def protection_page(cursor, *changes, more=False):
+        return {"schema_version": "security.protection_projection_changes/v1", "changes": list(changes),
+                "next_cursor": cursor, "has_more": more}
+
+    @staticmethod
+    def projection_change(number=1, *, release=False):
+        target = {"owner_module": "meta", "resource_type": "data_item",
+                  "resource_identity": item()["fingerprint"] if number == 1 else sha256(str(number).encode()).hexdigest()}
+        identity = {"target": target, "projection_id": str(UUID(int=number))}
+        if release:
+            return {"change_id": "release", "operation": "release",
+                    "release": dict(identity, revision="00000000000000000002")}
+        return {"change_id": str(number), "operation": "upsert", "projection": {
+            **identity, "revision": "00000000000000000001", "consumer_owner": "knowledge",
+            "schema_version": "addp.protection_projection/v5", "state": "active",
+            "source_snapshot_hash": snapshot_hash("Friday", False, PARSER_VERSION, NORMALIZATION_PROFILE),
+            "rules": [{"action": "index", "component": {"key": "$document.text"}, "decision": {"effect": "allow"}}],
+        }}
+
+    async def test_security_release_after_first_200_blocks_document(self):
+        pages = [
+            self.protection_page("first", *(self.projection_change(i) for i in range(1, 201)), more=True),
+            self.protection_page("last", self.projection_change(release=True)),
+        ]
+        store, calls = await self.projection_feed(pages)
+        with self.assertRaises(PermissionError):
+            await store.require(1, item()["fingerprint"], "Friday", False, PARSER_VERSION, NORMALIZATION_PROFILE)
+        self.assertEqual(calls, [("get", None), ("get", "first"), ("ack", "last")])
+        self.assertEqual(await (await self.db.execute(
+            "SELECT count(*) FROM knowledge_protection_projection WHERE tenant=1"
+        )).fetchone(), (199,))
+
+    async def test_security_sync_resumes_from_committed_page_without_early_ack(self):
+        pages = [self.protection_page("first", self.projection_change(), more=True),
+                 self.protection_page("first", self.projection_change(release=True), more=True)]
+        store, calls = await self.projection_feed(pages)
+        with self.assertRaises(PermissionError):
+            await store.sync(1)
+        self.assertEqual(calls, [("get", None), ("get", "first")])
+        pages.append(self.protection_page("last", self.projection_change(release=True)))
+        await store.sync(1)
+        self.assertEqual(calls[-2:], [("get", "first"), ("ack", "last")])
+        pages.append(self.protection_page("last"))
+        await store.sync(1)
+        self.assertEqual(calls[-2:], [("get", "last"), ("ack", "last")])
+        self.assertFalse(await (await self.db.execute("SELECT 1 FROM knowledge_protection_projection")).fetchall())
+
+    async def test_security_invalid_page_rolls_back_projection_and_checkpoint(self):
+        pages = []
+        store, calls = await self.projection_feed(pages)
+        wrong_owner = self.projection_change(2)
+        wrong_owner["projection"]["consumer_owner"] = "manager"
+        conflicting = self.projection_change()
+        conflicting["projection"]["state"] = "enrolling"
+        wrong_target = self.projection_change(release=True)
+        wrong_target["release"]["target"]["resource_identity"] = "other"
+        for invalid in (wrong_owner, conflicting, wrong_target, {"change_id": "3", "operation": "unknown"}):
+            pages.append(self.protection_page("bad", self.projection_change(), invalid))
+            with self.subTest(change=invalid["change_id"]), self.assertRaises(PermissionError):
+                await store.sync(1)
+            self.assertFalse(await (await self.db.execute("SELECT 1 FROM knowledge_protection_checkpoint")).fetchall())
+            self.assertFalse(await (await self.db.execute("SELECT 1 FROM knowledge_protection_projection")).fetchall())
+        self.assertEqual(calls, [("get", None)] * 4)
+
+    async def test_security_delayed_response_cannot_restore_released_projection(self):
+        async def delayed():
+            # A second consumer finishes while the first HTTP request is outstanding.
+            await store.sync(1)
+            return httpx.Response(200, json=self.protection_page("stale", self.projection_change()))
+
+        for initial in ("", "previous"):
+            if initial:
+                await self.db.execute("UPDATE knowledge_protection_checkpoint SET cursor=%s", (initial,))
+            pages = [delayed, self.protection_page("new", self.projection_change(), self.projection_change(release=True))]
+            store, calls = await self.projection_feed(pages)
+            with self.subTest(initial=initial), self.assertRaises(PermissionError):
+                await store.sync(1)
+            self.assertEqual(calls, [("get", initial or None), ("get", initial or None), ("ack", "new")])
+            self.assertEqual(await (await self.db.execute(
+                "SELECT cursor FROM knowledge_protection_checkpoint WHERE tenant=1"
+            )).fetchone(), ("new",))
+            self.assertFalse(await (await self.db.execute("SELECT 1 FROM knowledge_protection_projection")).fetchall())
+
+    async def test_security_empty_response_cannot_confirm_concurrent_page(self):
+        async def empty():
+            await store.sync(1)
+            return httpx.Response(200, json=self.protection_page(""))
+
+        store, calls = await self.projection_feed([empty, self.protection_page("new", self.projection_change())])
+        with self.assertRaises(PermissionError):
+            await store.sync(1)
+        self.assertEqual(calls, [("get", None), ("get", None), ("ack", "new")])
+
+    async def test_security_ack_waits_for_published_document(self):
+        store, calls = await self.projection_feed([
+            self.protection_page("active", self.projection_change()),
+            self.protection_page("active"), self.protection_page("active"),
+        ])
+        self.enterContext(patch.object(app.state, "settings", replace(
+            app.state.settings, security_enabled=True, security_url=store.security_url,
+        )))
+        self.enterContext(patch.object(app.state, "security_tokens", store.token_source))
+        await self.call(1, "POST", self.path, 201)
+        self.assertEqual(calls, [("get", None), ("get", "active")])
+        self.assertEqual(await (await self.db.execute(
+            "SELECT state,writer_open FROM pdf_generation"
+        )).fetchall(), [("active", False)])
+        await store.sync(1)
+        self.assertEqual(calls[-2:], [("get", "active"), ("ack", "active")])
+
+    async def test_release_during_index_write_prevents_publication(self):
+        async def release():
+            self.assertTrue(self.index)
+            return httpx.Response(200, json=self.protection_page("removed", self.projection_change(release=True)))
+
+        store, calls = await self.projection_feed([self.protection_page("active", self.projection_change()), release])
+        self.enterContext(patch.object(app.state, "settings", replace(
+            app.state.settings, security_enabled=True, security_url=store.security_url,
+        )))
+        self.enterContext(patch.object(app.state, "security_tokens", store.token_source))
+        await self.call(1, "POST", self.path, 403)
+        self.assertEqual(calls, [("get", None), ("get", "active")])
+        self.assertFalse(self.index)
+        self.assertFalse(await (await self.db.execute("SELECT 1 FROM knowledge_generation_protection")).fetchall())
+        self.assertEqual(await (await self.db.execute(
+            "SELECT state,parts,writer_open FROM pdf_generation"
+        )).fetchall(), [("failed", None, False)])
+
     async def seed_pdf_projection(self):
         await self.db.execute(Path("migrations/000003_security_protection_projection.sql").read_text())
         snapshot = snapshot_hash("Friday", False, PARSER_VERSION, NORMALIZATION_PROFILE)

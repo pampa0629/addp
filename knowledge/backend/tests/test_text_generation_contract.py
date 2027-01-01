@@ -135,7 +135,7 @@ class _Index:
 class _ProtectedAccess(_Access):
     def __init__(self, data=b"first line\n\nsecond line\n"):
         super().__init__(data)
-        self.protection = SimpleNamespace(enabled=True)
+        self.protection = SimpleNamespace(enabled=True, sync=AsyncMock())
         self.protect_actions = []
         self.last_protection_metadata = None
 
@@ -185,6 +185,7 @@ class TestTextGenerationContract(unittest.IsolatedAsyncioTestCase):
     async def test_projection_withdrawn_after_loading_blocks_single_search_and_text_citation(self):
         access = _ProtectedAccess()
         await self.service.link_text(access, self.doc, "text")
+        access.protection.sync.assert_awaited_once_with(self.doc.tenant)
         hits = await self.service.search(access, self.doc, "first", allowed_formats=("text",))
         for operation in ("search", "citation"):
             with self.subTest(operation=operation):
