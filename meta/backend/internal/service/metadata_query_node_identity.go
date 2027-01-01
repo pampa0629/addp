@@ -70,7 +70,11 @@ func resolveNodeIdentitySnapshot(tx *gorm.DB, tenantID uint, input authorization
 			childType = "prefix"
 		}
 		var nodes []models.MetaNode
-		if err := tx.Model(&models.MetaNode{}).Select("id,name,full_name").Where("tenant_id=? AND engine_id=? AND parent_node_id=? AND node_type=? AND name=? AND deleted_at IS NULL", tenantID, target.EngineID, parent, childType, segment.Name).Limit(2).Find(&nodes).Error; err != nil {
+		columns := "id,name,full_name"
+		if gitPath && childType == "ref" {
+			columns += ",attributes"
+		}
+		if err := tx.Model(&models.MetaNode{}).Select(columns).Where("tenant_id=? AND engine_id=? AND parent_node_id=? AND node_type=? AND name=? AND deleted_at IS NULL", tenantID, target.EngineID, parent, childType, segment.Name).Limit(2).Find(&nodes).Error; err != nil {
 			return nil, 0, err
 		}
 		if len(nodes) == 0 {
@@ -84,6 +88,13 @@ func resolveNodeIdentitySnapshot(tx *gorm.DB, tenantID uint, input authorization
 		}
 		if len(nodes) != 1 || nodes[0].FullName != expected {
 			return nil, 0, errors.New("ambiguous node identity")
+		}
+		// A display name cannot prove whether this is a branch, tag or commit.
+		if gitPath && childType == "ref" {
+			actual, ok := resourcetree.CatalogPathFromAttributes(nodes[0].Attributes)
+			if !ok || actual.EngineID != target.EngineID || !slices.Equal(actual.Segments, prefix.Segments) {
+				return result, 0, nil
+			}
 		}
 		parent = nodes[0].ID
 		if childType == "dir" || childType == "prefix" || childType == "bucket" {

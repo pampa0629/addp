@@ -11,6 +11,7 @@ import (
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/metaitem"
 	"github.com/addp/meta/internal/models"
+	metaRepo "github.com/addp/meta/internal/repository"
 	"github.com/addp/meta/internal/scanflow"
 	"github.com/addp/meta/internal/scanresource"
 )
@@ -64,6 +65,13 @@ func (s *FilesystemCatalogRuntime) prepareFileScanWithCatalogPaths(ctx context.C
 		}
 		if _, found := plan.catalogDirectories[key]; found {
 			return key, nil
+		}
+		// Meta currently persists one ref per display path. Reject a collision
+		// before writing either subtree, independent of provider listing order.
+		if resource.EngineType == "git" && len(catalogPath.Segments) > 1 && catalogPath.Segments[len(catalogPath.Segments)-1].Term == "ref" {
+			if previous := plan.directories[path]; previous != nil && previous.key != key {
+				return "", metaRepo.ErrConflictingGitRef
+			}
 		}
 		visiting[key] = true
 		defer delete(visiting, key)

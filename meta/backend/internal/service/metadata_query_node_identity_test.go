@@ -47,6 +47,13 @@ func TestResolveGitNodeIdentity(t *testing.T) {
 			t.Fatalf("Git node %s: %+v %v", path.StringPath(), fact, err)
 		}
 	}
+	tag := gitplugin.RefPath(engine, []string{"pampa0629"}, "gischain", gitplugin.KindTag, "main")
+	for _, other := range []plugin.EngineCatalogPath{tag, gitplugin.DirectoryPath(tag, "docs")} {
+		fact, err := svc.ResolveNodeIdentity(t.Context(), tenant, authorizationfacts.NodeIdentityQuery{Target: other})
+		if err != nil || fact.Exists {
+			t.Fatalf("branch proved a tag %v: %+v %v", other, fact, err)
+		}
+	}
 	page, err := svc.QueryNodeIdentities(t.Context(), tenant, authorizationfacts.NodeIdentityOwnerPageQuery{NodeIdentityPageQuery: authorizationfacts.NodeIdentityPageQuery{Target: rootPath, Page: 1, PageSize: 100}})
 	if err != nil || page.Total != 1 || len(page.Nodes) != 1 || page.Nodes[0].Target.StringPath() != namespacePath.StringPath() {
 		t.Fatalf("Git root children: %+v %v", page, err)
