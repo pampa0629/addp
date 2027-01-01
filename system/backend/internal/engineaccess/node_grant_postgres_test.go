@@ -15,6 +15,8 @@ import (
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/dataitem/authorizationfacts/factstest"
 	"github.com/addp/common/engine/plugin"
+	gitplugin "github.com/addp/common/engine/plugins/git"
+	"github.com/addp/system/internal/iam"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -31,7 +33,7 @@ func (f nodeIdentityPageReaderFunc) QueryNodeIdentities(c context.Context, t uin
 	return f(c, t, q)
 }
 
-func exercisePersistentNodeGrants(t *testing.T, db *gorm.DB, service *Service, operator Actor, base plugin.EngineCatalogPath, newUser func(*testing.T, time.Duration) (userProvenance, time.Time)) {
+func exercisePersistentNodeGrants(t *testing.T, db *gorm.DB, service *Service, operator Actor, base plugin.EngineCatalogPath, roles *iam.TenantRoleService, adminID int64, newUser func(*testing.T, time.Duration) (userProvenance, time.Time)) {
 	useEngine := func(t *testing.T, kind string) Actor {
 		t.Helper()
 		actor := operator
@@ -282,6 +284,124 @@ func exercisePersistentNodeGrants(t *testing.T, db *gorm.DB, service *Service, o
 		service.WithNodeIdentityPageReader(nil)
 		service.WithNodeIdentityReader(nil)
 	}
+	t.Run("Git repository grant covers only its live files", func(t *testing.T) {
+		actor := useEngine(t, "git")
+		ctx := t.Context()
+		user, _ := newUser(t, time.Hour)
+		repo := NewRepository(db)
+		ns := []string{"group", "team"}
+		scope := gitplugin.RepositoryPath(base.EngineID, ns, "project")
+		ref := gitplugin.RefPath(base.EngineID, ns, "project", gitplugin.KindBranch, "feature/api")
+		readme := gitplugin.FilePath(ref, "README.md")
+		role, err := roles.CreateRole(ctx, iam.CreateTenantRoleInput{TenantID: actor.TenantID, RoleKey: "custom.git_reader", Name: "Git preview reader",
+			PermissionKeys: []string{ManagerPreviewReadPermission, "manager.content.read"}, ActorPrincipalID: adminID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := roles.CreateAssignments(ctx, iam.CreateTenantRoleAssignmentsInput{TenantID: actor.TenantID, MembershipID: user.MembershipID,
+			RoleIDs: []int64{role.ID}, ActorPrincipalID: adminID, Reason: "Git reader without grant management"}); err != nil {
+			t.Fatal(err)
+		}
+		credential := metadataFixtureUserToken(t, db, user)
+		gitService := NewService(repo, service.catalogEligible)
+		session := authenticatedManagerReadRequest(ctx, gitService, credential)
+		identity, ok := iam.AuthenticatedRequestIdentity(session, credential)
+		if !ok || !shared.HasContextPermissions(identity, ManagerPreviewReadPermission, "manager.content.read") ||
+			shared.HasContextPermissions(identity, "system.engine_access_grant.create") {
+			t.Fatal("expected an ordinary Manager reader")
+		}
+		files := map[string]*authorizationfacts.AuthorizationFacts{}
+		gitService.WithAuthorizationFactsReader(bindingFactsReaderFunc(func(_ context.Context, tenant uint, fp string) (*authorizationfacts.AuthorizationFacts, error) {
+			if int64(tenant) != actor.TenantID || files[fp] == nil {
+				return nil, commonapi.ErrNotFound
+			}
+			return files[fp], nil
+		}))
+		gitService.WithNodeIdentityReader(nodeIdentityReaderFunc(func(_ context.Context, tenant uint, q authorizationfacts.NodeIdentityQuery) (*authorizationfacts.NodeIdentity, error) {
+			if int64(tenant) != actor.TenantID || !reflect.DeepEqual(q.Target, scope) {
+				t.Fatal("unexpected Git node proof")
+			}
+			return &authorizationfacts.NodeIdentity{TenantID: tenant, Target: q.Target, Exists: true}, nil
+		}))
+		read := func(path plugin.EngineCatalogPath, want bool) {
+			t.Helper()
+			facts := gitFileFacts(t, path)
+			files[facts.ItemFingerprint] = facts
+			if reflect.DeepEqual(path, readme) {
+				query := shared.SourceNavigationCheckRequest{Targets: []plugin.EngineCatalogPath{gitplugin.RootPath(base.EngineID)}}
+				tree, err := gitService.CheckManagerNavigation(ctx, credential, query)
+				if err != nil || !tree.MatchesNavigation(query) || tree.Targets[0].Visible != want {
+					t.Fatalf("Git root visibility want %t, got %+v err=%v", want, tree, err)
+				}
+			}
+			result, err := gitService.ObserveCurrentSourceRead(session, credential, SourceReadCheckRequest{Targets: []plugin.EngineCatalogPath{path}})
+			if want && (err != nil || result == nil) || !want && (!errors.Is(err, commonapi.ErrForbidden) || result != nil) {
+				t.Fatalf("Git %v preview want %t, got %+v err=%v", path, want, result, err)
+			}
+		}
+		read(readme, false)
+		recursive := true
+		command := CreateIndependentGrantInput{Actor: actor, EngineID: int64(base.EngineID), RequestID: uuid.New(), CatalogPath: scope, NodeRecursive: &recursive,
+			RecipientType: "user", RecipientID: user.PrincipalID, Action: shared.SourceAccessRead, ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: "Git repository scope"}
+		grant, err := gitService.CreateIndependentGrant(ctx, command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read(readme, true)
+		read(gitplugin.FilePath(ref, "docs/new.md"), true)
+		read(gitplugin.FilePath(gitplugin.RefPath(base.EngineID, ns, "other", gitplugin.KindBranch, "feature/api"), "README.md"), false)
+		if _, err := gitService.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: command.EngineID, RequestID: grant.RequestID, Reason: "Withdraw repository access"}); err != nil {
+			t.Fatal(err)
+		}
+		read(readme, false)
+		checkExpiry := func(input CreateIndependentGrantInput) {
+			t.Helper()
+			expiry := testDatabaseClock(t, db)().Add(3 * time.Second)
+			input.RequestID, input.ExpiryMode, input.ExpiresAt = uuid.New(), shared.SharingExpiryAtTime, &expiry
+			if _, err := gitService.CreateIndependentGrant(ctx, input); err != nil {
+				t.Fatal(err)
+			}
+			read(readme, true)
+			waitForSourceGrantExpiry(t, ctx, db, expiry)
+			read(readme, false)
+			var revoked int64
+			if err := db.Table("system.engine_access_grant_revocations").Where("request_id=?", input.RequestID).Count(&revoked).Error; err != nil || revoked != 0 {
+				t.Fatalf("Git expiry created a revocation: %d err=%v", revoked, err)
+			}
+		}
+		checkExpiry(command)
+
+		// The same runtime file check must also admit a precise Grant without
+		// giving the recipient access to another file in the repository.
+		binding, err := authorizationfacts.NativeCandidateBinding(readme)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gitService.WithIndependentTargetVerifier(independentVerifierFunc(func(c context.Context, tenant int64, path plugin.EngineCatalogPath) (int64, error) {
+			if tenant != actor.TenantID || !reflect.DeepEqual(path, readme) {
+				return 0, commonapi.ErrBadRequest
+			}
+			engine, err := repo.engine(c, tenant, int64(base.EngineID), false)
+			if err != nil {
+				return 0, err
+			}
+			return engine.Version, nil
+		}))
+		command.RequestID = uuid.New()
+		command.NodeRecursive, command.CatalogPath = nil, readme
+		command.ItemFingerprint, command.ExpectedBoundaryHash = binding.ItemFingerprint, binding.BoundaryHash
+		exact, err := gitService.CreateIndependentGrant(ctx, command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read(readme, true)
+		read(gitplugin.FilePath(ref, "docs/new.md"), false)
+		if _, err := gitService.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: command.EngineID, RequestID: exact.RequestID, Reason: "Withdraw Git file access"}); err != nil {
+			t.Fatal(err)
+		}
+		read(readme, false)
+		checkExpiry(command)
+	})
 	t.Run("persistent PG node grants use current item facts and independent sources", func(t *testing.T) { namespaceScope(t, "postgresql", "schema") })
 	for _, kind := range []string{"gaussdb", "highgo", "opengauss", "oracle", "dameng"} {
 		t.Run(kind+" catalog node grant", func(t *testing.T) { namespaceScope(t, kind, "schema") })

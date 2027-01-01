@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/addp/common/client"
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/dataitem/authorizationfacts/factstest"
 	"github.com/addp/common/engine/plugin"
+	gitplugin "github.com/addp/common/engine/plugins/git"
 	"gorm.io/gorm"
 )
 
@@ -260,5 +262,42 @@ func TestAuthorizationFactsClientValidationBoundary(t *testing.T) {
 				t.Fatal("invalid batch returned a partial result", err)
 			}
 		})
+	}
+}
+
+func gitFileFacts(t *testing.T, path plugin.EngineCatalogPath) *authorizationfacts.AuthorizationFacts {
+	t.Helper()
+	binding, err := authorizationfacts.NativeCandidateBinding(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &authorizationfacts.AuthorizationFacts{SchemaVersion: authorizationfacts.AuthorizationFactsSchemaV1,
+		EngineID: path.EngineID, ItemType: "file", FullName: path.StringPath(), ItemFingerprint: binding.ItemFingerprint, ObservedAt: time.Now().UTC(),
+		BasisState: authorizationfacts.AuthorizationBasisComplete, BoundaryHash: &binding.BoundaryHash,
+		Boundary: &authorizationfacts.AuthorizationBoundary{Layout: "single", NativeTarget: path}}
+}
+
+func TestGitMetadataBindingPreservesRepositoryAndRefIdentity(t *testing.T) {
+	db := productionBindingDB(t)
+	ns := []string{"group", "team"}
+	file := func(kind string) plugin.EngineCatalogPath {
+		return gitplugin.FilePath(gitplugin.RefPath(2, ns, "repo", kind, "feature/api"), "docs/README.md")
+	}
+	tag, branch := file(gitplugin.KindTag), file(gitplugin.KindBranch)
+	facts := gitFileFacts(t, tag)
+	service := NewService(NewRepository(db), nil).WithAuthorizationFactsReader(bindingFactsReaderFunc(func(_ context.Context, tenant uint, fp string) (*authorizationfacts.AuthorizationFacts, error) {
+		if tenant != 7 || fp != facts.ItemFingerprint {
+			t.Fatal("unexpected Meta query")
+		}
+		return facts, nil
+	}))
+	for _, kind := range []string{"git", "minio", "nfs"} {
+		if err := db.Exec("UPDATE system.engines SET engine_type=? WHERE id=2", kind).Error; err != nil {
+			t.Fatal(err)
+		}
+		bindings, err := service.resolveMetadataBindings(t.Context(), 7, []plugin.EngineCatalogPath{tag, branch})
+		if err != nil || len(bindings) != 2 || (bindings[0].ItemFingerprint != "") != (kind == "git") || bindings[1].ItemFingerprint != "" {
+			t.Fatalf("Git metadata proof on %s: %+v err=%v", kind, bindings, err)
+		}
 	}
 }
