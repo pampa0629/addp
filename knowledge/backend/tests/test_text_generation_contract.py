@@ -108,6 +108,9 @@ class _Access:
     async def text_format(self, doc):
         return "text"
 
+    async def lock_publication(self, db, doc):
+        await self.require_library(doc, "index")
+
     async def require_library(self, doc, operation):
         if self.library_revoked:
             raise PermissionError("library revoked")
