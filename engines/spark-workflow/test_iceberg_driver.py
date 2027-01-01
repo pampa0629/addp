@@ -138,20 +138,6 @@ class IcebergDriverTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 _projection(self.metadata, self.lease)
 
-    def test_decimal_null_filter_is_safe_but_value_comparison_is_not(self):
-        frame, column = Mock(), Mock()
-        decimal = dict(self.station, type='decimal', decimal={'precision': 19, 'scale': 2})
-        null_filter = dict(self.lease, filter={'groups': [dict(field=decimal, terms=[dict(op='is_null')])]})
-        with patch('pyspark.sql.functions.lit'):
-            _filtered_frame(frame, self.metadata, null_filter, column)
-        column.return_value.isNull.assert_called_once_with()
-        frame.filter.assert_called_once()
-        frame.reset_mock(); column.reset_mock()
-        bad = dict(self.lease, filter={'groups': [dict(field=decimal, terms=[dict(op='eq', value=dict(type='decimal', text='0'))])]})
-        with self.assertRaises(ValueError):
-            _filtered_frame(frame, self.metadata, bad, column)
-        frame.filter.assert_not_called()
-
     def test_date_null_filter_is_safe_and_uses_frozen_identity(self):
         frame, column = Mock(), Mock()
         date = dict(self.station, field_id=4, name='day', type='date')
@@ -163,15 +149,41 @@ class IcebergDriverTest(unittest.TestCase):
         frame.filter.assert_called_once()
 
     def test_decimal_null_filter_is_safe_but_value_comparison_is_not(self):
+        amount = native(4, 'amount', 'DECIMAL')
+        amount.type.return_value.precision.return_value = 19
+        amount.type.return_value.scale.return_value = 2
+        self.columns.return_value.append(amount)
+        field = dict(self.station, field_id=4, name='amount', type='decimal',
+                     decimal={'precision': 19, 'scale': 2})
+
+        def filtered(term, frozen=field):
+            group = dict(field=frozen, terms=[term])
+            return dict(self.lease, filter={'groups': [group]})
+
+        for op, method in (('is_null', 'isNull'), ('not_null', 'isNotNull')):
+            with self.subTest(op=op):
+                frame, column = Mock(), Mock()
+                with patch('pyspark.sql.functions.lit') as lit:
+                    _, applied = _filtered_frame(frame, self.metadata, filtered(dict(op=op)), column)
+                column.assert_called_once_with('amount')
+                predicate = getattr(column.return_value, method)
+                predicate.assert_called_once_with()
+                frame.filter.assert_called_once_with(predicate.return_value)
+                lit.assert_not_called()
+                self.assertEqual(applied, [{'field_id': 4, 'ops': [op]}])
+
         frame, column = Mock(), Mock()
-        decimal = dict(self.station, type='decimal', decimal={'precision': 19, 'scale': 2})
-        null_filter = dict(self.lease, filter={'groups': [dict(field=decimal, terms=[dict(op='is_null')])]})
-        with patch('pyspark.sql.functions.lit'):
-            _filtered_frame(frame, self.metadata, null_filter, column)
-        column.return_value.isNull.assert_called_once_with()
-        frame.filter.assert_called_once()
-        frame.reset_mock(); column.reset_mock()
-        bad = dict(self.lease, filter={'groups': [dict(field=decimal, terms=[dict(op='eq', value=dict(type='decimal', text='0'))])]})
-        with self.assertRaises(ValueError):
-            _filtered_frame(frame, self.metadata, bad, column)
+        comparison = filtered(dict(op='eq', value=dict(type='decimal', text='0')))
+        with self.assertRaisesRegex(ValueError, 'unsupported Iceberg filter type'):
+            _filtered_frame(frame, self.metadata, comparison, column)
         frame.filter.assert_not_called()
+
+        for change in (dict(field_id=1, name='old.site'), dict(decimal={'precision': 20, 'scale': 2}),
+                       dict(decimal={'precision': 19, 'scale': 3})):
+            with self.subTest(change=change):
+                column = Mock()
+                stale = filtered(dict(op='is_null'), dict(field, **change))
+                with self.assertRaisesRegex(ValueError, 'Iceberg field changed'):
+                    _filtered_frame(frame, self.metadata, stale, column)
+                column.assert_not_called()
+                frame.filter.assert_not_called()
