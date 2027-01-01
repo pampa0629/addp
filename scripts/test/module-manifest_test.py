@@ -52,6 +52,8 @@ class FrontendModuleManifestTest(unittest.TestCase):
         self.assertIn("--repair-shell", repair)
         self.assertIn("--help", repair)
         self.assertIn("exec nohup npm run dev", repair)
+        self.assertIn('source "${SCRIPT_DIR}/ports.sh"', repair)
+        self.assertIn('addp_dev_apply_endpoints', repair)
         self.assertNotIn("stop.sh", repair)
 
 
