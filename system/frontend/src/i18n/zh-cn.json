@@ -41,6 +41,7 @@
       "empty": "暂无格式插件",
       "search": "搜索格式、插件或版本",
       "summary": "共 {total} 条格式插件记录",
+      "unifiedSummary": "共匹配 {total} 条格式记录",
       "builtinTitle": "内置格式",
       "builtinHint": "由 ADDP 核心直接识别和读取，不依赖可独立启停的 Runtime。能力随 ADDP 版本发布。",
       "systemPluginTitle": "系统格式插件",
