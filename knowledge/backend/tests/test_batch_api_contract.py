@@ -2,7 +2,8 @@ import unittest
 from uuid import UUID
 
 from batch_ingest import BatchSource, build_batch_plan
-from main import BatchSourceInput, _batch_record_from_row
+from main import BatchSourceInput
+from batch_store import batch_record_from_row
 
 
 class TestBatchApiContract(unittest.TestCase):
@@ -30,7 +31,7 @@ class TestBatchApiContract(unittest.TestCase):
             None,
             None,
         )
-        record = _batch_record_from_row(row, tenant=1, library=9)
+        record = batch_record_from_row(row, tenant=1, library=9)
         self.assertEqual(record.batch, batch)
         self.assertEqual(record.to_payload()["state"], "planned")
 
@@ -47,7 +48,7 @@ class TestBatchApiContract(unittest.TestCase):
             None,
         )
         with self.assertRaises(ValueError):
-            _batch_record_from_row(row, tenant=1, library=10)
+            batch_record_from_row(row, tenant=1, library=10)
 
 
 if __name__ == "__main__":

@@ -116,6 +116,8 @@
     "batchSkipped": "Skipped existing or duplicate item",
     "batchInvalid": "Skipped invalid source",
     "batchStopped": "Not submitted",
+    "batchRetryItem": "Retry this document",
+    "batchResume": "Resume linking ({count})",
     "batchLinked": "Linked",
     "batchFailed": "Failed",
     "batchUnknown": "Unconfirmed. Refresh the document list.",

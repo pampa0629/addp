@@ -1,20 +1,24 @@
 """Exercise real HTTP handlers and owner tables against disposable PostgreSQL."""
 
+import asyncio
 import json
 import os
 import secrets
 import sys
 import unittest
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import quote
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import psycopg
 from access import RequestAccess, pdf_target
 from authorization_permissions_generated import PERMISSION_KEYS
+from batch_store import BatchStore
+from batch_worker import BatchWorkerConflict
 from flow import Document, Knowledge
 from main import app
 from migrations import migrate_database
@@ -552,6 +556,96 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                         for n in items],
         })
         return response.json()["batch"]
+
+    async def test_batch_claim_is_atomic_and_retry_does_not_replay_success(self):
+        batch = UUID(await self.create_test_batch(7, 8))
+        store = BatchStore(self.db, self.tenant, int(self.library.split("/")[-1]))
+        other_db = await psycopg.AsyncConnection.connect(os.environ["KNOWLEDGE_DSN"], autocommit=True)
+        self.addAsyncCleanup(other_db.close)
+        other = BatchStore(other_db, store.tenant, store.library)
+        plan = await store.get(batch)
+        first, second = (entry.idempotency_key for entry in plan.plan.entries)
+        attempts = await asyncio.gather(
+            store.claim(plan, first), other.claim(plan, first), return_exceptions=True,
+        )
+        self.assertEqual(sum(isinstance(result, BatchWorkerConflict) for result in attempts), 1)
+        claim = next(result for result in attempts if not isinstance(result, Exception))
+        await other.complete(claim, "succeeded", remote_write_state="confirmed")
+        # A stale caller must use the latest locked states, never its old snapshot.
+        next_claim = await store.claim(plan, second)
+        failed = await other.complete(next_claim, "failed", remote_write_state="confirmed")
+        self.assertEqual(failed.state, "partial_failed")
+        self.assertEqual(failed.item_states, {first: "succeeded", second: "failed"})
+        replay = await store.complete(next_claim, "failed", remote_write_state="confirmed")
+        self.assertEqual(replay, failed)
+        with self.assertRaises(BatchWorkerConflict):
+            await other.complete(next_claim, "succeeded", remote_write_state="confirmed")
+
+        child, duplicate = await asyncio.gather(store.retry(failed), other.retry(failed))
+        self.assertEqual(child.batch, duplicate.batch)
+        self.assertNotEqual(child.batch, batch)
+        self.assertEqual(child.item_states, {second: "pending"})
+        await store.claim(child, second)
+        self.assertEqual((await other.retry(failed)).item_states, {second: "building"})
+        self.assertEqual(await store.get(batch), failed)
+        self.assertEqual(self.reads, 0)
+
+    async def test_cancel_during_batch_item_keeps_uncertainty_and_stops_dispatch(self):
+        batch = UUID(await self.create_test_batch(7, 8))
+        store = BatchStore(self.db, self.tenant, int(self.library.split("/")[-1]))
+        initial = await store.get(batch)
+        first, second = (entry.idempotency_key for entry in initial.plan.entries)
+        claim = await store.claim(initial, first)
+        path = self.library + "/batches/" + str(batch)
+        result = (await self.call(1, "POST", path + "/cancel", 200)).json()
+        self.assertEqual(result["item_states"], {first: "building", second: "canceled"})
+        self.assertTrue(result["unknown_remote_writes"])
+        self.assertTrue(result["cancel_requested"])
+        with self.assertRaises(BatchWorkerConflict):
+            await store.claim(initial, second)
+        before_completion = await store.get(batch)
+        with self.assertRaises(BatchWorkerConflict):
+            await store.settle_reconciled(before_completion)
+        late = await store.complete(claim, "succeeded", remote_write_state="confirmed")
+        self.assertEqual(late.state, "running")
+        self.assertTrue(late.cancel_requested)
+        self.assertTrue(late.unknown_remote_writes)
+        self.assertEqual(late.item_states, {first: "succeeded", second: "canceled"})
+        self.assertEqual((await self.call(1, "GET", path, 200)).json(), late.to_payload())
+        with self.assertRaises(BatchWorkerConflict):
+            await store.retry(late)
+        with self.assertRaises(BatchWorkerConflict):
+            await store.settle_reconciled(before_completion)
+        settled = await store.settle_reconciled(late)
+        self.assertEqual(settled.state, "canceled")
+        self.assertFalse(settled.unknown_remote_writes)
+        await self.call(1, "POST", path + "/cancel", 409)
+        self.assertEqual(self.reads, 0)
+
+    async def test_batch_store_checks_scope_plan_and_unknown_write_barrier(self):
+        batch = UUID(await self.create_test_batch(7, 8))
+        store = BatchStore(self.db, self.tenant, int(self.library.split("/")[-1]))
+        initial = await store.get(batch)
+        first, second = (entry.idempotency_key for entry in initial.plan.entries)
+        for tenant, library in [(2, store.library), (store.tenant, store.library + 1)]:
+            foreign = BatchStore(self.db, tenant, library)
+            with self.assertRaises(PermissionError):
+                await foreign.get(batch)
+            with self.assertRaises(PermissionError):
+                await foreign.create(initial.plan)
+            with self.assertRaises(PermissionError):
+                await foreign.claim(initial, first)
+        different = await store.get(UUID(await self.create_test_batch(7)))
+        with self.assertRaises(PermissionError):
+            await store.claim(replace(initial, batch=different.batch), first)
+        claim = await store.claim(initial, first)
+        uncertain = await store.complete(claim, "failed", remote_write_state="unknown")
+        self.assertTrue(uncertain.unknown_remote_writes)
+        with self.assertRaises(BatchWorkerConflict):
+            await store.claim(initial, second)
+        with self.assertRaises(BatchWorkerConflict):
+            await store.retry(uncertain)
+        self.assertEqual(self.reads, 0)
 
     async def test_batch_plan_filters_hidden_items_without_leaking_partial_plans(self):
         await self.call(1, "PUT", self.library + "/readers/2", 204)

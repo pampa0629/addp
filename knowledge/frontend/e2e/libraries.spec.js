@@ -438,6 +438,11 @@ test('batch link confirms exact targets, previews on demand and continues past i
   expect(state.sourceRequests.map(request => request.body.item_id)).toEqual(['7'])
   expect(requests).toEqual([['POST', current + '7'], ['POST', current + '9/text-link']])
   await expect.poll(() => state.calls.filter(call => call.endsWith('/2/documents')).length).toBe(2)
+  await button(review, '重试此文档').click()
+  await expect(review.getByText('关联成功')).toHaveCount(2)
+  await expect(button(review, '重试此文档')).toHaveCount(0)
+  await expect(button(review, '申请原件读取权限')).toHaveCount(0)
+  expect(requests).toEqual([['POST', current + '7'], ['POST', current + '9/text-link'], ['POST', current + '7']])
   await button(review, '关闭结果').click()
   await expect(button(page, '选择文档')).toBeEnabled()
   expect(state.unexpected).toEqual([])
@@ -468,6 +473,8 @@ test('batch link stops on library denial and never issues the remaining links', 
   await expect(review.getByText('未提交')).toBeVisible()
   await expect(review.getByText(/操作未获授权/)).toBeVisible()
   await expect(button(review, '申请原件读取权限')).toHaveCount(0)
+  await expect(button(review, '重试此文档')).toHaveCount(0)
+  await expect(button(review, '继续关联（1）')).toHaveCount(0)
   expect(requests).toEqual([root + '/2/engines/4/items/9/text-link'])
   expect(state.unexpected).toEqual([])
 })
@@ -479,6 +486,7 @@ test('batch link across engines stops after the in-flight document without retry
   await page.route('**' + root + '/2/engines/**', route => {
     requests.push(new URL(route.request().url()).pathname)
     if (requests.length === 1) return route.fulfill({ status: 201, json: { generation: revision } })
+    if (requests.length === 3) return route.fulfill({ status: 201, json: { generation: textRevision } })
     return pending.resolve(route)
   })
   const review = await reviewDocuments(page, ['manual.pdf', 'nfs.pdf', 'manual.md'])
@@ -490,6 +498,29 @@ test('batch link across engines stops after the in-flight document without retry
   await expect(review.getByText(/已有索引或正在处理/)).toBeVisible()
   await expect(review.getByText('未提交')).toBeVisible()
   expect(requests).toEqual([root + '/2/engines/4/items/7', root + '/2/engines/6/items/27'])
+  await expect(button(review, '重试此文档')).toHaveCount(0)
+  await button(review, '继续关联（1）').click()
+  await expect(review.getByText('关联成功')).toHaveCount(2)
+  await expect(button(review, '继续关联（1）')).toHaveCount(0)
+  expect(requests).toEqual([
+    root + '/2/engines/4/items/7', root + '/2/engines/6/items/27', root + '/2/engines/4/items/9/text-link'
+  ])
+  expect(state.unexpected).toEqual([])
+})
+
+test('batch link never retries an unconfirmed delivery', async ({ page }) => {
+  const state = await visit(page, [read, meta, 'knowledge.library.update'])
+  let calls = 0
+  await page.route('**' + root + '/2/engines/**', route => {
+    calls++
+    return route.abort()
+  })
+  const review = await reviewDocuments(page, ['manual.pdf'])
+  await button(review, '确认关联（1）').click()
+  await expect(review.getByText('结果未确认，请刷新文档列表')).toBeVisible()
+  await expect(button(review, '重试此文档')).toHaveCount(0)
+  await expect(button(review, '继续关联（1）')).toHaveCount(0)
+  expect(calls).toBe(1)
   expect(state.unexpected).toEqual([])
 })
 

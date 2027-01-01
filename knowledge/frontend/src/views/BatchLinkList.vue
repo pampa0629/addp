@@ -14,6 +14,9 @@
             <small>{{ row.item.display.engine_name }} · {{ row.item.display.path }}</small>
           </div>
           <el-button v-if="!started" text @click="emit('preview', row.item.raw.node)">{{ t('knowledge.preview') }}</el-button>
+          <el-button v-if="!running && !blocked && row.retryable" text type="primary" @click="retry(row)">
+            {{ t('knowledge.batchRetryItem') }}
+          </el-button>
           <el-tag :type="row.error ? 'danger' : row.status === 'batchLinked' ? 'success' : 'info'">
             {{ t('knowledge.' + row.status) }}
           </el-tag>
@@ -27,6 +30,9 @@
       <el-button v-if="running" :disabled="stopping" @click="stopping = true">{{ t('knowledge.stopBatch') }}</el-button>
       <template v-else>
         <el-button @click="emit('close')">{{ t(started ? 'knowledge.closeBatch' : 'knowledge.cancel') }}</el-button>
+        <el-button v-if="!blocked && remaining.length" type="primary" @click="resume">
+          {{ t('knowledge.batchResume', { count: remaining.length }) }}
+        </el-button>
         <el-button v-if="!started" type="primary" :disabled="done === rows.length" @click="start">
           {{ t('knowledge.confirmBatch', { count: rows.length - done }) }}
         </el-button>
@@ -52,7 +58,7 @@ const props = defineProps({
 const emit = defineEmits(['preview', 'finished', 'close'])
 const { t } = useI18n()
 const scope = createLatestRequestScope()
-const started = ref(false), running = ref(false), stopping = ref(false)
+const started = ref(false), running = ref(false), stopping = ref(false), blocked = ref(false)
 
 // Freeze the reviewed targets. The visible list may be filtered or paginated;
 // the server still checks every new link, including conflicts and current grants.
@@ -71,29 +77,51 @@ const rows = ref(props.selections.map(item => {
 }))
 const done = computed(() => rows.value.filter(row => !['batchWaiting', 'status_building'].includes(row.status)).length)
 
-async function start() {
+const remaining = computed(() => rows.value.filter(row => row.status === 'batchStopped'))
+
+function start() {
   if (started.value) return
-  started.value = running.value = true
+  started.value = true
+  return dispatch(rows.value.filter(row => row.status === 'batchWaiting'))
+}
+
+function resume() {
+  return dispatch(remaining.value)
+}
+
+function retry(row) {
+  if (row.retryable) return dispatch([row])
+}
+
+async function dispatch(targets) {
+  if (running.value || blocked.value || props.library !== library || !targets.length) return
+  running.value = true
+  stopping.value = false
+  for (const row of targets) row.status = 'batchWaiting'
   const ticket = scope.invalidate()
-  for (const row of rows.value) {
+  for (const row of targets) {
     if (!scope.current(ticket) || props.library !== library) return
-    if (row.status !== 'batchWaiting') continue
     if (stopping.value) {
       row.status = 'batchStopped'
       continue
     }
+    row.retryable = false
     row.status = 'status_building'
     try {
       const { format } = documentCapabilityFacts(row.item.raw.node)
       const result = await scope.request(options => linkDocument(row.path, format, options))
       if (!scope.current(ticket)) return
+      row.error = ''
       row.status = result?.generation ? 'batchLinked' : 'batchUnknown'
     } catch (error) {
       if (!scope.current(ticket)) return
       row.error = knowledgeActionMessage(error)
       const status = error?.response?.status
       row.status = status ? 'batchFailed' : 'batchUnknown'
-      if (status === 401 || (status === 403 && row.error !== 'sourceAuthorizationRequired')) stopping.value = true
+      // Only a typed per-source denial permits a user-initiated retry.
+      // A timeout or missing receipt cannot establish whether the write finished.
+      row.retryable = status === 403 && row.error === 'sourceAuthorizationRequired'
+      if (status === 401 || (status === 403 && !row.retryable)) blocked.value = stopping.value = true
     }
   }
   running.value = false
