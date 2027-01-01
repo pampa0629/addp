@@ -82,6 +82,9 @@ func CatalogFullName(model plugin.EngineCatalogModelSpec, path plugin.EngineCata
 	if len(path.Segments) == 1 {
 		return "", nil
 	}
+	if CatalogPathHasProviderSpecificSegments(path) {
+		return path.StoragePath(), nil
+	}
 	names := make([]string, 0, len(path.Segments)-1)
 	for _, segment := range path.Segments[1:] {
 		names = append(names, segment.Name)
@@ -119,6 +122,13 @@ func (r *ResourceLocator) FullNameForEngine(engineType string) (string, error) {
 	provider, ok := p.(plugin.EngineCatalogModelProvider)
 	if !ok {
 		return "", fmt.Errorf("engine %s has no catalog model", engineType)
+	}
+	if engineType == "git" && r.CatalogPath != nil {
+		path, err := EngineCatalogPathFromLocator(provider.EngineCatalogModel(), r)
+		if err != nil {
+			return "", err
+		}
+		return CatalogFullName(provider.EngineCatalogModel(), path)
 	}
 	// This is a lookup candidate. Native path admission and item identity checks
 	// remain at the consumer, including config checks on unsupported leaf kinds.

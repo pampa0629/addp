@@ -7,6 +7,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
 	gitplugin "github.com/addp/common/engine/plugins/git"
 	"github.com/addp/common/models"
@@ -15,6 +16,7 @@ import (
 )
 
 func TestCatalogNodeScopesForwardMigrationAgainstPostgres(t *testing.T) {
+	t.Run("Git ref identity", testGitRefIdentityMigration)
 	testAuthorizationFactsMigration(t, "000312_business_node_profiles.up.sql", 312, 0, func(db *sql.DB) func() {
 		owner, tenant := seedInitializedMigrationTenant(t, db, "business-nodes", "Business nodes")
 		type grantActor struct {
@@ -243,4 +245,63 @@ func assertNodeCoverage(t *testing.T, db *sql.DB, scope, target plugin.EngineCat
 	if err := db.QueryRow("SELECT system.source_node_covers($1::jsonb,$2,$3::jsonb)", string(path), recursive, string(leaf)).Scan(&covered); err != nil || covered != want {
 		t.Fatalf("scope %v recursive=%t target %v: got %t, want %t, err=%v", scope, recursive, target, covered, want, err)
 	}
+}
+
+func testGitRefIdentityMigration(t *testing.T) {
+	testAuthorizationFactsMigration(t, "000375_git_ref_identity.up.sql", 375, 0, func(db *sql.DB) func() {
+		owner, tenant := seedInitializedMigrationTenant(t, db, "git-ref", "Git ref")
+		var id uint
+		if err := db.QueryRow(`INSERT INTO system.engines(tenant_id,name,engine_type,connection_info,identity_key,lifecycle_state,is_builtin) VALUES($1,'Git fixture','git','{}','{"host":"fixture.invalid"}','active',false) RETURNING id`, tenant).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		target := func(kind, name string) authorizationfacts.Binding {
+			b, err := authorizationfacts.NativeCandidateBinding(gitplugin.FilePath(gitplugin.RefPath(id, []string{"team"}, "repo", kind, name), "doc/seed.md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return b
+		}
+		issue := func(request uuid.UUID, b authorizationfacts.Binding) error {
+			raw, err := json.Marshal(b.NativeTarget)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = db.Exec(`INSERT INTO system.engine_access_grants(request_id,approval_mode,tenant_id,engine_id,catalog_path,item_fingerprint,boundary_hash,recipient_type,recipient_id,action,expiry_mode,operator_principal_id,operator_membership_id,operator_authorization_version,reason)
+ SELECT $1,'independent',$2,$3,$4::jsonb,$5,$6,'user',$7,'read','until_revoked',$7,m.id,p.authorization_version,'Git migration fixture'
+ FROM system.tenant_memberships m JOIN system.principals p ON p.id=m.principal_id WHERE m.principal_id=$7 AND m.tenant_id=$2`, request, tenant, id, string(raw), b.ItemFingerprint, b.BoundaryHash, owner)
+			return err
+		}
+		old := target("branch", "feature/api%2Fv1")
+		old.ItemFingerprint, old.BoundaryHash = old.PreviousGitIdentity()
+		request := uuid.New()
+		if err := issue(request, old); err != nil {
+			t.Fatal(err)
+		}
+		return func() {
+			raw, _ := json.Marshal(old.NativeTarget)
+			var intact bool
+			if err := db.QueryRow(`SELECT item_fingerprint=$1 AND boundary_hash=$2 AND catalog_path=$3::jsonb FROM system.engine_access_grants WHERE request_id=$4`, old.ItemFingerprint, old.BoundaryHash, string(raw), request).Scan(&intact); err != nil || !intact {
+				t.Fatal("history changed", err)
+			}
+			var pg *pq.Error
+			if err := issue(uuid.New(), old); !errors.As(err, &pg) || pg.Constraint != "source_grant_identity" {
+				t.Fatal("old identity accepted", err)
+			}
+			for _, b := range []authorizationfacts.Binding{target("branch", "feature/api%2Fv1"), target("tag", "feature/api%2Fv1"), target("commit", "0123456789012345678901234567890123456789")} {
+				raw, _ := json.Marshal(b.NativeTarget)
+				var fp string
+				if err := db.QueryRow("SELECT system.git_file_fingerprint($1::jsonb,$2)", string(raw), id).Scan(&fp); err != nil || fp != b.ItemFingerprint {
+					t.Fatal("inconsistent Git fingerprint", err)
+				}
+				err := issue(uuid.New(), b)
+				if b.NativeTarget.Segments[3].Kind == "branch" {
+					if !errors.As(err, &pg) || pg.Constraint != "engine_access_grant_relation_exists" {
+						t.Fatal("duplicate historical grant not blocked", err)
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	})
 }
