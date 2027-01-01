@@ -385,9 +385,13 @@ func TestIcebergReadHandoff(t *testing.T) {
 				t.Fatal(err)
 			}
 			groupDenied.IcebergReadReference = *groupRef
-			if read, err := broker.Redeem(t.Context(), tenant, "addp-spark", groupDenied); err != nil || read.Aggregate == nil || read.Aggregate.DecimalStats != client.IcebergDecimalStatsV1 || len(read.Aggregate.Keys) != 1 || read.Aggregate.Keys[0].FieldID != 1 {
-				t.Fatalf("Decimal grouping handoff failed: err=%v read=%+v source=%+v schema=%+v aggregate=%+v develop=%+v protection=%+v", err, read, decimalGroup.SourceFields, decimalGroup.SourceSchema(), decimalGroup.Aggregate, decimalGroup.Develop, decimalGroup.Protection)
+			groupRead, err := broker.Redeem(t.Context(), tenant, "addp-spark", groupDenied)
+			if err != nil || groupRead == nil || groupRead.Version != first.DecimalVersion || groupRead.TableUUID != first.DecimalUUID ||
+				groupRead.GroupLimit != decimalGroup.GroupLimit || !reflect.DeepEqual(groupRead.Aggregate, decimalGroup.Aggregate) {
+				t.Fatalf("Decimal grouping handoff failed: %v", err)
 			}
+			groupRead.Endpoint = "minio:9000"
+			leases["decimal-group"] = groupRead
 			intent = aliasIntent
 			writeRead(filepath.Join(filepath.Dir(file), "decimal-group-lease.json"), duckLease(decimalGroup, client.IcebergMaxFilterGroups))
 			intent.TableUUID = first.ProjectionUUID
