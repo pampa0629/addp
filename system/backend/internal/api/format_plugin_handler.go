@@ -294,3 +294,49 @@ func (h *FormatPluginHandler) Candidates(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, result)
 }
+
+type FormatRuntimeRegistration struct {
+	Name   string `json:"name" binding:"required,max=255"`
+	Origin string `json:"origin" binding:"required,max=512"`
+}
+
+// RegisterFormatRuntime godoc
+// @Summary 登记独立格式 Runtime | Register an independent format runtime
+// @Description 按公开 HTTPS 地址发现单表格式，登记平台扩展引擎。核准和租户启用另行办理。 | Discover table formats over public HTTPS and register a platform extension engine. Approval and tenant activation are separate.
+// @Tags 格式插件 | Format plugins
+// @Security BearerAuth
+// @Accept json
+// @Param request body FormatRuntimeRegistration true "独立格式引擎 | Independent format engine"
+// @Success 204 "已登记 | Registered"
+// @Failure 400 {object} models.ErrorResponse
+// @Failure 401 {object} models.ErrorResponse
+// @Failure 403 {object} models.ErrorResponse
+// @Failure 409 {object} models.ErrorResponse
+// @Failure 500 {object} models.ErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["system.format_release.update","platform.engine_deployment.create"]
+// @Router /platform/format-releases/hosts [post]
+func (h *FormatPluginHandler) RegisterFormatRuntime(c *gin.Context) {
+	if _, err := iamPlatformUserActor(c); err != nil {
+		formatManagementError(c, err)
+		return
+	}
+	var req FormatRuntimeRegistration
+	if c.ShouldBindJSON(&req) != nil {
+		formatManagementError(c, commonapi.ErrBadRequest)
+		return
+	}
+	engine, err := h.engines.PrepareFormatRuntime(c.Request.Context(), req.Name, req.Origin)
+	if err != nil {
+		formatManagementError(c, err)
+		return
+	}
+	details := map[string]any{"engine_type": engine.EngineType}
+	h.change(c, "format_runtime.registered", engine.Name, details, func(tx *gorm.DB) error {
+		if err := service.RegisterFormatRuntime(tx, engine); err != nil {
+			return err
+		}
+		details["engine_id"] = engine.ID
+		return nil
+	})
+}

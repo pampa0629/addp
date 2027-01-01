@@ -1,6 +1,7 @@
 package repository_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -46,6 +47,7 @@ func TestTenantFormatActivationLifecycle(t *testing.T) {
 		}
 	}
 	checkFormatActivation(t, db, 1, 2)
+	checkIndependentFormat(t, db, 1, 2)
 }
 
 func TestListFormatPluginHostsKeepsOnlyActiveBuiltinGeopythonRuntimes(t *testing.T) {
@@ -229,6 +231,7 @@ func TestTenantFormatActivationAgainstPostgres(t *testing.T) {
 		t.Fatalf("format grants = %v, want %v", grants, wantGrants)
 	}
 	checkFormatActivation(t, db, uint(a.ID), uint(b.ID))
+	checkIndependentFormat(t, db, uint(a.ID), uint(b.ID))
 }
 
 func checkFormatActivation(t *testing.T, db *gorm.DB, tenantA, tenantB uint) {
@@ -397,4 +400,87 @@ func checkFormatActivation(t *testing.T, db *gorm.DB, tenantA, tenantB uint) {
 	must(repository.DisableFormatPlugin(db, tenantA, fmtID))
 	must(db.Model(&engine).Update("connection_status", models.EngineConnectionOnline).Error)
 	lookup(tenantA, "")
+}
+
+func checkIndependentFormat(t *testing.T, db *gorm.DB, tenant, other uint) {
+	t.Helper()
+	digest := "sha256:" + strings.Repeat("d", 64)
+	manifest := `{"protocol":"addp.format.table/v1","descriptor":{"id":"field.sample","version":"1","format":"field_sample","data_type":"table","layouts":["single"],"identification":{"extensions":[".field"]}}}`
+	entry := fmt.Sprintf(`{"plugin_id":"field.sample","version":"1","protocol":"addp.format.table/v1","manifest_digest":%q,"manifest":%s}`, digest, manifest)
+	payload := func(items string) []byte { return []byte(`{"format_plugins":[` + items + `]}`) }
+	for _, invalid := range []string{"", entry + "," + entry, strings.Replace(entry, ".field", ".FIELD", 1),
+		strings.Replace(entry, "field.sample", "another", 1), strings.Replace(entry, manifest, "null", 1),
+		strings.Replace(entry, "field_sample", "csv", 1), strings.Replace(entry, "/v1", "/v2", 1)} {
+		if _, err := repository.DiscoverFormatReleases(payload(invalid)); err == nil {
+			t.Fatalf("invalid inventory accepted: %s", invalid)
+		}
+	}
+	releases, err := repository.DiscoverFormatReleases(payload(entry))
+	if err != nil || len(releases) != 1 {
+		t.Fatal(err, releases)
+	}
+	caps := models.JSONString(`{"extensions":` + string(payload(entry)) + `,"secret":"hidden"}`)
+	engine := models.Engine{Name: "Field", EngineType: "format_runtime", EngineOrigin: "extension", RuntimeRegistrar: repository.FormatRuntimeRegistrar, IdentityKey: models.JSONString(`{"host":"field.example"}`), ConnectionInfo: models.ConnectionInfo{"host": "field.example", "protocol": "https", "port": 443}, Capabilities: &caps, LifecycleState: "active", ConnectionStatus: "online"}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(db.Create(&engine).Error)
+	repo := repository.NewEngineRepository(db)
+	hosts, err := repository.ListFormatPluginHosts(t.Context(), db)
+	must(err)
+	found := false
+	for _, h := range hosts {
+		if h.ID == engine.ID {
+			found = reflect.DeepEqual(h.Releases, releases) && h.Origin == "https://field.example:443"
+		}
+	}
+	raw, err := json.Marshal(hosts)
+	must(err)
+	if !found || strings.Contains(string(raw), "hidden") || strings.Contains(string(raw), "connection_info") {
+		t.Fatal("unsafe or missing discovery", string(raw))
+	}
+	operators, err := repo.ListFormatRuntimeEngines(t.Context())
+	must(err)
+	for _, h := range operators {
+		if h.ID == engine.ID {
+			t.Fatal("appeared in system operators")
+		}
+	}
+	check := func(id uint, want bool) {
+		t.Helper()
+		ok, err := repo.HasActiveFormatRuntime(id, engine.ID)
+		must(err)
+		rows, err := repository.FormatCandidates(t.Context(), db, id, ".field")
+		must(err)
+		_, err = repository.EnabledFormatPlugin(t.Context(), db, id, "field_sample")
+		if ok != want || (len(rows) == 1) != want || (err == nil) != want {
+			t.Fatal(id, want, ok, rows, err)
+		}
+	}
+	approve := func(m format.ExternalTableRelease) error {
+		return db.Transaction(func(tx *gorm.DB) error { return repository.ApproveFormatDeployment(tx, engine.ID, m, digest) })
+	}
+	m := *releases[0].Manifest
+	changed := m
+	changed.Descriptor.Identification.Extensions = []string{".other"}
+	if !errors.Is(approve(changed), commonapi.ErrConflict) {
+		t.Fatal("accepted changed manifest")
+	}
+	check(tenant, false)
+	must(approve(m))
+	check(tenant, false)
+	must(repository.EnableFormatPlugin(db, tenant, engine.ID, "field_sample", "field.sample"))
+	check(tenant, true)
+	check(other, false)
+	for field, value := range map[string]string{"capabilities": strings.Replace(string(caps), ".field", ".other", 1), "connection_status": "offline", "runtime_registrar": "other", "lifecycle_state": "disabled"} {
+		must(db.Model(&models.Engine{}).Where("id = ?", engine.ID).Update(field, value).Error)
+		check(tenant, false)
+		must(db.Model(&models.Engine{}).Where("id = ?", engine.ID).Update(field, map[string]string{"capabilities": string(caps), "connection_status": "online", "runtime_registrar": repository.FormatRuntimeRegistrar, "lifecycle_state": "active"}[field]).Error)
+		check(tenant, true)
+	}
+	must(repository.WithdrawFormatRelease(db, "field.sample", "1"))
+	check(tenant, false)
 }

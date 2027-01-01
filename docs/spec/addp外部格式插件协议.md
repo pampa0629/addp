@@ -52,13 +52,13 @@ System 管理的「外部格式插件」是独立 Runtime 中的发布版本。�
 
 平台操作员将插件部署到受控 Runtime。现有 EngineDeployment Inventory 记录容器标识、启动时间和端口，制品摘要需要从实际受管部署取得。平台核准时将制品 SHA-256 与受管部署、实际实例和协议探测结果核对。Runtime 返回的摘要用于比对，单凭自报身份不能取得业务文件。同一插件 ID 和版本只对应一个制品摘要。更换代码或解析依赖须发布新版本。插件声明由 System 导入并校验，安装后的初始状态为租户未启用。
 
-租户按格式选择插件和可见宿主，保存稳定的插件 ID 和 Engine Instance ID。平台把已核准的发布部署到同一实例后，下一次读取采用该实例当前发布。升级或回退不改租户选择，已停用的租户继续停用。首次启用仍需当前发布核准且实例可用。停用本租户的格式宿主会解除该租户在此实例上的全部格式选择。一个宿主可以承载多种插件，启用一种格式只作用于本次选定的插件。平台发布核准、宿主当前部署和租户选择是三个事实。调用时联合核对，并沿内置引擎的 System Runtime Descriptor 取得端点。一次连续读取固定源版本、插件发布与实例，遇到版本变化结束该次读取，防止拼接两个版本的结果。
+租户按格式选择插件和可见宿主，保存稳定的插件 ID 和 Engine Instance ID。平台把已核准的发布部署到同一实例后，下一次读取采用该实例当前发布。升级或回退不改租户选择，已停用的租户继续停用。首次启用仍需当前发布核准且实例可用。停用本租户的格式宿主会解除该租户在此实例上的全部格式选择。一个宿主可以承载多种插件，启用一种格式只作用于本次选定的插件。平台发布核准、宿主当前部署和租户选择是三个事实。调用时联合核对，并沿所选引擎的 System Runtime Descriptor 取得端点。一次连续读取固定源版本、插件发布与实例，遇到版本变化结束该次读取，防止拼接两个版本的结果。
 
 租户停用只作用于本租户。平台撤回对所有使用该发布的租户生效。每次新读取和交付下一批数据时检查当前启用及数据授权；撤回、停用、授权过期或源版本改变时结束读取。已有 Meta 数据仍可由有权用户查看，保留原解析版本。卸载前解除生效绑定并结束使用该发布的会话，保留数据项与审计记录。Runtime 离线时目录保留既有格式身份，预览显示执行能力暂不可用。
 
 ## 控制台管理
 
-System 的「格式插件」页面按当前授权上下文显示管理能力。平台管理侧列出已登记的发布版本和制品摘要，使用原有核准、撤回接口。核准表单提交实际承载的引擎 ID、操作员核对的 OCI 摘要和插件声明。
+System 的「格式插件」页面按当前授权上下文显示管理能力。平台管理侧列出已登记的发布版本和制品摘要，使用原有核准、撤回接口。核准表单提交实际承载的引擎 ID、操作员从实际部署核对的 SHA-256 制品摘要和插件声明。
 
 租户管理侧显示平台已核准的可选部署和本租户保存的选项。宿主离线、版本撤回或实际报告与核准不一致时，已保存的选项仍可见且允许停用。仅能对当前可用的部署提交启用。选择同格式的另一部署会替换本租户的选项。宿主升级沿原稳定绑定显示其当前版本。
 
@@ -66,7 +66,7 @@ System 的「格式插件」页面按当前授权上下文显示管理能力。�
 
 租户侧的“启动”和“暂停”是本租户的格式使用选择。启动会绑定当前可用的宿主和发布，暂停会删除本租户的格式激活，不会撤回平台发布，也不会停止共享 Runtime。平台侧的“撤回”仍然是发布生命周期操作，撤回会阻止所有租户继续使用该发布，恢复需要重新核准一个一致的部署声明。
 
-- 平台宿主候选 `GET /api/v1/system/platform/format-releases/hosts` 与发布列表 `GET /api/v1/system/platform/format-releases` 均复用 Platform User 和 `system.format_release.update`。宿主候选只返回活动内置 geopython 宿主的 ID、名称和连接状态，不返回连接配置或能力声明。发布列表和租户候选列表从已保存的声明投影 `extensions`，用于直接核对候选扩展名。核准页面优先从候选中选择宿主，服务端仍按实际能力声明、协议、版本和摘要再次核验。
+- 平台宿主候选 `GET /api/v1/system/platform/format-releases/hosts` 与发布列表 `GET /api/v1/system/platform/format-releases` 均复用 Platform User 和 `system.format_release.update`。宿主候选返回活动 GeoPython 与独立格式引擎的 ID、类型、名称、连接状态和经过校验的发布。独立引擎还显示公开 HTTPS 地址和完整格式清单，原始连接配置和其他能力不返回。发布列表和租户候选列表从已保存的声明投影 `extensions`，用于直接核对候选扩展名。核准页面优先从候选中选择宿主，服务端仍按实际能力声明、协议、版本和摘要再次核验。
 - 租户列表 `GET /api/v1/system/tenant/format-activations` 复用 Tenant User 和 `system.format_activation.update`。租户取自当前授权上下文，列表仅返回平台已核准的候选和本租户的选项，省略宿主连接配置与凭据。
 - 两个列表沿标准管理分页，默认 20 条，并支持 `search` 按格式 ID、插件 ID、版本号搜索，租户列表还匹配宿主名称。页面读取与办理复用上述授权，执行端继续走独立的 Runtime 格式绑定契约。
 
@@ -90,7 +90,7 @@ System 的「格式插件」页面按当前授权上下文显示管理能力。�
 
 - `operations.*.hosts` 按 `engine_id` 关联本行 `runtime_hosts`，逐宿主给出 `status`。缺少的算子列在 `missing_operators`，仅允许工作流执行的列在 `workflow_only`。停用、离线、无法核验分别标记 `disabled`、`offline`、`discovery_failed`，不返回连接参数或原始错误。
 - 任一宿主满足某操作时，该操作的 `status` 为 `available`。没有宿主时为 `missing`，各宿主失败原因不同时为 `unavailable`。系统插件按需要 Runtime 的操作汇总为全部可用、部分可用或不可用，`runtime_available` 仅在这些操作全部有可用宿主时为真。核心操作不附加宿主状态。
-- 用户插件依据 `addp.format.table/v1` 发布与绑定核验，无需同名工作流算子。平台操作状态 `approved` 只表示已核准且有匹配的部署。租户操作状态 `enabled` 表示当前绑定有效。暂停删除选择后与从未启用一样显示 `not_enabled`，不改变其他租户。撤回发布后不可调用。宿主在每次调用前复核当前绑定。
+- 用户插件依据 `addp.format.table/v1` 发布与绑定核验，无需同名工作流算子。平台操作状态 `approved` 只表示已核准且有匹配的部署。租户操作状态 `enabled` 表示当前绑定有效。暂停删除选择后与从未启用一样显示 `not_enabled`，不改变其他租户。撤回发布后不可调用。业务 Owner 在每次调用前和交付每批数据前复核当前绑定。受管 GeoPython 还会在转发前复核。
 
 目录是当前可用性的观察结果。业务执行仍按租户、数据授权和实际来源重新选择并检查 Runtime，目录不会预先锁定执行实例。
 
@@ -144,7 +144,16 @@ System 的「格式插件」页面按当前授权上下文显示管理能力。�
 
 这条路径复用 GeoPython 既有的 PyArrow / PyORC 版本、格式预算、字段校验和标量转换。它不创建专门的格式镜像，也不把工作流算子的 source-plan 访问权限扩展到宿主请求之外。未声明 `runtime_table_format` 的格式继续按 `endpoint` 转发路径处理。
 
-Runtime 宿主负责 Engine 侧协议、发现、身份和健康检查，交付格式实现者只需实现上述格式协议。宿主通过现有 Engine 登记的 `capabilities.extensions.format_plugins` 数组报告实际加载的发布，每项提供 `plugin_id`、`version`、`manifest_digest` 和 `protocol`。同一宿主的插件 ID 唯一。平台核准时核对部署端取得的实际 OCI manifest 摘要与此声明，记录该宿主的已认证登记者。调用时选中唯一发布。直接读取能力和 Develop 工作流算子的发布分别沿各自契约登记。
+Runtime 宿主负责 Engine 侧协议、发现、身份和健康检查，交付格式实现者只需实现上述格式协议。宿主通过现有 Engine 登记的 `capabilities.extensions.format_plugins` 数组报告实际加载的发布，每项提供 `plugin_id`、`version`、`manifest_digest` 和 `protocol`。同一宿主的插件 ID 唯一。平台核准时核对部署端取得的实际制品摘要与此声明，记录该宿主的已认证登记者。调用时选中唯一发布。直接读取能力和 Develop 工作流算子的发布分别沿各自契约登记。
+
+### 登记独立 HTTPS Runtime
+
+仅提供格式读取的第三方可以单独部署服务，无需 ADDP 源码、GeoPython 或工作流算子。见[独立 Python 读取器](../guide/format-runtime/reader.py)和[离线自检](../guide/format-runtime/check.py)。将两个文件放到同一目录，在装有 Flask、PyArrow 的环境执行 `python check.py`。示例 `.field` 以 `FIELD/1` 和换行开头，后续每行一个深度值，`NA` 表示缺失。该示例限制输入为 1 MiB。部署时把 WSGI 应用 `reader:app` 放在 HTTPS 服务后，设置 `FORMAT_ARTIFACT_DIGEST` 为实际部署制品的 SHA-256。自检使用的占位值仅供测试。
+
+1. 平台管理员在「格式插件」点击「登记 Runtime」。`POST /api/v1/system/platform/format-releases/hosts` 接受 `{"name":"测量数据","origin":"https://formats.example.org"}`。需要平台用户同时具有 `system.format_release.update` 和 `platform.engine_deployment.create`。主机必须有可信 TLS 证书和公网地址，可指定端口。不能含账号、路径、查询参数或片段。发现和业务请求不跟随重定向，不使用环境代理，连接时复核解析出的地址。服务方应限制允许的 ADDP 出口并自行保护部署环境。
+2. System 调用 `GET /api/formats`。返回 `application/json`，上限 1 MiB，超时 10 秒。响应为 `{"format_plugins":[...]}`。数组每项含上述四个登记字段和必填的 `manifest`，结构同本节的单表清单。协议、插件 ID 和版本必须一致。同一实例重复报告插件 ID、清单非法或无发布时拒绝登记。服务端只提取格式声明，忽略自报的其他能力和地址。
+3. 登记成功返回 204。System 按协议、主机和端口保存平台扩展引擎 `format_runtime`，相同地址再次登记返回 409。已有引擎巡检刷新发布并记录离线或恢复状态。平台从宿主选择已发现的发布，独立核对部署摘要并确认，再由租户选择启用。版本、制品或清单变化会阻止使用旧绑定。同一版本不能更换制品或声明。平台撤回或租户暂停后，后续读取被拒绝。
+4. 有有效绑定的租户服务才能取得此引擎端点。Owner 对 `/api/formats/{format_id}/{manifest_digest}/{operation}` 发送 POST，其中 `operation` 为 `probe`、`inspect` 或 `read`。独立服务在读取请求体前核对路径中的格式和部署摘要。请求只含已授权的输入字节、协议头和读取窗口，不包含 ADDP 令牌、源路径或存储凭据。服务不能回调 System 自行申请数据。此模式仍为只读。
 
 ## 数据访问与传输
 
@@ -154,7 +163,7 @@ Runtime 宿主负责 Engine 侧协议、发现、身份和健康检查，交付�
 
 GeoPython 内置的首个测井实现可通过 `GEOPYTHON_WELL_LOG_LAS_MANIFEST_DIGEST` 启用。该变量必须填写 System 已核准发布的实际 manifest digest，宿主随后在同一进程内调用 `geology.well-log-las` reader。设置 `GEOPYTHON_WELL_LOG_LAS_ENDPOINT` 后也可以把同一发布切换到兼容的 HTTP reader。它与 `GEOPYTHON_FORMAT_PLUGINS_FILE` 互斥，后者仍用于多个或独立部署的 reader。未填写 digest 时不报告插件，保持格式在 System 中可见但不可用。
 
-同一宿主可代理多个插件，以下路径均相对于宿主为本次调用绑定的插件。HTTP 端点的服务鉴权由宿主承担。首期采用无状态读请求，每个操作接收经授权的输入字节；这使普通单文件样例可以独立部署验证。后续引入有状态缓存前需验证租户隔离、撤权与清理。
+同一宿主可代理多个插件，以下路径均相对于宿主为本次调用绑定的插件。在 GeoPython 转发模式下，宿主承担调用方鉴权。首期采用无状态读请求，每个操作接收经授权的输入字节；这使普通单文件样例可以独立部署验证。后续引入有状态缓存前需验证租户隔离、撤权与清理。
 
 | 操作 | 请求 | 成功响应 |
 |---|---|---|
