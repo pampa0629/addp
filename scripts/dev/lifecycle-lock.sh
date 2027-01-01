@@ -506,6 +506,7 @@ addp_delegate_keepalive_operation() {
   for arg in "$@"; do
     printf '%s\n' "$arg" >> "$request_dir/args"
   done
+  printf '%s\n' "$owner_pid:$owner_start_token" > "$request_dir/owner"
   : > "$request_dir/pending"
 
   ADDP_LIFECYCLE_DELEGATED=1
@@ -534,6 +535,12 @@ addp_process_keepalive_requests() {
     [ -d "$request_dir" ] || continue
     [ -f "$request_dir/pending" ] || continue
     rm -f "$request_dir/pending"
+    # A request queued during a full stop must not be replayed by the next owner.
+    if [ "$(cat "$request_dir/owner" 2>/dev/null || true)" != "$$:$(addp_lifecycle_process_start_token "$$")" ]; then
+      echo '原 keepalive 已退出，未执行旧请求' > "$request_dir/stderr"
+      printf '1\n' > "$request_dir/result"
+      continue
+    fi
     operation=$(cat "$request_dir/operation" 2>/dev/null || true)
     case "$operation" in
       start|restart|stop) ;;
@@ -546,12 +553,28 @@ addp_process_keepalive_requests() {
       request_args+=("$arg")
     done < "$request_dir/args"
     set +e
-    ADDP_LIFECYCLE_REQUEST_PROCESSING=1 "$ROOT_DIR/scripts/dev/$operation.sh" "${request_args[@]}" >"$request_dir/stdout" 2>"$request_dir/stderr"
+    ADDP_LIFECYCLE_REQUEST_PROCESSING=1 "$ROOT_DIR/scripts/dev/$operation.sh" ${request_args[@]+"${request_args[@]}"} >"$request_dir/stdout" 2>"$request_dir/stderr"
     exit_code=$?
     set -e
     printf '%s\n' "$exit_code" > "$request_dir/result"
-    if [ "$operation" = stop ] && [ "$exit_code" -eq 0 ]; then
-      ADDP_KEEPALIVE_STOP_REQUESTED=1
+    [ "$exit_code" -eq 0 ] || continue
+    if [ "$operation" = stop ]; then
+      if [ "${#request_args[@]}" -eq 0 ] || [[ "${request_args[*]}" == -all ]]; then
+        ADDP_KEEPALIVE_STOP_REQUESTED=1
+        return 0
+      fi
+      for arg in "${request_args[@]}"; do
+        ADDP_STOPPED_FRONTENDS="${ADDP_STOPPED_FRONTENDS:-} ${arg#-}"
+      done
+    elif [[ "${request_args[0]:-}" == --frontend ]]; then
+      local remaining=''
+      for arg in ${ADDP_STOPPED_FRONTENDS:-}; do
+        [[ "$arg" == "${request_args[1]}" ]] || remaining="$remaining $arg"
+      done
+      ADDP_STOPPED_FRONTENDS="$remaining"
+    else
+      # Normal start/restart enables the full Console manifest.
+      ADDP_STOPPED_FRONTENDS=''
     fi
   done
 }
