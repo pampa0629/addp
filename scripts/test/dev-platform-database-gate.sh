@@ -24,7 +24,7 @@ trap cleanup EXIT
 mkdir -p "$work"/{scripts/dev,scripts/infra,scripts/utils,.dev-bins}
 cp "$repo/scripts/dev/platform-database.sh" "$work/scripts/dev/"
 cp "$repo/scripts/infra/"{platform-database,ports}.sh "$work/scripts/infra/"
-cp "$repo/scripts/utils/observability-env.sh" "$work/scripts/utils/"
+cp "$repo/scripts/utils/"{observability-env.sh,run-with-timeout.py} "$work/scripts/utils/"
 source "$work/scripts/dev/platform-database.sh"
 source "$work/scripts/infra/ports.sh"
 # Discovery uses the isolated workspace label. Cleanup uses only the created ID.

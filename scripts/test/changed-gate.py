@@ -1035,8 +1035,15 @@ def ci_change_base(repository: Path, environment: dict[str, str]) -> str:
     base = ""
     if event == "pull_request":
         base = pull_request_base(repository, head, environment)
-    elif event == "push" and (before := environment.get("ADDP_CI_BEFORE")) and before != "0" * 40:
-        base = before
+    elif event == "push":
+        before = environment.get("ADDP_CI_BEFORE", "")
+        # Image-only selection deliberately passes head as an empty comparison.
+        if environment.get("GITHUB_REF") == "refs/heads/main":
+            main_base = environment.get("ADDP_CI_MAIN_BASE")
+            if main_base and (before != head or main_base == "0" * 40):
+                before = main_base
+        if before != "0" * 40:
+            base = before
     return base
 
 
@@ -1294,6 +1301,7 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
             selected = bool(matches) or not base
             if (selected and base and environment["ADDP_CI_EVENT"] == "push"
                     and environment.get("GITHUB_REF") == "refs/heads/main"
+                    and base == environment.get("ADDP_CI_BEFORE")
                     and (source := environment.get("ADDP_CI_PR_" + runtime.replace("-", "_")))):
                 selected = False
                 matches = [f"reused successful same-tree PR job {source}"]
@@ -1399,7 +1407,8 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
             if selected and base:
                 if event == "schedule":
                     source = environment.get(f"ADDP_CI_PUSH_{key}")
-                elif event == "push" and environment.get("GITHUB_REF") == "refs/heads/main":
+                elif (event == "push" and environment.get("GITHUB_REF") == "refs/heads/main"
+                      and base == environment.get("ADDP_CI_BEFORE")):
                     source = environment.get(f"ADDP_CI_PR_{key}")
             if source:
                 selected = False
