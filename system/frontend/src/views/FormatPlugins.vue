@@ -28,7 +28,7 @@
       <el-button native-type="submit" type="primary">{{ t('common.search') }}</el-button>
       <el-button :disabled="!search && !searchDraft" @click="resetSearch">{{ t('common.reset') }}</el-button>
       <span class="format-plugins__result-count" role="status" aria-live="polite">
-        {{ t('system.formatPlugins.summary', { total }) }}
+        {{ t('system.formatPlugins.unifiedSummary', { total: visibleTotal }) }}
       </span>
     </form>
 
@@ -57,15 +57,20 @@
       </article>
     </section>
 
+    <el-tabs v-model="activeTab" class="format-plugins__tabs" stretch>
+    <el-tab-pane name="builtin">
+      <template #label>
+        <span class="format-plugins__tab-label">{{ t('system.formatPlugins.builtinTitle') }}<el-tag size="small" effect="plain">{{ builtinSearchRows.length }}</el-tag></span>
+      </template>
     <section class="format-plugins__panel format-plugins__builtins" aria-labelledby="builtin-formats-title">
       <div class="format-plugins__section-header">
         <div>
           <h3 id="builtin-formats-title">{{ t('system.formatPlugins.builtinTitle') }}</h3>
           <p>{{ t('system.formatPlugins.builtinHint') }}</p>
         </div>
-        <el-tag type="info" effect="plain">{{ builtinRows.length }}</el-tag>
+      <el-tag type="info" effect="plain">{{ builtinSearchRows.length }}</el-tag>
       </div>
-      <el-table v-loading="loading" :data="builtinRows" border stripe class="format-plugins__builtin-table">
+      <el-table v-loading="loading" :data="builtinSearchRows" border stripe class="format-plugins__builtin-table">
         <el-table-column prop="format_id" :label="t('system.formatPlugins.format')" min-width="150" show-overflow-tooltip />
         <el-table-column :label="t('system.formatPlugins.dataType')" min-width="120">
           <template #default="{ row }">{{ row.descriptor?.data_type || '—' }}</template>
@@ -88,7 +93,12 @@
         </el-table-column>
       </el-table>
     </section>
+    </el-tab-pane>
 
+    <el-tab-pane name="system">
+      <template #label>
+        <span class="format-plugins__tab-label">{{ t('system.formatPlugins.systemPluginTitle') }}<el-tag size="small" effect="plain">{{ systemSearchRows.length }}</el-tag></span>
+      </template>
     <section class="format-plugins__panel" aria-labelledby="system-format-plugins-title">
       <div class="format-plugins__section-header">
         <div>
@@ -110,7 +120,7 @@
           {{ t('common.reset') }}
         </el-button>
         <span class="format-plugins__capability-count" role="status" aria-live="polite">
-          {{ t('system.formatPlugins.capabilitySummary', { visible: filteredCapabilityRows.length, total: systemCapabilityRows.length }) }}
+          {{ t('system.formatPlugins.capabilitySummary', { visible: filteredCapabilityRows.length, total: systemSearchRows.length }) }}
         </span>
       </div>
       <div v-loading="loading" class="format-plugins__capability-grid">
@@ -146,7 +156,12 @@
         <el-empty v-if="!loading && !filteredCapabilityRows.length" :description="systemCapabilityRows.length ? t('system.formatPlugins.runtimeBoundFilteredEmpty') : t('system.formatPlugins.systemPluginEmpty')" :image-size="56" />
       </div>
     </section>
+    </el-tab-pane>
 
+    <el-tab-pane name="external">
+      <template #label>
+        <span class="format-plugins__tab-label">{{ t('system.formatPlugins.externalTitle') }}<el-tag size="small" effect="plain">{{ total }}</el-tag></span>
+      </template>
     <section class="format-plugins__panel format-plugins__releases" aria-labelledby="external-formats-title">
       <div class="format-plugins__section-header">
         <div>
@@ -210,6 +225,8 @@
         class="format-plugins__pagination"
       />
     </section>
+    </el-tab-pane>
+    </el-tabs>
 
     <el-drawer v-model="capabilityDetailsOpen" :title="capabilityDetailsTitle" size="min(520px, calc(100vw - 24px))">
       <template v-if="selectedCapability">
@@ -358,6 +375,7 @@ const scope = computed(() => {
 
 const page = ref(1)
 const pageSize = ref(20)
+const activeTab = ref('builtin')
 const searchDraft = ref('')
 const search = ref('')
 const total = ref(0)
@@ -397,11 +415,29 @@ const approvalReady = computed(() => approval.value.verified && Number.isSafeInt
 const capabilityKind = row => row?.management_kind || (row?.runtime_bound ? 'format_plugin' : 'builtin')
 const builtinRows = computed(() => capabilityRows.value.filter(row => capabilityKind(row) === 'builtin'))
 const systemCapabilityRows = computed(() => capabilityRows.value.filter(row => capabilityKind(row) === 'format_plugin' && (row?.origin || 'system') === 'system'))
+const normalizedSearch = computed(() => search.value.trim().toLowerCase())
+function matchesSearch(row) {
+  if (!normalizedSearch.value) return true
+  const values = [
+    row?.format_id,
+    row?.plugin_id,
+    row?.release_version,
+    row?.descriptor?.i18n_key,
+    row?.descriptor?.format,
+    ...(Array.isArray(row?.descriptor?.identification?.extensions) ? row.descriptor.identification.extensions : []),
+    ...(Array.isArray(row?.extensions) ? row.extensions : []),
+    ...(Array.isArray(row?.runtime_capabilities) ? row.runtime_capabilities : [])
+  ]
+  return values.some(value => String(value || '').toLowerCase().includes(normalizedSearch.value))
+}
+const builtinSearchRows = computed(() => builtinRows.value.filter(matchesSearch))
+const systemSearchRows = computed(() => systemCapabilityRows.value.filter(matchesSearch))
+const visibleTotal = computed(() => builtinSearchRows.value.length + systemSearchRows.value.length + total.value)
 const runtimeAvailableCount = computed(() => systemCapabilityRows.value.filter(row => row.runtime_available).length)
 const availableFormatCount = computed(() => builtinRows.value.length + runtimeAvailableCount.value)
 const enabledCount = computed(() => rows.value.filter(row => row.selected && row.available).length)
 const capabilityFilterOptions = computed(() => [...new Set(systemCapabilityRows.value.flatMap(row => Array.isArray(row.runtime_capabilities) ? row.runtime_capabilities : []))].sort())
-const filteredCapabilityRows = computed(() => systemCapabilityRows.value.filter(row => {
+const filteredCapabilityRows = computed(() => systemSearchRows.value.filter(row => {
   const matchesCapability = !capabilityFilter.value || (Array.isArray(row.runtime_capabilities) && row.runtime_capabilities.includes(capabilityFilter.value))
   const matchesRuntime = runtimeFilter.value === 'all' || (runtimeFilter.value === 'available' ? row.runtime_available : !row.runtime_available)
   return matchesCapability && matchesRuntime
@@ -460,6 +496,7 @@ watch(scope, () => {
   total.value = 0
   searchDraft.value = ''
   search.value = ''
+  activeTab.value = 'builtin'
   capabilityFilter.value = ''
   runtimeFilter.value = 'all'
   pageSize.value = 20
@@ -723,6 +760,29 @@ async function submitApproval() {
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 12px;
   background: var(--el-bg-color-overlay);
+}
+.format-plugins__tabs {
+  min-width: 0;
+}
+.format-plugins__tabs :deep(.el-tabs__header) {
+  margin: 0 0 12px;
+}
+.format-plugins__tabs :deep(.el-tabs__nav-wrap) {
+  padding: 0 8px;
+}
+.format-plugins__tabs :deep(.el-tabs__item) {
+  height: 44px;
+  color: var(--el-text-color-secondary);
+  font-size: 14px;
+}
+.format-plugins__tabs :deep(.el-tabs__item.is-active) {
+  color: var(--el-color-primary);
+  font-weight: 650;
+}
+.format-plugins__tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 .format-plugins__builtin-table :deep(.el-table__cell) {
   padding: 9px 0;

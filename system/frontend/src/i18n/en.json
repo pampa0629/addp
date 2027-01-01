@@ -41,6 +41,7 @@
       "empty": "No format plugins",
       "search": "Search format, plugin, or version",
       "summary": "{total} format plugin records",
+      "unifiedSummary": "{total} matching format records",
       "builtinTitle": "Built-in formats",
       "builtinHint": "Identified and read directly by ADDP core without an independently managed runtime. Capabilities ship with the ADDP release.",
       "systemPluginTitle": "System format plugins",
