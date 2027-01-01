@@ -89,6 +89,29 @@ class TestBatchSnapshot(unittest.IsolatedAsyncioTestCase):
                 await self.freeze()
         self.stream.read.assert_not_awaited()
 
+    async def test_typed_catalog_identity_cannot_be_flattened_into_a_v1_file(self):
+        # Both refs have the same display path. The online locator preserves
+        # their kinds, but the v1 execution format has no typed path field.
+        for kind in ("branch", "tag"):
+            with self.subTest(kind=kind):
+                self.stream.read.reset_mock()
+                self.stream.read.side_effect = self.data
+                git = metadata(8, "markdown", f"org/repo/{kind}:release%2Fv1/README", "file")
+                git["name"] = "README"
+                git["attributes"]["storage"] = {"catalog_path": {
+                    "version": "catalog.path/v1", "engine_id": 4, "segments": [
+                        {"term": "service", "kind": "service", "name": ""},
+                        {"term": "namespace", "kind": "namespace", "name": "org"},
+                        {"term": "repository", "kind": "repository", "name": "repo"},
+                        {"term": "ref", "kind": kind, "name": "release/v1"},
+                        {"term": "file", "kind": "file", "name": "README"},
+                    ],
+                }}
+                self.lookup.return_value = [self.meta[0], git, self.meta[2]]
+                with self.assertRaisesRegex(PermissionError, "typed catalog"):
+                    await self.freeze()
+                self.stream.read.assert_not_awaited()
+
     async def test_serialized_config_limit_precedes_source_reads(self):
         # Both paths fit their per-path limits. Together they exceed the
         # Common 512 KiB limit for 100 entries when encoded as UTF-8.
