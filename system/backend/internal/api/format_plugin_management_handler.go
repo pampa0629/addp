@@ -31,7 +31,7 @@ type TenantFormatChoicePage struct {
 
 // ListFormatCapabilities godoc
 // @Summary 查询格式能力目录 | List format capability inventory
-// @Description 返回核心内置格式和依赖可独立管理 Runtime 的系统格式插件。内置格式不需要 Runtime，系统格式插件附带当前 GeoPython 宿主可用性。该清单不代表外部发布或租户启用。operations 按识别、元数据提取、读取、预览和写入列出声明方式与 Runtime 依赖，不代表执行授权。 | Returns core built-in formats and system format plugins that require an independently managed runtime. Built-ins do not require a runtime. System plugins include current GeoPython host availability. This inventory is not an external release or tenant activation. Operations report declared identification, metadata, read, preview and write methods and runtime requirements, without granting execution.
+// @Description 返回核心内置格式和依赖可独立管理 Runtime 的系统格式插件。内置格式不需要 Runtime，系统格式插件附带当前 GeoPython 宿主可用性。该清单不代表外部发布或租户启用。operations 按识别、元数据提取、读取、预览和写入列出声明方式、所需直接算子和逐宿主核验状态，不代表执行授权。 | Returns core built-in formats and system format plugins that require an independently managed runtime. Built-ins do not require a runtime. System plugins include current GeoPython host availability. This inventory is not an external release or tenant activation. Operations report declared identification, metadata, read, preview and write methods, required direct operators and per-host checks, without granting execution.
 // @Tags 格式插件 | Format plugins
 // @Security BearerAuth
 // @Produce json
@@ -47,7 +47,7 @@ func (h *FormatPluginHandler) ListFormatCapabilities(c *gin.Context) {
 		formatManagementError(c, err)
 		return
 	}
-	rows, err := repository.ListFormatCapabilities(c.Request.Context(), h.db)
+	rows, err := h.engines.ListFormatCapabilities(c.Request.Context())
 	if err != nil {
 		formatManagementError(c, err)
 		return
@@ -57,7 +57,7 @@ func (h *FormatPluginHandler) ListFormatCapabilities(c *gin.Context) {
 
 // ListTenantFormatCapabilities godoc
 // @Summary 查询租户可见的格式能力目录 | List tenant-visible format capabilities
-// @Description 返回核心内置格式和系统格式插件。Runtime 可用性是平台级信号，租户启用仍然只作用于外部格式发布。operations 按识别、元数据提取、读取、预览和写入列出声明方式与 Runtime 依赖，不代表执行授权。 | Returns core built-in formats and system format plugins. Runtime availability is a platform signal. Tenant activation remains limited to external releases. Operations report declared identification, metadata, read, preview and write methods and runtime requirements, without granting execution.
+// @Description 返回核心内置格式和系统格式插件。Runtime 可用性是平台级信号，租户启用仍然只作用于外部格式发布。operations 按识别、元数据提取、读取、预览和写入列出声明方式、所需直接算子和逐宿主核验状态，不代表执行授权。 | Returns core built-in formats and system format plugins. Runtime availability is a platform signal. Tenant activation remains limited to external releases. Operations report declared identification, metadata, read, preview and write methods, required direct operators and per-host checks, without granting execution.
 // @Tags 格式插件 | Format plugins
 // @Security BearerAuth
 // @Produce json
@@ -73,7 +73,7 @@ func (h *FormatPluginHandler) ListTenantFormatCapabilities(c *gin.Context) {
 		formatManagementError(c, err)
 		return
 	}
-	rows, err := repository.ListFormatCapabilities(c.Request.Context(), h.db)
+	rows, err := h.engines.ListFormatCapabilities(c.Request.Context())
 	if err != nil {
 		formatManagementError(c, err)
 		return
@@ -142,7 +142,7 @@ func formatManagementQuery(query string) (page, size int, search string, err err
 
 // ListReleases godoc
 // @Summary 查询已登记的格式发布 | List registered format releases
-// @Description 返回平台核准或撤回的格式发布。operations 按识别、元数据提取、读取、预览和写入列出声明方式与 Runtime 依赖，不代表执行授权。 | Returns approved or withdrawn platform format releases. Operations report declared identification, metadata, read, preview and write methods and runtime requirements, without granting execution.
+// @Description 返回平台核准或撤回的格式发布。operations 反映发布和部署状态，不代表租户启用。 | Returns approved or withdrawn format releases. Operations reflect approval and deployment, independent of tenant activation.
 // @Tags 格式插件 | Format plugins
 // @Security BearerAuth
 // @Produce json
@@ -177,7 +177,7 @@ func (h *FormatPluginHandler) ListReleases(c *gin.Context) {
 
 // ListTenantChoices godoc
 // @Summary 查询本租户的格式插件选项 | List format plugin choices for the tenant
-// @Description 返回平台核准的候选和本租户保存的选项。operations 按操作列出声明方式与 Runtime 依赖，部署声明缺失时为 null。 | Returns platform-approved candidates and this tenant's saved choices. Operations list declared methods and runtime requirements, or null for missing deployment declarations.
+// @Description 返回平台核准的候选和本租户保存的选项。operations 按操作列出声明方式、Runtime 依赖和启用状态，部署声明缺失时为 null。 | Returns platform-approved candidates and this tenant's saved choices. Operations list declared methods, runtime requirements and activation status, or null for missing deployment declarations.
 // @Tags 格式插件 | Format plugins
 // @Security BearerAuth
 // @Produce json

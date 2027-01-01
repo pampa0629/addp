@@ -50,8 +50,9 @@
               </el-select>
               <el-select v-model="runtimeFilter" size="small" :aria-label="t('system.formatPlugins.runtimeFilter')" class="format-plugins__capability-filter">
                 <el-option :label="t('system.formatPlugins.allRuntimeStates')" value="all" />
-                <el-option :label="t('system.formatPlugins.states.hostOnline')" value="available" />
-                <el-option :label="t('system.formatPlugins.states.unavailable')" value="offline" />
+                <el-option :label="t('system.formatPlugins.states.runtimeReady')" value="available" />
+                <el-option :label="t('system.formatPlugins.states.partial')" value="partial" />
+                <el-option :label="t('system.formatPlugins.states.unavailable')" value="unavailable" />
               </el-select>
               <el-button v-if="hasCapabilityFilters" text size="small" @click="resetCapabilityFilters">{{ t('common.reset') }}</el-button>
               <span class="format-plugins__muted" role="status">
@@ -87,8 +88,8 @@
                 <template #default="{ row }">
                   <div class="format-plugins__method" :title="operationDescription(row, key)">
                     <span :class="{ 'format-plugins__muted': !hasMethod(row, key) }">{{ methodLabel(row, key) }}</span>
-                    <small v-if="row.operations?.[key]?.runtime_required" :class="{ 'is-unavailable': !row.runtime_available }">
-                      {{ t('system.formatPlugins.operations.runtime') }}
+                    <small v-if="row.operations?.[key]?.runtime_required" :class="{ 'is-unavailable': !isReady(row, key) }">
+                      {{ isReady(row, key) ? t('system.formatPlugins.operations.runtime') : operationStatus(row, key) }}
                     </small>
                   </div>
                 </template>
@@ -165,10 +166,17 @@
               <dt>{{ t('system.formatPlugins.operations.' + key) }}</dt>
               <dd>
                 <strong>{{ methodLabel(selected, key) }}</strong>
-                <el-tag v-if="selected.operations?.[key]?.runtime_required" size="small" :type="selected.runtime_available ? 'primary' : 'warning'">
-                  {{ t(selected.runtime_available ? 'system.formatPlugins.operations.requiresRuntime' : 'system.formatPlugins.operations.unavailable') }}
+                <el-tag v-if="selected.operations?.[key]?.runtime_required" size="small" :type="isReady(selected, key) ? 'success' : 'warning'">
+                  {{ operationStatus(selected, key) }}
                 </el-tag>
                 <span v-else-if="selected.runtime_required && hasMethod(selected, key)" class="format-plugins__muted">{{ t('system.formatPlugins.notRequired') }}</span>
+                <template v-if="selected.operations?.[key]?.required_operators?.length">
+                  <code class="format-plugins__operator-list">{{ selected.operations[key].required_operators.join(', ') }}</code>
+                  <small v-for="check in selected.operations[key].hosts" :key="check.engine_id"
+                    class="format-plugins__operator-check" :class="{ 'is-unavailable': check.status !== 'available' }">
+                    {{ hostCheckLabel(selected, check) }}
+                  </small>
+                </template>
               </dd>
             </div>
           </dl>
@@ -295,13 +303,26 @@ function methodLabel(row, key) {
   if (key === 'write' && method === 'child_rows') return t('system.formatPlugins.operations.writeLayer')
   return t('system.formatPlugins.methods.' + method)
 }
+function isReady(row, key) {
+  return ['available', 'approved', 'enabled'].includes(row.operations?.[key]?.status)
+}
+function operationStatus(row, key) {
+  return runtimeState(row.operations?.[key]?.status)
+}
+function hostCheckLabel(row, check) {
+  const host = row.runtime_hosts.find(item => item.engine_id === check.engine_id)
+  const issues = []
+  if (check.missing_operators?.length) issues.push(runtimeState('missing_operators') + ' · ' + check.missing_operators.join(', '))
+  if (check.workflow_only?.length) issues.push(runtimeState('workflow_only') + ' · ' + check.workflow_only.join(', '))
+  return [host?.engine_name, '#' + check.engine_id, issues.join(' / ') || runtimeState(check.status)].filter(Boolean).join(' · ')
+}
 function operationDescription(row, key) {
   const label = methodLabel(row, key)
   if (!hasMethod(row, key)) return label
   const environment = row.operations[key].runtime_required
-    ? t(row.runtime_available ? 'system.formatPlugins.operations.requiresRuntime' : 'system.formatPlugins.operations.unavailable')
+    ? [t('system.formatPlugins.operations.requiresRuntime'), operationStatus(row, key)].join(' · ')
     : t('system.formatPlugins.notRequired')
-  return [label, environment].join(' · ')
+  return [label, environment, ...(row.operations[key].required_operators || [])].join(' · ')
 }
 function catalogRow(row, kind) {
   return {
@@ -321,6 +342,7 @@ function matchesSearch(row) {
   if (!normalizedSearch.value) return true
   const values = [
     row.format_id, row.descriptor.id, row.release_version, row.dataType, shapeLabel(row),
+    ...operationKeys.flatMap(key => row.operations?.[key]?.required_operators || []),
     ...(row.layouts || []), ...(row.extensions || []), ...(row.runtime_capabilities || []),
     ...(row.runtime_capabilities || []).map(runtimeCapabilityLabel)
   ]
@@ -331,7 +353,7 @@ const systemSearchRows = computed(() => systemCapabilityRows.value.filter(matche
 const capabilityFilterOptions = computed(() => [...new Set(systemCapabilityRows.value.flatMap(row => Array.isArray(row.runtime_capabilities) ? row.runtime_capabilities : []))].sort())
 const filteredCapabilityRows = computed(() => systemSearchRows.value.filter(row => {
   const matchesCapability = !capabilityFilter.value || (Array.isArray(row.runtime_capabilities) && row.runtime_capabilities.includes(capabilityFilter.value))
-  const matchesRuntime = runtimeFilter.value === 'all' || (runtimeFilter.value === 'available' ? row.runtime_available : !row.runtime_available)
+  const matchesRuntime = runtimeFilter.value === 'all' || runtimeFilter.value === systemStatus(row)
   return matchesCapability && matchesRuntime
 }))
 const hasCapabilityFilters = computed(() => !!capabilityFilter.value || runtimeFilter.value !== 'all')
@@ -460,13 +482,17 @@ function rowKey(row) {
 
 function stateType(row) {
   const state = rowState(row)
-  if (['approved', 'enabled', 'hostOnline', 'available'].includes(state)) return 'success'
+  if (['approved', 'enabled', 'runtimeReady', 'available'].includes(state)) return 'success'
   if (['registered', 'withdrawn'].includes(state)) return 'info'
   return 'warning'
 }
+function systemStatus(row) {
+  if (row.runtime_status === 'partial') return 'partial'
+  return row.runtime_available ? 'available' : 'unavailable'
+}
 function rowState(row) {
   if (row.kind === 'builtin') return 'registered'
-  if (row.kind === 'system') return row.runtime_available ? 'hostOnline' : 'unavailable'
+  if (row.kind === 'system') return row.runtime_available ? 'runtimeReady' : systemStatus(row)
   if (platform.value) {
     if (!row.approved) return 'withdrawn'
     return row.runtime_available ? 'approved' : 'approvedUnavailable'
@@ -486,6 +512,9 @@ function runtimeLabel(row) {
 }
 function runtimeHostName(row) {
   if (row.kind === 'builtin') return t('system.formatPlugins.notRequired')
+  if (row.kind === 'system' && row.runtime_hosts?.length > 1) {
+    return t('system.formatPlugins.hostCount', { count: row.runtime_hosts.length })
+  }
   const host = row.runtime_hosts?.find(item => item.available) || row.runtime_hosts?.[0]
   if (host?.engine_name) return `${host.engine_name}${host.engine_id ? ` (#${host.engine_id})` : ''}`
   if (row.engine_name) return `${row.engine_name}${row.engine_id ? ` (#${row.engine_id})` : ''}`
@@ -725,6 +754,17 @@ async function submitApproval() {
   color: var(--el-color-primary);
   font-size: 12px;
 }
+.format-plugins__operator-list,
+.format-plugins__operator-check {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.format-plugins__operator-list {
+  color: var(--el-text-color-regular);
+}
+.format-plugins__operator-check.is-unavailable,
 .format-plugins__method small.is-unavailable {
   color: var(--el-color-warning);
 }

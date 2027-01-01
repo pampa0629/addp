@@ -80,38 +80,8 @@ type RuntimeFormatCapability struct {
 	ExternalTableOverride bool                    `json:"external_table_override"`
 }
 
-// ListFormatCapabilities returns the complete registered format
-// capability inventory together with the currently registered GeoPython host
-// status for system format plugins. Built-in formats do not require a runtime
-// and are therefore returned as available without a host. Host online status
-// is an availability signal only. It does not prove that every format-specific
-// operator is installed on every host.
-func ListFormatCapabilities(ctx context.Context, db *gorm.DB) ([]RuntimeFormatCapability, error) {
-	hosts, err := ListFormatPluginHosts(ctx, db)
-	if err != nil {
-		return nil, err
-	}
-	runtimeHosts := make([]FormatRuntimeHost, 0, len(hosts))
-	runtimeAvailable := false
-	for _, host := range hosts {
-		status := strings.ToLower(strings.TrimSpace(host.ConnectionStatus))
-		if status == "" {
-			status = "unknown"
-		}
-		available := status == string(models.EngineConnectionOnline)
-		if available {
-			runtimeAvailable = true
-		}
-		runtimeHosts = append(runtimeHosts, FormatRuntimeHost{
-			EngineID: host.ID, EngineName: host.Name,
-			LifecycleState:   string(models.EngineLifecycleActive),
-			ConnectionStatus: host.ConnectionStatus, Status: status, Available: available,
-		})
-	}
-	status := "unavailable"
-	if runtimeAvailable {
-		status = "available"
-	}
+// RegisteredFormatCapabilities describes the interfaces before host discovery.
+func RegisteredFormatCapabilities() []RuntimeFormatCapability {
 	result := make([]RuntimeFormatCapability, 0)
 	for _, snapshot := range format.ListFormatCapabilitySnapshots() {
 		runtimeRequired := snapshot.RuntimeBound
@@ -120,8 +90,8 @@ func ListFormatCapabilities(ctx context.Context, db *gorm.DB) ([]RuntimeFormatCa
 		managementKind := "builtin"
 		registrationScope := "core"
 		if runtimeRequired {
-			capabilityStatus = status
-			capabilityAvailable = runtimeAvailable
+			capabilityStatus = "missing"
+			capabilityAvailable = false
 			managementKind = "format_plugin"
 			registrationScope = "system"
 		}
@@ -137,11 +107,11 @@ func ListFormatCapabilities(ctx context.Context, db *gorm.DB) ([]RuntimeFormatCa
 			RuntimeCapabilities:   runtimeCapabilityNames(snapshot.Implementations),
 			RuntimeStatus:         capabilityStatus,
 			RuntimeAvailable:      capabilityAvailable,
-			RuntimeHosts:          runtimeHosts,
+			RuntimeHosts:          []FormatRuntimeHost{},
 			ExternalTableOverride: format.AllowsExternalTableRuntimeOverride(snapshot.Descriptor.Format),
 		})
 	}
-	return result, nil
+	return result
 }
 
 func runtimeCapabilityNames(snapshot format.FormatImplementationSnapshot) []string {
@@ -216,16 +186,28 @@ func formatSearchPattern(search string) string {
 	return "%" + search + "%"
 }
 
-// ListFormatPluginHosts returns active built-in geopython runtimes that can
-// be used as the deployment evidence source for a format release.
+func formatHosts(ctx context.Context, db *gorm.DB) *gorm.DB {
+	return db.WithContext(ctx).Table("engines").
+		Where("tenant_id IS NULL AND is_builtin = ? AND engine_type = ? AND runtime_registrar = ?",
+			true, "geopython_workflow", "addp-geopython").Order("name, id")
+}
+
+// ListFormatPluginHosts only exposes active deployment candidates for approval.
 func ListFormatPluginHosts(ctx context.Context, db *gorm.DB) ([]FormatPluginHost, error) {
 	hosts := make([]FormatPluginHost, 0)
-	err := db.WithContext(ctx).Table("engines").
-		Select("id, name, connection_status").
-		Where("tenant_id IS NULL AND is_builtin = ? AND lifecycle_state = ? AND engine_type = ? AND runtime_registrar = ?",
-			true, models.EngineLifecycleActive, "geopython_workflow", "addp-geopython").
-		Order("name, id").Find(&hosts).Error
+	err := formatHosts(ctx, db).Select("id, name, connection_status").
+		Where("lifecycle_state = ?", models.EngineLifecycleActive).Find(&hosts).Error
 	return hosts, err
+}
+
+// Include disabled instances for diagnostics. Never return this projection over HTTP.
+func (r *EngineRepository) ListFormatRuntimeEngines(ctx context.Context) ([]models.Engine, error) {
+	var engines []models.Engine
+	err := formatHosts(ctx, r.db).
+		Where("lifecycle_state IN ?", []string{models.EngineLifecycleActive, models.EngineLifecycleDisabled}).
+		Select("id, name, engine_type, is_builtin, connection_info, capabilities, lifecycle_state, connection_status").
+		Find(&engines).Error
+	return engines, err
 }
 
 func ListFormatReleases(ctx context.Context, db *gorm.DB, page, size int, search string) ([]FormatReleaseSummary, int64, error) {
@@ -271,6 +253,13 @@ func ListFormatReleases(ctx context.Context, db *gorm.DB, page, size int, search
 				status = "available"
 			}
 		}
+		operationStatus := status
+		if !row.Approved {
+			operationStatus = "withdrawn"
+		} else if available {
+			operationStatus = "approved"
+		}
+		operations.setExternalStatus(operationStatus)
 		result = append(result, FormatReleaseSummary{
 			PluginID: row.PluginID, FormatID: row.FormatID, ReleaseVersion: row.ReleaseVersion,
 			Origin: "external", ManagementKind: "format_plugin", RuntimeRequired: true,
@@ -335,6 +324,16 @@ func runtimeAvailability(engineType, registrar string, builtin bool, lifecycle, 
 		return "not_reported", false
 	}
 	return "online", true
+}
+
+// External table operations share one versioned protocol binding. They do not
+// depend on the host advertising workflow operator names.
+func (ops *FormatOperations) setExternalStatus(status string) {
+	if ops != nil {
+		for _, op := range []*FormatOperation{&ops.Identify, &ops.Metadata, &ops.Read, &ops.Preview} {
+			op.Status = status
+		}
+	}
 }
 
 func externalReleaseCapabilities(declaration string) ([]string, *FormatOperations, error) {
@@ -405,6 +404,16 @@ func ListTenantFormatChoices(ctx context.Context, db *gorm.DB, tenant uint, page
 			return nil, 0, err
 		}
 		row.Extensions = extensions
+		operationStatus := status
+		switch {
+		case !row.Selected:
+			operationStatus = "not_enabled"
+		case row.Available:
+			operationStatus = "enabled"
+		case runtimeAvailable:
+			operationStatus = "withdrawn"
+		}
+		operations.setExternalStatus(operationStatus)
 		row.Operations = operations
 		choices = append(choices, row.TenantFormatChoice)
 	}

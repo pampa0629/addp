@@ -2,8 +2,7 @@ package repository
 
 import "github.com/addp/common/format"
 
-// FormatOperations describes registered format interfaces, independently of
-// host health, deployment, tenant activation, source layout and authorization.
+// FormatOperations keeps registered methods separate from runtime evidence.
 type FormatOperations struct {
 	Identify FormatOperation `json:"identify"`
 	Metadata FormatOperation `json:"metadata"`
@@ -17,6 +16,17 @@ type FormatOperations struct {
 type FormatOperation struct {
 	Method          string `json:"method" enums:"undeclared,candidate,probe,inspect,rows,sample,text,bytes,child_rows,child_sample,slice,rows_text,sample_text,unsupported"`
 	RuntimeRequired bool   `json:"runtime_required"`
+	// Only runtime operations have a status. Approval is not tenant activation.
+	Status            string                `json:"status,omitempty"`
+	RequiredOperators []string              `json:"required_operators,omitempty"`
+	Hosts             []FormatOperationHost `json:"hosts,omitempty"`
+}
+
+type FormatOperationHost struct {
+	EngineID         uint     `json:"engine_id"`
+	Status           string   `json:"status"`
+	MissingOperators []string `json:"missing_operators,omitempty"`
+	WorkflowOnly     []string `json:"workflow_only,omitempty"`
 }
 
 func coreOperation(method string) FormatOperation {
@@ -93,7 +103,7 @@ func registeredOperations(s format.FormatCapabilitySnapshot) FormatOperations {
 	case impl.RuntimeContainerSlice:
 		ops.Preview = runtimeOperation("slice")
 	}
-	if !reader && sampler && ops.Read == none {
+	if !reader && sampler && ops.Read.Method == none.Method {
 		ops.Read = ops.Preview
 	}
 	switch {
@@ -101,6 +111,41 @@ func registeredOperations(s format.FormatCapabilitySnapshot) FormatOperations {
 		ops.Write = coreOperation("rows")
 	case impl.RuntimeScopeTableWriter:
 		ops.Write = runtimeOperation("child_rows")
+	}
+	if s.RuntimeBound {
+		plugin, _ := format.GetFormatPlugin(s.Descriptor.Format)
+		if f, ok := plugin.(format.RuntimeFormatDetectorFactory); ok {
+			ops.Identify.RequiredOperators = f.RequiredFormatDetectionOperators()
+		}
+		if ops.Metadata.RuntimeRequired {
+			switch f := plugin.(type) {
+			case format.RuntimeTableProviderFactory:
+				// Meta binds the same provider (and full operator set) as Manager.
+				ops.Metadata.RequiredOperators = f.RequiredTableReadOperators()
+			case format.RuntimeContainerInfoProviderFactory:
+				ops.Metadata.RequiredOperators = f.RequiredContainerInfoOperators()
+			case format.RuntimeMediaInfoProviderFactory:
+				ops.Metadata.RequiredOperators = f.RequiredMediaInfoOperators()
+			}
+		}
+		var read []string
+		switch f := plugin.(type) {
+		case format.RuntimeTableProviderFactory:
+			read = f.RequiredTableReadOperators()
+		case format.RuntimeScopeTableReaderFactory:
+			read = f.RequiredScopeTableReadOperators()
+		case format.RuntimeContainerSliceProviderFactory:
+			read = f.RequiredContainerSliceOperators()
+		}
+		if ops.Read.RuntimeRequired {
+			ops.Read.RequiredOperators = read
+		}
+		if ops.Preview.RuntimeRequired {
+			ops.Preview.RequiredOperators = read
+		}
+		if f, ok := plugin.(format.RuntimeScopeTableWriterFactory); ok && ops.Write.RuntimeRequired {
+			ops.Write.RequiredOperators = f.RequiredScopeTableWriteOperators()
+		}
 	}
 	return ops
 }

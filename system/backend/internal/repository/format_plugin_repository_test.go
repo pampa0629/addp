@@ -3,6 +3,7 @@ package repository_test
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -81,74 +82,8 @@ func TestListFormatPluginHostsKeepsOnlyActiveBuiltinGeopythonRuntimes(t *testing
 	}
 }
 
-func TestListFormatCapabilitiesReportsBuiltinAndSystemPluginInventory(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sqlDB.Close()
-	if err := db.AutoMigrate(&models.Engine{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Create(&models.Engine{
-		Name: "GeoPython online", EngineType: "geopython_workflow", RuntimeRegistrar: "addp-geopython",
-		IsBuiltin: true, LifecycleState: models.EngineLifecycleActive, ConnectionStatus: models.EngineConnectionOnline,
-	}).Error; err != nil {
-		t.Fatal(err)
-	}
-	rows, err := repository.ListFormatCapabilities(t.Context(), db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) == 0 {
-		t.Fatal("format capability inventory is empty")
-	}
-	var feather, netcdf, csv *repository.RuntimeFormatCapability
-	for i := range rows {
-		switch rows[i].FormatID {
-		case "feather":
-			feather = &rows[i]
-		case "netcdf":
-			netcdf = &rows[i]
-		case "csv":
-			csv = &rows[i]
-		}
-	}
-	if feather == nil || !feather.RuntimeAvailable || !feather.ExternalTableOverride || len(feather.RuntimeHosts) != 1 {
-		t.Fatalf("feather capability = %#v", feather)
-	}
-	if netcdf == nil || netcdf.ExternalTableOverride || netcdf.RuntimeCapabilities == nil {
-		t.Fatalf("netcdf capability = %#v", netcdf)
-	}
-	if feather.ManagementKind != "format_plugin" || feather.Origin != "system" || !feather.RuntimeRequired || feather.RegistrationScope != "system" {
-		t.Fatalf("feather classification = %#v", feather)
-	}
-	if csv == nil || csv.ManagementKind != "builtin" || csv.Origin != "system" || csv.RuntimeRequired || csv.RuntimeStatus != "not_required" || !csv.RuntimeAvailable || csv.RegistrationScope != "core" {
-		t.Fatalf("csv classification = %#v", csv)
-	}
-}
-
 func TestFormatOperationsFollowRegisteredInterfacesWithoutAHost(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sqlDB.Close()
-	if err := db.AutoMigrate(&models.Engine{}); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := repository.ListFormatCapabilities(t.Context(), db)
-	if err != nil {
-		t.Fatal(err)
-	}
+	rows := repository.RegisteredFormatCapabilities()
 	// Prefix runtime-dependent methods so every operation is checked independently.
 	want := map[string]string{
 		"csv":       "candidate inspect rows sample rows",
@@ -191,16 +126,16 @@ func TestFormatOperationsFollowRegisteredInterfacesWithoutAHost(t *testing.T) {
 	}
 }
 
-func assertExternalTableOperations(t *testing.T, ops *repository.FormatOperations) {
+func assertExternalTableOperations(t *testing.T, ops *repository.FormatOperations, status string) {
 	t.Helper()
 	want := repository.FormatOperations{
-		Identify: repository.FormatOperation{Method: "probe", RuntimeRequired: true},
-		Metadata: repository.FormatOperation{Method: "inspect", RuntimeRequired: true},
-		Read:     repository.FormatOperation{Method: "rows", RuntimeRequired: true},
-		Preview:  repository.FormatOperation{Method: "sample", RuntimeRequired: true},
+		Identify: repository.FormatOperation{Method: "probe", RuntimeRequired: true, Status: status},
+		Metadata: repository.FormatOperation{Method: "inspect", RuntimeRequired: true, Status: status},
+		Read:     repository.FormatOperation{Method: "rows", RuntimeRequired: true, Status: status},
+		Preview:  repository.FormatOperation{Method: "sample", RuntimeRequired: true, Status: status},
 		Write:    repository.FormatOperation{Method: "unsupported"},
 	}
-	if ops == nil || *ops != want {
+	if !reflect.DeepEqual(ops, &want) {
 		t.Fatalf("external operations: %+v, want %+v", ops, want)
 	}
 }
@@ -358,7 +293,16 @@ func checkFormatActivation(t *testing.T, db *gorm.DB, tenantA, tenantB uint) {
 			t.Fatalf("choices %v total %d: %v", rows, total, err)
 		}
 		row := rows[0]
-		assertExternalTableOperations(t, row.Operations)
+		status := "enabled"
+		switch {
+		case !selected:
+			status = "not_enabled"
+		case !available && row.RuntimeAvailable:
+			status = "withdrawn"
+		case !available:
+			status = row.RuntimeStatus
+		}
+		assertExternalTableOperations(t, row.Operations, status)
 		if row.Selected != selected || row.Available != available || row.ReleaseVersion != version || row.EngineName != engine.Name || row.EngineID != engine.ID || row.PluginID != plugin || row.FormatID != fmtID || !slices.Equal(row.Extensions, []string{".las"}) {
 			t.Fatalf("unexpected choice %+v", row)
 		}
@@ -376,6 +320,15 @@ func checkFormatActivation(t *testing.T, db *gorm.DB, tenantA, tenantB uint) {
 			t.Fatalf("discovery %s: %v %v", ext, rows, err)
 		}
 	}
+	must(repository.DisableFormatPlugin(db, tenantB, fmtID))
+	choice(tenantB, false, true, "1.0")
+	lookup(tenantB, "")
+	if candidates, err := repository.FormatCandidates(t.Context(), db, tenantB, ".las"); err != nil || len(candidates) != 0 {
+		t.Fatalf("paused plugin still a candidate: %v, %v", candidates, err)
+	}
+	lookup(tenantA, "1.0")
+	must(repository.EnableFormatPlugin(db, tenantB, engine.ID, fmtID, plugin))
+	lookup(tenantB, "1.0")
 	must(repository.DisableTenantFormatEngine(db, tenantB, engine.ID))
 	rows, err := repository.FormatCandidates(t.Context(), db, tenantB, ".las")
 	if err != nil || len(rows) != 0 {
@@ -415,7 +368,7 @@ func checkFormatActivation(t *testing.T, db *gorm.DB, tenantA, tenantB uint) {
 	if err != nil || total != 2 || len(releases) != 1 || releases[0].ReleaseVersion != "2.0" || releases[0].Approved || releases[0].ManifestDigest != d2 || !slices.Equal(releases[0].Extensions, []string{".las"}) {
 		t.Fatalf("release page %v total %d: %v", releases, total, err)
 	}
-	assertExternalTableOperations(t, releases[0].Operations)
+	assertExternalTableOperations(t, releases[0].Operations, "withdrawn")
 	must(approve("2.0", d2))
 	lookup(tenantA, "2.0")
 	if err := repository.WithdrawFormatRelease(db, plugin, "missing"); !errors.Is(err, gorm.ErrRecordNotFound) {

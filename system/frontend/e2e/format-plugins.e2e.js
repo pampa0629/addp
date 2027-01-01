@@ -9,7 +9,7 @@ const formatID = 'well_log_las'
 const pluginID = 'geology.well-log-las'
 const digest = 'sha256:' + 'a'.repeat(64)
 const core = method => ({ method, runtime_required: false })
-const host = method => ({ method, runtime_required: true })
+const host = (method, status = 'available') => ({ method, runtime_required: true, status })
 const tableOperations = {
   identify: core('candidate'), metadata: host('inspect'), read: host('rows'), preview: host('sample'), write: core('undeclared')
 }
@@ -92,7 +92,15 @@ async function fixture(page, scope, permissions, initialChoice, extraCatalog = [
     if (method !== 'GET') return route.fulfill({ status: 204 })
     const query = (url.searchParams.get('search') || '').toLowerCase()
     const records = url.pathname === tenantEndpoint ? [choice, ...extraChoices] : [platformRelease]
-    const data = records.filter(row =>
+    const data = records.map(row => {
+      if (!row?.operations) return row
+      const status = url.pathname === tenantEndpoint
+        ? !row.selected ? 'not_enabled' : row.available ? 'enabled' : 'offline'
+        : row.approved ? 'approved' : 'withdrawn'
+      const operations = Object.fromEntries(Object.entries(row.operations).map(([key, op]) =>
+        [key, op.runtime_required ? { ...op, status } : op]))
+      return { ...row, operations }
+    }).filter(row =>
       row && [row.format_id, row.plugin_id, row.release_version].some(value => value.toLowerCase().includes(query))
     )
     const current = Number(url.searchParams.get('page') || 1)
@@ -135,6 +143,7 @@ test('tenant can pause an unavailable saved choice and start a current deploymen
   await page.getByRole('button', { name: '暂停', exact: true }).click()
   await page.getByRole('dialog').getByRole('button', { name: '暂停', exact: true }).click()
   await expect(page.getByText('可启用', { exact: true })).toBeVisible()
+  await expect(page.getByRole('tabpanel').getByText('未启用', { exact: true })).toHaveCount(4)
   await page.getByRole('button', { name: '启动', exact: true }).click()
   await page.getByRole('dialog').getByRole('button', { name: '启动', exact: true }).click()
   await expect(page.getByRole('region', { name: '用户插件', exact: true }).getByText('已启用', { exact: true })).toBeVisible()
@@ -176,7 +185,7 @@ test('all tabs share the same columns, format details and action placement', asy
   let firstLayout
   for (const [name, id, extensions, runtime, state] of [
     ['内置格式', 'csv', '.csv', 'ADDP 核心', '已登记'],
-    ['系统插件', 'feather', '.feather, .arrow', 'GeoPython (#6)', '宿主在线'],
+    ['系统插件', 'feather', '.feather, .arrow', 'GeoPython (#6)', '全部可用'],
     ['用户插件', formatID, '.las', 'GeoPython (#6)', '已启用']
   ]) {
     await page.getByRole('tab', { name }).click()
@@ -210,7 +219,7 @@ test('all tabs share the same columns, format details and action placement', asy
     await expect(drawer.getByText(runtime, { exact: true })).toBeVisible()
     const summary = drawer.getByRole('region', { name: '格式处理能力' })
     await expect(summary.getByRole('term')).toHaveText(['识别', '元数据提取', '读取', '预览', '写入'])
-    await expect(summary.getByText('依赖 Runtime')).toHaveCount({ csv: 0, feather: 3, well_log_las: 4 }[id])
+    await expect(summary.getByText(name === '用户插件' ? '绑定生效' : '可用', { exact: true })).toHaveCount({ csv: 0, feather: 3, well_log_las: 4 }[id])
     if (name === '内置格式') await expect(drawer.getByText(/GeoPython/)).toHaveCount(0)
     await drawer.getByRole('button', { name: '关闭此对话框' }).click()
     await expect(drawer).toBeHidden()
@@ -259,7 +268,7 @@ test('user plugins keep server pagination and reset to the first search page', a
 
 test('system plugin without a host stays listed and cannot be activated', async ({ page }) => {
   await fixture(page, 'tenant', ['system.format_activation.update'], {}, [{
-    operations: { ...tableOperations, read: host('slice'), preview: host('slice') },
+    operations: { ...tableOperations, metadata: host('inspect', 'missing'), read: host('slice', 'missing'), preview: host('slice', 'missing') },
     format_id: 'netcdf', origin: 'system', management_kind: 'format_plugin', runtime_required: true,
     descriptor: { id: 'builtin-netcdf', data_type: 'container', layouts: ['single'] },
     runtime_hosts: [], runtime_available: false, runtime_status: 'unavailable', runtime_capabilities: ['container_slice']
@@ -278,7 +287,7 @@ test('system plugin without a host stays listed and cannot be activated', async 
   await row.getByRole('button', { name: '查看详情' }).click()
   const summary = page.getByRole('region', { name: '格式处理能力' })
   await expect(summary.getByText('切片', { exact: true })).toHaveCount(2)
-  await expect(summary.getByText('Runtime 暂不可用', { exact: true })).toHaveCount(3)
+  await expect(summary.getByText('没有承载 Runtime', { exact: true })).toHaveCount(3)
   await expect(summary.getByText('ADDP 核心', { exact: true })).toHaveCount(1)
 })
 
@@ -335,6 +344,7 @@ test('platform approval submits the verified image digest and withdrawal uses th
   await page.getByRole('button', { name: '撤回', exact: true }).click()
   await page.getByRole('dialog').getByRole('button', { name: '撤回', exact: true }).click()
   await expect(page.getByText('已撤回', { exact: true })).toBeVisible()
+  await expect(page.getByRole('tabpanel').getByText('发布已撤回', { exact: true })).toHaveCount(4)
   expect(requests.filter(item => item.method !== 'GET')).toEqual([
     { method: 'PUT', path: platformEndpoint, query: {}, body: { engine_id: 6, manifest_digest: digest, manifest } },
     { method: 'DELETE', path: `${platformEndpoint}/${pluginID}`, query: { version: '1.0.0' }, body: null }
@@ -347,4 +357,41 @@ test('an ordinary tenant user cannot open the page or read either management lis
   await expect(page).not.toHaveURL(/format-plugins$/)
   await expect(page.getByRole('heading', { name: '格式插件', exact: true })).toHaveCount(0)
   expect(requests).toEqual([])
+})
+
+test('partial system plugin shows per-host gaps without disabling core writes', async ({ page }) => {
+  const read = {
+    ...host('child_rows', 'unavailable'),
+    required_operators: ['vector_dataset.read_open', 'vector_dataset.read_batch', 'vector_dataset.read_close'],
+    hosts: [
+      { engine_id: 6, status: 'missing_operators', missing_operators: ['vector_dataset.read_close'] },
+      { engine_id: 8, status: 'workflow_only', workflow_only: ['vector_dataset.read_batch'] }
+    ]
+  }
+  await fixture(page, 'tenant', ['system.format_activation.update'], {}, [{
+    format_id: 'kml', origin: 'system', management_kind: 'format_plugin', runtime_required: true,
+    operations: {
+      identify: core('candidate'), metadata: { ...host('inspect'), required_operators: ['vector_dataset.inspect'],
+        hosts: [{ engine_id: 6, status: 'available' }, { engine_id: 8, status: 'discovery_failed' }] },
+      read, preview: { ...read, method: 'child_sample' }, write: core('rows')
+    },
+    descriptor: { id: 'builtin-kml', data_type: 'table', layouts: ['single'] },
+    runtime_hosts: [...release.runtime_hosts, { engine_id: 8, engine_name: 'Runtime B', status: 'online', available: true }],
+    runtime_available: false, runtime_status: 'partial', runtime_capabilities: ['scope_table_read']
+  }])
+  await page.goto(path)
+  await page.getByRole('tab', { name: /系统插件/ }).click()
+  const panel = page.getByRole('tabpanel')
+  await panel.getByText('全部 Runtime 状态').click()
+  await page.getByRole('option', { name: '部分可用' }).click()
+  await expect(panel.getByText('feather', { exact: true })).toHaveCount(0)
+  const row = panel.getByRole('row').filter({ hasText: 'kml' })
+  await expect(row.getByText('部分可用', { exact: true })).toBeVisible()
+  await expect(row.locator('.format-plugins__method')).toHaveText(['规则匹配', '可提取Runtime', '子表 / 图层暂不可用', '子表样本暂不可用', '表格'])
+  await row.getByRole('button', { name: '查看详情' }).click()
+  const summary = page.getByRole('region', { name: '格式处理能力' })
+  await expect(summary.getByText('GeoPython · #6 · 缺少算子 · vector_dataset.read_close')).toHaveCount(2)
+  await expect(summary.getByText('Runtime B · #8 · 仅限工作流 · vector_dataset.read_batch')).toHaveCount(2)
+  await expect(summary.getByText('Runtime B · #8 · 算子核验失败')).toBeVisible()
+  await expect(summary.getByText('ADDP 核心', { exact: true })).toHaveCount(2)
 })

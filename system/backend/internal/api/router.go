@@ -104,7 +104,7 @@ func SetupRouter(db *gorm.DB, cfg *config.Config, redisClient *redis.Client, mod
 	})
 
 	api := router.Group("/api/v1/system")
-	if err := RegisterFormatPluginRoutes(api, runtime, &FormatPluginHandler{db: db}); err != nil {
+	if err := RegisterFormatPluginRoutes(api, runtime, &FormatPluginHandler{db: db, engines: engineService}); err != nil {
 		panic(err)
 	}
 	if err := RegisterInfraConfigurationRoutes(api, runtime, &InfraConfigurationHandler{

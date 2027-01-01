@@ -8,6 +8,7 @@ import (
 	commonauth "github.com/addp/common/authorization"
 	sharedauth "github.com/addp/common/middleware/auth"
 	"github.com/addp/system/internal/authorization"
+	"github.com/addp/system/internal/repository"
 	"github.com/gin-gonic/gin"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -34,6 +35,8 @@ func TestFormatManagementListsKeepTheirUserContextAndPermission(t *testing.T) {
 		status                        int
 	}{
 		{"platform needs its permission", "platform", "system.format_activation.update", platformList, http.StatusForbidden},
+		{"platform capabilities require release permission", "platform", "system.format_activation.update", platformList + "/capabilities", http.StatusForbidden},
+		{"tenant capabilities require activation permission", "tenant", "system.format_release.update", tenantList + "/capabilities", http.StatusForbidden},
 		{"platform hosts needs its permission", "platform", "system.format_activation.update", platformList + "/hosts", http.StatusForbidden},
 		{"tenant cannot list platform releases", "tenant", "system.format_release.update", platformList, http.StatusForbidden},
 		{"tenant needs its permission", "tenant", "system.format_release.update", tenantList, http.StatusForbidden},
@@ -128,7 +131,7 @@ func TestFormatBindingAllowsGeoPythonHostAndRejectsOtherClients(t *testing.T) {
 		`CREATE TABLE engines (id INTEGER PRIMARY KEY, tenant_id INTEGER, is_builtin BOOLEAN, engine_type TEXT, runtime_registrar TEXT, lifecycle_state TEXT, connection_status TEXT, capabilities TEXT)`,
 		`CREATE TABLE format_plugin_releases (plugin_id TEXT, release_version TEXT, format_id TEXT, manifest_digest TEXT, declaration TEXT, approved BOOLEAN)`,
 		`CREATE TABLE format_plugin_deployments (engine_id INTEGER, format_id TEXT, plugin_id TEXT, release_version TEXT, registrar TEXT)`,
-		`CREATE TABLE format_plugin_activations (tenant_id INTEGER, format_id TEXT, engine_id INTEGER, plugin_id TEXT)`,
+		`CREATE TABLE format_plugin_activations (tenant_id INTEGER, format_id TEXT, engine_id INTEGER, plugin_id TEXT, PRIMARY KEY (tenant_id, format_id))`,
 	} {
 		if err := db.Exec(statement).Error; err != nil {
 			t.Fatal(err)
@@ -174,6 +177,21 @@ func TestFormatBindingAllowsGeoPythonHostAndRejectsOtherClients(t *testing.T) {
 	}
 	if !strings.Contains(response.Body.String(), `"engine_id":6`) {
 		t.Fatalf("GeoPython binding response=%s", response.Body.String())
+	}
+
+	if err := repository.DisableFormatPlugin(db, 3, "well_log_las"); err != nil {
+		t.Fatal(err)
+	}
+	response = performModuleRegistryRequest(router, http.MethodGet, "/format/runtime/format-bindings/well_log_las", "")
+	if response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), digest) {
+		t.Fatalf("paused format binding status=%d, want 404 without deployment", response.Code)
+	}
+	if err := repository.EnableFormatPlugin(db, 3, 6, "well_log_las", "geology.well-log-las"); err != nil {
+		t.Fatal(err)
+	}
+	response = performModuleRegistryRequest(router, http.MethodGet, "/format/runtime/format-bindings/well_log_las", "")
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), digest) {
+		t.Fatalf("resumed format binding status=%d, want 200 with matching deployment", response.Code)
 	}
 
 	unknownClient := "addp-unknown"
