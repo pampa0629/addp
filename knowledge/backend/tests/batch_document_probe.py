@@ -12,11 +12,48 @@ import httpx
 import psycopg
 
 from batch_document import prepare_from_executor
-from flow import parse_index_parts
+from flow import Document, parse_index_parts
+from index_delivery import recover_writes
 from batch_store import BatchStore
 from batch_worker import BatchClaim, BatchWorkerConflict
 from protection import ProjectionStore
 from search import SearchIndex
+
+
+async def recover(db, record):
+    item, = record.plan.entries
+    doc = Document(record.tenant, record.library, 4, item.item)
+    generation, = await (await db.execute(
+        "SELECT generation FROM pdf_generation WHERE (tenant,library,engine,item)=(%s,%s,%s,%s)", doc.key,
+    )).fetchone()
+    operations = []
+
+    def transport(request):
+        path = request.url.path
+        operations.append((request.method, path))
+        identity = {"indexUid": "knowledge_pdf", "customMetadata": str(generation),
+                    "enqueuedAt": "2027-01-01T00:00:00.123456789Z"}
+        if path == "/tasks/0":
+            return httpx.Response(200, json={**identity, "uid": 0, "type": "documentAdditionOrUpdate",
+                                             "status": "succeeded"})
+        identity["type"] = "documentDeletion"
+        if path == "/indexes/knowledge_pdf/documents/delete":
+            if (json.loads(request.content) != {"filter": f'generation = "{generation.hex}"'}
+                    or request.url.params["customMetadata"] != str(generation)):
+                raise AssertionError("wrong version removed")
+            return httpx.Response(202, json={**identity, "taskUid": 1})
+        if path == "/tasks/1":
+            return httpx.Response(200, json={**identity, "uid": 1, "status": "succeeded"})
+        raise AssertionError("unexpected recovery call")
+
+    index = SearchIndex("https://index.invalid", "synthetic", 0)
+    async with index.client:
+        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
+                          new=httpx.MockTransport(transport).handle_async_request):
+            await recover_writes(db, index, doc)
+            await recover_writes(db, index, doc)
+    if operations != [("GET", "/tasks/0"), ("POST", "/indexes/knowledge_pdf/documents/delete"), ("GET", "/tasks/1")]:
+        raise AssertionError("missing receipt or repeated cleanup")
 
 
 async def main():
@@ -28,6 +65,18 @@ async def main():
     ) as db:
         store = BatchStore(db, 7, 1)
         record = await store.get(UUID(batch))
+        if phase == "recover":
+            await recover(db, record)
+            return
+        if phase == "settle-recovered":
+            # This fixture contains exactly one reserved generation.
+            settled, = await (await db.execute(
+                "SELECT count(*)=1 AND bool_and(NOT writer_open AND failure_code='index_write_reconciled') "
+                "FROM pdf_generation",
+            )).fetchone()
+            if not settled or (await store.settle_reconciled(record)).state != "failed":
+                raise AssertionError("unverified cleanup")
+            return
         if phase == "settle":
             for entry, outcome in zip(record.plan.entries, outcomes, strict=True):
                 claim = await store.claim(record, entry.idempotency_key)

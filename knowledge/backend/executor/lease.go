@@ -209,27 +209,52 @@ func (a Attempt) CloseSettled(ctx context.Context, db *gorm.DB) error {
 		if err != nil {
 			return err
 		}
-		failed := 0
-		for _, outcome := range progress {
-			switch outcome {
-			case "failed":
-				failed++
-			case "succeeded", "skipped":
-			default:
-				return ErrScope
-			}
+		expected, err := batchOutcome(progress, false, false)
+		if err != nil || expected != state {
+			return ErrScope
 		}
 		// Common has no partial outcome. Keep per-item facts in Knowledge.
-		expected, status := "partial_failed", execution.ExecutionStatusFailed
-		switch failed {
-		case 0:
-			expected, status = "succeeded", execution.ExecutionStatusSuccess
-		case len(progress):
-			expected = "failed"
-		}
-		if state != expected {
-			return ErrScope
+		status := execution.ExecutionStatusFailed
+		if state == "succeeded" {
+			status = execution.ExecutionStatusSuccess
 		}
 		return execution.CompleteWithLease(ctx, tx, a.Lease, status, nil)
 	})
+}
+
+// batchOutcome checks the same durable projection as Python aggregate_batch_state
+// when the executor validates a publication, stops a child or closes a lease.
+func batchOutcome(progress map[string]string, canceled, unknown bool) (string, error) {
+	var stopped, failed, successful bool
+	for _, value := range progress {
+		switch value {
+		case "pending", "building":
+			unknown = true
+		case "failed":
+			failed = true
+		case "succeeded", "skipped":
+			successful = true
+		case "canceled":
+			if !canceled {
+				return "", ErrScope
+			}
+			stopped = true
+		default:
+			return "", ErrScope
+		}
+	}
+	switch {
+	case len(progress) == 0:
+		return "", ErrScope
+	case unknown:
+		return "running", nil
+	case stopped:
+		return "canceled", nil
+	case failed && successful:
+		return "partial_failed", nil
+	case failed:
+		return "failed", nil
+	default:
+		return "succeeded", nil
+	}
 }

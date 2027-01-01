@@ -98,7 +98,7 @@ func runHandoff(t *testing.T, stage string) {
 		cmd := exec.CommandContext(childCtx, "venv/bin/python", "-m", "tests.batch_document_probe", schema, id, phase)
 		cmd.Dir = ".."
 		// Do not include the payload or child exception in test failures.
-		if phase == "claim" {
+		if phase == "claim" || phase == "recover" || phase == "settle-recovered" {
 			must(t, cmd.Run())
 			return
 		}
@@ -180,6 +180,9 @@ func runHandoff(t *testing.T, stage string) {
 			if !untouched || reservation.Check(ctx, db) != nil {
 				t.Fatal("unexpected side effect for missing directory")
 			}
+			must(t, reservation.Interrupt(ctx, db))
+			expectInterrupted(t, db, "failed", "failed", "failed", "publication_failed", false, false)
+			must(t, a.CloseSettled(ctx, db))
 			return
 		}
 		var state, code string
@@ -211,6 +214,15 @@ func runHandoff(t *testing.T, stage string) {
 			must(t, reservation.Check(ctx, db))
 		} else if state != "failed" || code != "index_write_unknown" {
 			t.Fatal("unconfirmed cleanup did not retain the barrier")
+		}
+		if stage == "stage-lost" {
+			must(t, reservation.Interrupt(ctx, db))
+			expectInterrupted(t, db, "running", "building", "failed", "index_write_unknown", true, true)
+			probe("recover", 0)
+			must(t, reservation.Interrupt(ctx, db))
+			expectInterrupted(t, db, "running", "failed", "failed", "index_write_reconciled", false, true)
+			probe("settle-recovered", 0)
+			must(t, a.CloseSettled(ctx, db))
 		}
 		return
 	}
