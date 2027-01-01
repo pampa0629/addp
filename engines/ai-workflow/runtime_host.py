@@ -23,6 +23,7 @@ from addp_common.workflow_runtime import WorkflowValidationError, validate_workf
 from detection import Box, DetectionModel
 from segmentation import InstanceSpec, Model, PromptModel, PROMPT_TARGETS
 from workflow import Execution, detection_partition, operators, workflow_shape
+from land_conversion import is_land_conversion_workflow
 
 CLIENT_ID = "addp-ai-workflow"
 LOG = logging.getLogger(__name__)
@@ -77,7 +78,7 @@ def registration(port):
     if not host:
         raise ValueError("missing RUNTIME_HOST")
     return dict(engine_type="ai_workflow", name="AI Workflow", is_builtin=True,
-                description="本地影像分割、旋转目标检测与建筑候选复核",
+                description="本地影像分割、旋转目标检测、建筑候选复核与耕地变化复核",
                 connection_info=dict(protocol="http", host=host, port=runtime_advertised_port(port)),
                 capabilities=dict(schema_version="engine.capabilities/v1", engine_type="ai_workflow",
                                   engine_family="workflow", compute=dict(workflow=workflow)))
@@ -125,8 +126,11 @@ class Host:
                 or identity.token_type != "service_access_token"
                 or identity.principal_type != "service_principal"
                 or identity.client_id != "addp-develop" or identity.context_type != "tenant"
-                or identity.tenant_id != tenant or "addp.api" not in identity.audiences
-                or f"inference.{operation}_profile.read" not in identity.permissions):
+                or identity.tenant_id != tenant or "addp.api" not in identity.audiences):
+            raise PermissionError
+        permission = ("system.execution_authorization.execute" if operation == "land_conversion"
+                      else f"inference.{operation}_profile.read")
+        if permission not in identity.permissions:
             raise PermissionError
 
     def call(self, tenant, url, body=None, *, limit=4096):
@@ -155,6 +159,10 @@ class Host:
     def authorize(self, request):
         body = request.get_json()
         runtime = body["runtime"]
+        if is_land_conversion_workflow(body.get("workflow_def")):
+            tenant = runtime.get("tenant_id") if isinstance(runtime, dict) else None
+            self.require_develop(request, tenant, "land_conversion")
+            return None
         tenant = runtime.get("tenant_id")
         binding = runtime.get("semantic_execution")
         detection = binding.get("detection", False) if isinstance(binding, dict) else False

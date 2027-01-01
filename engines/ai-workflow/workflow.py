@@ -93,6 +93,16 @@ def operators(language="zh-cn"):
             param("input_raster", "raster", tr("分割栅格", "Segmentation raster"), param_type="input"),
             param("access_plan", "object", tr("新建目标计划", "Target creation plan")),
         ], "object"),
+        spec("land_conversion_load", tr("读取耕地变化任务清单", "Read farmland conversion manifest"), "read", [
+            param("access_plan", "object", tr("任务清单读取计划", "Manifest read plan")),
+        ], "object"),
+        spec("land_conversion_review", tr("复核耕地转非耕地证据", "Review farmland-to-nonfarmland evidence"), "read", [
+            param("manifest", "object", tr("已授权候选清单", "Authorized candidate manifest"), param_type="input"),
+        ], "object"),
+        spec("land_conversion_save", tr("保存耕地变化复核结果", "Save farmland conversion review"), "write", [
+            param("reviewed", "object", tr("复核结果", "Review result"), param_type="input"),
+            param("access_plan", "object", tr("新建 GeoJSON 目标计划", "GeoJSON target creation plan")),
+        ], "object"),
     ]
 
 

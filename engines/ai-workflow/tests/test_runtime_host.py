@@ -216,8 +216,9 @@ def test_host_dispatch_and_status(tmp_path, runtime):
     assert payload["connection_info"]["port"] == client.base_url.port
     items = client.get("/api/operators").json()["operators"]
     assert {op["id"] for op in items} == {"raster_load", "semantic_segment", "instance_segment", "raster_save",
-                                              "candidate_load", "building_review", "candidate_save", "oriented_object_detect", "prompt_segment"}
-    assert len(items) == 9
+                                              "candidate_load", "building_review", "candidate_save", "oriented_object_detect", "prompt_segment",
+                                              "land_conversion_load", "land_conversion_review", "land_conversion_save"}
+    assert len(items) == 12
     prompt = next(op for op in items if op["id"] == "prompt_segment")
     fields = {p["name"]: p for p in prompt["parameters"]}
     assert set(fields) == {"image", "model_profile_id", "scale", "target"}

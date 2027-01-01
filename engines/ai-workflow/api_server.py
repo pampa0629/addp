@@ -1,5 +1,7 @@
 """addp.workflow/v1 application. No anonymous or self-authorized execution path."""
 from time import monotonic
+from pathlib import Path
+from tempfile import mkdtemp
 
 from flask import Flask, jsonify, request
 from osgeo import gdal
@@ -10,6 +12,7 @@ from addp_common.workflow_runtime.health import health_dependency, runtime_healt
 from detection import DetectionModel
 from segmentation import PromptModel
 from workflow import Pipeline, operators, validate
+from land_conversion import LandConversionPipeline, is_land_conversion_workflow, validate_land_conversion_workflow
 from runtime_host import Unavailable
 
 
@@ -65,6 +68,29 @@ def create_app(authorize, require_dispatcher):
             return failure("WORKFLOW_INVALID", 400)
         definition, runtime = body["workflow_def"], body["runtime"]
         try:
+            if is_land_conversion_workflow(definition):
+                # Land conversion is a deterministic, non-model workflow. It
+                # uses the generic execution authorization and its own runtime
+                # scope instead of borrowing semantic/detection profile auth.
+                from addp_common.workflow_runtime import validate_execution_authorization
+                validate_execution_authorization(
+                    definition,
+                    operator_effects={
+                        "land_conversion_load": ["read"],
+                        "land_conversion_review": ["read"],
+                        "land_conversion_save": ["write"],
+                    },
+                    runtime=runtime,
+                )
+                if not isinstance(runtime.get("land_conversion_execution"), dict):
+                    raise ValueError("land conversion execution binding is required")
+                validate_land_conversion_workflow(definition, runtime)
+                authorize(request)
+                runner = LandConversionPipeline(runtime, Path(mkdtemp(prefix="addp-land-")))
+                snapshot = registry.submit(runner, definition, admission=admission, tenant_id=runtime["tenant_id"])
+                scopes[snapshot.execution_id] = (runtime["tenant_id"], lambda: None, "land_conversion")
+                return jsonify(status=snapshot.status, execution_id=snapshot.execution_id,
+                               execution_time_ms=(monotonic()-start)*1000), 202
             execution = authorize(request)
             if execution is None:
                 raise PermissionError
