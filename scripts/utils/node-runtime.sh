@@ -4,6 +4,9 @@
 # Run inside the Node-only process or subshell. Keep the parent launcher intact
 # for backend startup. Enumerate exported names only, never credential values.
 addp_clear_node_service_credentials() {
+  unset POSTGRES_USER POSTGRES_PASSWORD ADDP_DATABASE_RUNTIME_USER ADDP_DATABASE_RUNTIME_PASSWORD \
+    ADDP_DATABASE_DEPLOY_USER ADDP_DATABASE_DEPLOY_PASSWORD KNOWLEDGE_DSN ADDP_INFRA_PG_CONFIG_PASSWORD \
+    ADDP_DATABASE_BOOTSTRAP_USER ADDP_DATABASE_BOOTSTRAP_PASSWORD PGUSER PGPASSWORD PGPASSFILE MYSQL_PWD MYSQL_ROOT_PASSWORD || return 1
   local name restore_case=0
   if ! shopt -q nocasematch; then
     shopt -s nocasematch

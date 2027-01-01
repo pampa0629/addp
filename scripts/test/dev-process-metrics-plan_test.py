@@ -313,6 +313,106 @@ addp_dev_owned_listener() { test "$1" = knowledge-backend && test "$2" = 18236; 
             self.assertEqual(list(state.iterdir()), [stale.parent])
             self.assertTrue(stale.is_dir())
 
+    def test_database_preflight_matches_actual_scoped_dependencies(self):
+        policy = importlib.import_module("scripts.infra.module-database")
+        source = (ROOT / "scripts/dev/start.sh").read_text()
+        plan = source[source.index("# 解析命令行参数"):source.index("# The shared manifest")]
+        plan = plan[:plan.index("addp_frontend_manifest_rows()")] + "addp_enable_all_frontends() { :; }\n" + plan[plan.index("enable_single_module_common_dependencies()"):]
+        plan = "source scripts/dev/worker-units.sh\n" + plan + "\nset | grep '^START_.*=true$'"
+        for name in sorted(policy.OWNERS | {"portal", "knowledge", "console", "duckdb"}):
+            with self.subTest(name=name):
+                flags = subprocess.check_output(["bash", "-ec", plan, "_", "-" + name],
+                                                cwd=ROOT, env={"PATH": os.environ["PATH"]}, text=True)
+                expected = {owner for owner in policy.OWNERS if f"START_{owner.upper()}_BACKEND=true" in flags}
+                if "START_GATEWAY=true" in flags:
+                    expected.add("gateway")
+                self.assertEqual(policy.native_selection("scoped", [name]), expected)
+
+    def test_private_database_login_follows_owner_and_exact_unit(self):
+        policy = importlib.import_module("scripts.infra.module-database")
+        owners = (LAUNCH.BACKEND_MODULES - {"knowledge", "portal"}) | {"system", "gateway"}
+        self.assertEqual(policy.OWNERS, owners)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            private = policy.directory(root)
+            private.mkdir(mode=0o700, parents=True)
+            cdc = root / LAUNCH.CDC_SECRET_FILE
+            cdc.write_text(CDC_SECRET_FIXTURE)
+            cdc.chmod(0o600)
+            env = dict(PROJECT_ROOT=str(root), ADDP_DATABASE_RUNTIME_MODULES=",".join(sorted(owners)),
+                       POSTGRES_USER="bootstrap", POSTGRES_PASSWORD="bootstrap-fixture",
+                       ADDP_DATABASE_DEPLOY_USER="deploy", ADDP_DATABASE_DEPLOY_PASSWORD="deploy-fixture",
+                       ADDP_DATABASE_RUNTIME_USER="shared", ADDP_DATABASE_RUNTIME_PASSWORD="shared-fixture",
+                       KNOWLEDGE_DSN="private-dsn")
+            extra = {"ADDP_DATABASE_BOOTSTRAP_USER", "ADDP_DATABASE_BOOTSTRAP_PASSWORD", "PGUSER",
+                     "PGPASSWORD", "PGPASSFILE", "MYSQL_PWD", "MYSQL_ROOT_PASSWORD"}
+            env.update(dict.fromkeys(extra, "installer-only"))
+            env["ADDP_INFRA_PG_CONFIG_PASSWORD"] = "system-only"
+            for owner in owners:
+                path = private / (owner + ".env")
+                path.write_text(f"{policy.USER}=addp_{owner}_runtime\n{policy.PASSWORD}={owner * 8}1234567890\n")
+                path.chmod(0o600)
+            units = [(m, m, "ingress" if m == "gateway" else "backend") for m in owners]
+            units.extend((u, m, "worker") for u, m in LAUNCH.WORKER_MODULES.items())
+            denied = [("portal", "portal", "backend"), ("knowledge", "knowledge", "backend"),
+                      ("meta-worker-1", "transfer", "worker"), ("asset", "system", "backend"),
+                      ("system", "system", "worker"), ("transfer-bounded-worker-3", "transfer", "worker")]
+            for unit in units + denied:
+                with self.subTest(unit=unit), mock.patch.object(os, "execvpe") as receiver:
+                    LAUNCH.launch([*unit, "receiver", "program"], env)
+                    actual = receiver.call_args.args[2]
+                    self.assertFalse({"POSTGRES_USER", "POSTGRES_PASSWORD", "ADDP_DATABASE_DEPLOY_USER",
+                                      "ADDP_DATABASE_DEPLOY_PASSWORD", policy.MODULES} & actual.keys())
+                    self.assertFalse(extra & actual.keys())
+                    self.assertEqual(actual.get("ADDP_INFRA_PG_CONFIG_PASSWORD"),
+                                     "system-only" if unit == ("system", "system", "backend") else None)
+                    self.assertEqual(actual.get("KNOWLEDGE_DSN"), "private-dsn" if unit[1] == "knowledge" else None)
+                    if unit in denied:
+                        self.assertFalse({policy.USER, policy.PASSWORD} & actual.keys())
+                    else:
+                        self.assertEqual(actual[policy.USER], f"addp_{unit[1]}_runtime")
+                        self.assertEqual(actual[policy.PASSWORD], unit[1] * 8 + "1234567890")
+            self.assertEqual(env[policy.USER], "shared")
+            env[policy.MODULES] = "system"
+            with mock.patch.object(os, "execvpe") as receiver:
+                LAUNCH.launch(["meta", "meta", "backend", "receiver", "program"], env)
+                self.assertEqual(receiver.call_args.args[2][policy.USER], "shared")
+            path = private / "system.env"
+            good = path.read_text()
+            path.unlink()
+            def rejected():
+                with mock.patch.object(os, "execvpe") as receiver, contextlib.redirect_stderr(io.StringIO()) as errors:
+                    self.assertEqual(LAUNCH.launch(["system", "system", "backend", "receiver", "program"], env), 1)
+                    receiver.assert_not_called()
+                    self.assertNotIn("1234567890", errors.getvalue())
+            rejected()
+            path.symlink_to(private / "meta.env")
+            rejected()
+            path.unlink()
+            for content in [good, good.replace("system", "manager"), good + "EXTRA=1\n", "", good.replace("system", "$")]:
+                path.write_text(content)
+                path.chmod(0o644 if content == good else 0o600)
+                rejected()
+            path.write_text(good)
+            path.chmod(0o600)
+            private.chmod(0o755)
+            rejected()
+            private.chmod(0o700)
+            for value in ("system,unknown", "system,system", "portal", "system,"):
+                env[policy.MODULES] = value
+                rejected()
+
+    def test_database_credentials_not_exported_to_python_or_node_tools(self):
+        names = ("POSTGRES_USER", "POSTGRES_PASSWORD", "ADDP_DATABASE_DEPLOY_USER", "ADDP_DATABASE_DEPLOY_PASSWORD",
+                 "ADDP_DATABASE_RUNTIME_USER", "ADDP_DATABASE_RUNTIME_PASSWORD", "KNOWLEDGE_DSN",
+                 "ADDP_DATABASE_BOOTSTRAP_USER", "ADDP_DATABASE_BOOTSTRAP_PASSWORD", "ADDP_INFRA_PG_CONFIG_PASSWORD",
+                 "PGUSER", "PGPASSWORD", "PGPASSFILE", "MYSQL_PWD", "MYSQL_ROOT_PASSWORD")
+        for script, function in (("dev/lifecycle-lock.sh", "addp_prepare_python_environment"),
+                                 ("utils/node-runtime.sh", "addp_clear_node_service_credentials")):
+            result = subprocess.check_output(["bash", "-ec", f"source scripts/{script}; {function}; compgen -e"],
+                                             cwd=ROOT, env=dict.fromkeys(names, "fixture"), text=True)
+            self.assertFalse(set(names) & set(result.splitlines()))
+
     def test_hosted_process_receives_only_its_database_runtime_credentials(self):
         install_keys = ("POSTGRES_USER", "POSTGRES_PASSWORD",
                         "ADDP_DATABASE_DEPLOY_USER", "ADDP_DATABASE_DEPLOY_PASSWORD")
@@ -322,7 +422,8 @@ addp_dev_owned_listener() { test "$1" = knowledge-backend && test "$2" = 18236; 
         for module, role in (("system", "backend"), ("meta", "backend"), ("meta", "worker"),
                              ("gateway", "ingress"), ("inference", "backend"), ("workbench", "backend"), ("agent", "backend"), ("copilot", "backend"), ("orchestrator", "backend"), ("monitor", "backend"), ("standard", "backend"), ("model", "backend"), ("service", "backend"), ("asset", "backend"), ("catalog", "backend"), ("graph", "backend"), ("ontology", "backend"), ("develop", "backend"), ("quality", "backend"), ("quality", "worker"), ("transfer", "backend"), ("transfer", "worker")):
             with self.subTest(module=module, role=role), mock.patch.object(os, "execvpe") as receiver:
-                LAUNCH.launch([module, module, role, "receiver", "program"], env)
+                unit = module if role != "worker" else ("transfer-bounded-worker-1" if module == "transfer" else module + "-worker-1")
+                LAUNCH.launch([unit, module, role, "receiver", "program"], env)
                 actual = receiver.call_args.args[2]
                 self.assertEqual({key for key in install_keys if key in actual},
                                  set())

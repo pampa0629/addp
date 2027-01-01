@@ -702,8 +702,11 @@ source "${SCRIPT_DIR}/platform-database.sh"
 addp_dev_select_database || exit 1
 
 # 显示启动计划前核验所需的平台运行凭据
-if [[ "${ADDP_ONLINE_HOST:-0}" != 1 && "$START_SYSTEM_BACKEND" == true ]]; then
-  addp_require_dev_database_runtime || exit 1
+if [[ "${ADDP_ONLINE_HOST:-0}" != 1 && ( "$START_SYSTEM_BACKEND" == true || -n "${ADDP_DATABASE_RUNTIME_MODULES:-}" ) ]]; then
+  database_scope=scoped
+  if [[ "$START_ALL" == true ]]; then database_scope=all; fi
+  if [[ "$backend_only" == true || "${EXACT_PROCESS:-false}" == true ]]; then database_scope=exact; fi
+  addp_require_dev_database_runtime "$database_scope" "${SELECTED_MODULES[@]}" || exit 1
 fi
 
 if [ "$START_ALL" = true ]; then
@@ -2272,7 +2275,8 @@ start_runtime_copilot() (
 # 正在运行的服务只复用；不能在检查 PID/端口之前改写其环境。
 if check_service_running "copilot-backend" "$COPILOT_BACKEND_PORT"; then
   addp_prepare_python_backend "$ROOT_DIR" copilot || exit 1
-  addp_dev_prepare_database copilot || exit 1
+  (export ADDP_DATABASE_RUNTIME_USER ADDP_DATABASE_RUNTIME_PASSWORD ADDP_DATABASE_DEPLOY_USER ADDP_DATABASE_DEPLOY_PASSWORD
+   addp_dev_prepare_database copilot) || exit 1
   addp_prepare_python_build_identity "$ROOT_DIR" copilot || exit 1
   echo "启动 Copilot Backend..."
   cd copilot/backend
@@ -2282,7 +2286,7 @@ if check_service_running "copilot-backend" "$COPILOT_BACKEND_PORT"; then
   # SYSTEM_URL 已由 generate_service_urls() 自动生成
 
   # 直接使用虚拟环境的 Python
-  (export COPILOT_SERVICE_CLIENT_SECRET && exec python3 "${PROJECT_ROOT}/scripts/dev/process-metrics-launch.py" copilot copilot backend "${PROJECT_ROOT}/.dev-bins/addp-runtime-log" ./venv/bin/python main.py) &
+  (export COPILOT_SERVICE_CLIENT_SECRET ADDP_DATABASE_RUNTIME_USER ADDP_DATABASE_RUNTIME_PASSWORD && exec python3 "${PROJECT_ROOT}/scripts/dev/process-metrics-launch.py" copilot copilot backend "${PROJECT_ROOT}/.dev-bins/addp-runtime-log" ./venv/bin/python main.py) &
   COPILOT_PID=$!
   echo $COPILOT_PID > ../../.dev-pids/copilot-backend.pid
   cd ../..
@@ -2320,13 +2324,14 @@ start_runtime_agent() (
 
   if check_service_running "agent-backend" "$AGENT_BACKEND_PORT"; then
     addp_prepare_python_backend "$ROOT_DIR" agent || exit 1
-    addp_dev_prepare_database agent || exit 1
+    (export ADDP_DATABASE_RUNTIME_USER ADDP_DATABASE_RUNTIME_PASSWORD ADDP_DATABASE_DEPLOY_USER ADDP_DATABASE_DEPLOY_PASSWORD
+     addp_dev_prepare_database agent) || exit 1
     addp_prepare_python_build_identity "$ROOT_DIR" agent || exit 1
     echo "启动 Agent Backend..."
     cd agent/backend
     export PORT=$AGENT_BACKEND_PORT
     # 使用 main.py 绝对路径启动，便于停止脚本核对进程身份。
-    (export AGENT_SERVICE_CLIENT_SECRET && exec python3 "${PROJECT_ROOT}/scripts/dev/process-metrics-launch.py" agent agent backend "${PROJECT_ROOT}/.dev-bins/addp-runtime-log" ./venv/bin/python "${PROJECT_ROOT}/agent/backend/main.py") &
+    (export AGENT_SERVICE_CLIENT_SECRET ADDP_DATABASE_RUNTIME_USER ADDP_DATABASE_RUNTIME_PASSWORD && exec python3 "${PROJECT_ROOT}/scripts/dev/process-metrics-launch.py" agent agent backend "${PROJECT_ROOT}/.dev-bins/addp-runtime-log" ./venv/bin/python "${PROJECT_ROOT}/agent/backend/main.py") &
     AGENT_PID=$!
     echo $AGENT_PID > ../../.dev-pids/agent-backend.pid
     cd ../..
