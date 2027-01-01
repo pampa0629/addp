@@ -5,8 +5,9 @@
         <h3>{{ selection?.display.label || t('knowledge.pick') }}</h3>
         <small v-if="selection">{{ selection.display.engine_name }} · {{ selection.display.path }}</small>
       </div>
-      <el-button :icon="FolderOpened" :disabled="busy || !!batch" @click="choose(false)">{{ t('knowledge.choose') }}</el-button>
-      <el-button v-if="canEdit" :disabled="busy || !!batch" @click="choose(true)">{{ t('knowledge.batchLink') }}</el-button>
+      <el-button :icon="FolderOpened" :disabled="busy || !!batch" @click="choose('single')">{{ t('knowledge.choose') }}</el-button>
+      <el-button v-if="canEdit" :disabled="busy || !!batch" @click="choose('multiple')">{{ t('knowledge.batchLink') }}</el-button>
+      <el-button v-if="canEdit" :disabled="busy || !!batch" @click="choose('folder')">{{ t('knowledge.pickFolder') }}</el-button>
     </div>
     <p>{{ t('knowledge.hint') }}</p>
     <BatchLinkList v-if="batch && canEdit" :library="library" :selections="batch" :documents="documents"
@@ -50,23 +51,31 @@
         {{ t('knowledge.loadMoreDocuments') }}
       </el-button>
     </section>
-    <el-dialog v-model="picking" destroy-on-close :title="t(multiple ? 'knowledge.batchLink' : 'knowledge.choose')" width="min(960px, 96vw)">
+    <el-dialog v-model="picking" destroy-on-close :title="t(folderMode ? 'knowledge.pickFolder' : multiple ? 'knowledge.batchLink' : 'knowledge.choose')" width="min(960px, 96vw)">
+      <p v-if="folderMode">{{ t('knowledge.folderHint', { limit: batchLimit }) }}</p>
       <el-form label-position="top">
-      <ResourceTreePicker v-model="draft" :multiple="multiple" :max-selections="100" mode="item" :engine-filter="documentEngine" :node-filter="documentNodeVisible"
-          :selectable-filter="selectableDocument" search-selectable-only
+        <ResourceTreePicker v-model="draft" :multiple="multiple" :max-selections="batchLimit" :disabled="discovering"
+          :mode="folderMode ? 'node' : 'item'" :engine-filter="documentEngine" :node-filter="documentNodeVisible"
+          :selectable-filter="folderMode ? selectableFolder : selectableDocument" search-selectable-only
           engine-multiple select-all-engines-by-default :show-engine-selector="false"
           defer-engine-roots :default-expand-root="false"
           :engine-label="t('knowledge.engine')" :engine-placeholder="t('knowledge.engineHint')"
           :title="t('knowledge.metadata')" :search-placeholder="t('knowledge.find')"
           :search-empty-text="t('knowledge.noSource')" :show-selection-summary="false" tree-height="520px"
-          @node-click="!multiple && previewNode($event)" />
+          @node-click="pickerMode === 'single' && previewNode($event)" />
       </el-form>
+      <p v-if="folderMode && draft">{{ draft.display.engine_name }} · {{ draft.display.path }}</p>
+      <el-alert v-if="folderNotice" :type="folderNotice === 'folderEmpty' ? 'info' : 'warning'"
+                :title="t('knowledge.' + folderNotice, { limit: batchLimit })" :closable="false" />
       <template #footer>
         <el-button @click="picking = false">{{ t('knowledge.cancel') }}</el-button>
-        <el-button v-if="multiple" type="primary" :disabled="!canEdit || !draft.length" @click="select">
+        <el-button v-if="folderMode" type="primary" :loading="discovering" :disabled="!canEdit || !draft" @click="reviewFolder">
+          {{ t(discovering ? 'knowledge.discoveringFolder' : 'knowledge.reviewFolder') }}
+        </el-button>
+        <el-button v-else-if="multiple" type="primary" :disabled="!canEdit || !draft.length" @click="select(draft)">
           {{ t('knowledge.reviewBatch', { count: draft.length }) }}
         </el-button>
-        <el-button v-else type="primary" :disabled="!draft" @click="select">{{ t('knowledge.select') }}</el-button>
+        <el-button v-else type="primary" :disabled="!draft" @click="select(null)">{{ t('knowledge.select') }}</el-button>
       </template>
     </el-dialog>
     <el-dialog v-model="directoryDialogVisible" :title="t('knowledge.directoryBinding')" width="min(440px, 92vw)"
@@ -160,7 +169,7 @@
 import { computed, ref, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { FolderOpened, Search } from '@element-plus/icons-vue'
-import { ResourceTreePicker, createLatestRequestScope, documentCapabilityFacts, isDocumentReadableStorageEngine, isSearchableDocument } from '@common-ui'
+import { ResourceTreePicker, createLatestRequestScope, documentCapabilityFacts, isDocumentReadableStorageEngine, getResourceTreeNode } from '@common-ui'
 import DocumentPreview from '@common-ui/components/previews/DocumentPreview.vue'
 import { libraries, linkDocument } from '../api/libraries'
 import BatchLinkList from './BatchLinkList.vue'
@@ -172,6 +181,7 @@ import { useAuthStore } from '../store/auth'
 import { invalidatesSearchResults, knowledgeActionMessage, searchErrorMessage } from '../errorMessages'
 import { sourceReadAuthorizationRequired, sourceUnavailable } from '../sourceReadRequest'
 import { buildSearchPayload } from '../searchFilters'
+import { batchLimit, discoverFolderDocuments, selectableDocument, selectableFolder, supportedFormats } from '../folderDocuments'
 
 const props = defineProps({ library: { type: String, required: true } })
 const { t } = useI18n()
@@ -179,7 +189,11 @@ const auth = useAuthStore()
 const canEdit = computed(() => auth.hasPermission('knowledge.library.update'))
 const scope = createLatestRequestScope(), documentsScope = createLatestRequestScope(), previewScope = createLatestRequestScope(), directoryScope = createLatestRequestScope()
 const draft = ref(null), selection = ref(null), picking = ref(false)
-const multiple = ref(false), batch = ref(null)
+const pickerMode = ref('single'), batch = ref(null)
+const multiple = computed(() => pickerMode.value === 'multiple')
+const folderMode = computed(() => pickerMode.value === 'folder')
+const discoveryScope = createLatestRequestScope()
+const discovering = ref(false), folderNotice = ref('')
 const query = ref(''), message = ref(''), failed = ref(false), busy = ref(false)
 const hits = ref([]), pdfUrl = ref(''), textCitation = ref(''), generation = ref('')
 const documents = ref([]), documentCursor = ref(null), documentsLoading = ref(false), documentsFailed = ref(false)
@@ -194,17 +208,17 @@ const previewLocator = ref('')
 const directoryFilterTreeProps = { value: 'id', label: 'name', children: 'children', isLeaf: 'leaf' }
 let previewObjectUrl = ''
 const documentEngine = engine => isDocumentReadableStorageEngine(engine)
-const supportedFormats = new Set(['pdf', 'text', 'markdown'])
-const documentNodeVisible = (node, { locator }) => {
-  if (!['object', 'file'].includes(locator.type)) return true
-  return isSearchableDocument(node, { readerCapability: facts => supportedFormats.has(facts.format) })
+const documentNodeVisible = (node, context) => {
+  // A visible ancestor (e.g. a Git ref or NFS root) can be expanded without
+  // itself being eligible for a recursive review.
+  if (folderMode.value) return Boolean(context.locator.nodeId)
+  return !['object', 'file'].includes(context.locator.type) || selectableDocument(node, context)
 }
-const selectableDocument = (node, { locator }) => ['object', 'file'].includes(locator.type) && documentNodeVisible(node, { locator })
 const selectionFormat = item => item.raw?.node ? documentCapabilityFacts(item.raw.node).format : item.resource.format
 const previewTitleFor = node => node?.label || node?.metadata?.name || t('knowledge.preview')
-function choose(multi) {
-  multiple.value = multi
-  draft.value = multi ? [] : null
+function choose(mode) {
+  pickerMode.value = mode
+  draft.value = multiple.value ? [] : null
   picking.value = true
 }
 function revokePreviewObjectUrl() {
@@ -266,16 +280,40 @@ async function previewNode(node) {
     if (previewScope.current(ticket)) previewLoading.value = false
   }
 }
-function select() {
-  if (busy.value || !draft.value || (multiple.value && (!canEdit.value || !draft.value.length))) return
+async function reviewFolder() {
+  if (!canEdit.value || !draft.value || discovering.value) return
+  const ticket = discoveryScope.invalidate()
+  discovering.value = true
+  folderNotice.value = ''
+  try {
+    const rows = await discoveryScope.request(({ signal }) => discoverFolderDocuments(
+      props.library, draft.value, (id, locator) => getResourceTreeNode('/api/v1/meta', id, locator), signal
+    ))
+    if (!discoveryScope.current(ticket) || !canEdit.value || !picking.value) return
+    if (!rows.length) folderNotice.value = 'folderEmpty'
+    else select(rows)
+  } catch (error) {
+    if (!discoveryScope.current(ticket)) return
+    if ([401, 403, 404].includes(error?.response?.status)) {
+      picking.value = false
+      draft.value = null
+      refreshDocuments()
+      failed.value = true
+      message.value = 'folderIncomplete'
+      return
+    }
+    folderNotice.value = error?.message === 'folderLimit' ? 'folderLimit' : 'folderIncomplete'
+  } finally {
+    if (discoveryScope.current(ticket)) discovering.value = false
+  }
+}
+function select(rows) {
+  if (busy.value || !draft.value || (rows && (!canEdit.value || !rows.length))) return
   scope.invalidate()
-  closePdf()
-  textCitation.value = ''
-  selection.value = multiple.value ? null : draft.value
-  batch.value = multiple.value ? draft.value : null
-  query.value = message.value = generation.value = ''
-  searchCursor.value = ''
-  hits.value = []
+  clearDocumentContext()
+  selection.value = rows ? null : draft.value
+  batch.value = rows
+  query.value = ''
   picking.value = false
 }
 function previewListed(document) {
@@ -520,20 +558,26 @@ function hitSource(hit) {
   return document?.name || `${t('knowledge.engineNumber', { id: hit.engine_id })} · ${t('knowledge.itemNumber', { id: hit.item_id })}`
 }
 onMounted(() => loadDocuments(true))
+watch([picking, draft], () => {
+  discoveryScope.invalidate()
+  discovering.value = false
+  folderNotice.value = ''
+}, { flush: 'sync' })
 watch(canEdit, allowed => {
   if (!allowed) {
     batch.value = null
-    if (multiple.value) picking.value = false
+    if (multiple.value || folderMode.value) picking.value = false
   }
 })
 watch(() => props.library, () => {
+  picking.value = false
   batch.value = null
   scope.invalidate()
   clearDocumentContext()
   searchFormat.value = searchStatus.value = searchDirectory.value = ''
   loadDocuments(true)
 })
-onBeforeUnmount(() => { scope.dispose(); documentsScope.dispose(); previewScope.dispose(); directoryScope.dispose(); closeCitation(); closePreview() })
+onBeforeUnmount(() => { discoveryScope.dispose(); scope.dispose(); documentsScope.dispose(); previewScope.dispose(); directoryScope.dispose(); closeCitation(); closePreview() })
 </script>
 <style scoped>
 .panel { border-top: 1px solid var(--addp-border-color); margin-top: 18px; padding-top: 20px; }
