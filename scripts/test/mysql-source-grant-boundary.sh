@@ -630,3 +630,26 @@ SQL
     go test ./internal/engineaccess -run '^TestCreatorMaintenanceAgainstMySQL$' -count=1 -timeout=60s -v) | tee "$work/creator-grant.log"
 grep -q '^--- PASS: TestCreatorMaintenanceAgainstMySQL ' "$work/creator-grant.log"
 test "$(admin <<<"SELECT COUNT(*) FROM audit_logs WHERE event_name='system.engine_access_grant.table_creator' AND tenant_id=7 AND principal_id=$transfer_id")" = 1
+
+# Use the installed execution store and the restricted runtime for the offline
+# Knowledge document. Keep the read Grant separate from functional permissions.
+admin <<'SQL'
+CREATE DATABASE common;
+GRANT ALL ON common.* TO 'source_installer'@'%' WITH GRANT OPTION;
+GRANT SELECT,INSERT,UPDATE,DELETE ON common.* TO 'system_gate'@'%';
+SET @knowledge=(SELECT service_principal_id FROM oauth_clients WHERE client_id='addp-knowledge');
+INSERT INTO tenant_memberships(id,tenant_id,principal_id,source_type,joined_at)
+VALUES(50005,7,@knowledge,'manual',NOW(6));
+INSERT INTO roles(tenant_id,role_key,name,role_type,allowed_scope_types,allowed_principal_types,immutable,created_by_principal_id)
+VALUES(7,'custom.knowledge_index','Index exact documents','tenant_custom',JSON_ARRAY('tenant'),JSON_ARRAY('user'),0,40001);
+SET @reader=LAST_INSERT_ID();
+INSERT INTO role_permissions(role_id,permission_id,source_type,created_by_principal_id)
+SELECT @reader,id,'tenant',40001 FROM permissions WHERE permission_key IN ('knowledge.library.update','meta.catalog.read','manager.data_item.read');
+SET @runtime=(SELECT id FROM roles WHERE role_key='tenant.knowledge_runtime');
+INSERT INTO role_assignments(principal_id,role_id,scope_type,tenant_id,source_type,created_by_principal_id,grant_reason)
+VALUES(40002,@reader,'tenant',7,'manual',40001,'Index document'),(@knowledge,@runtime,'tenant',7,'manual',40001,'Knowledge runtime');
+SQL
+"$work/system-server" prepare-database common
+(cd "$system_backend" && GOWORK=off ADDP_TEST_MYSQL_SOURCE_GRANT=1 ADDP_TEST_MYSQL_PASSWORD="$runtime_password" \
+    go test ./internal/engineaccess -run '^TestKnowledgeBatchAgainstMySQL$' -count=1 -timeout=60s -v) | tee "$work/knowledge-batch.log"
+grep -q '^ *--- PASS: TestKnowledgeBatchAgainstMySQL/Knowledge_exact_document_execution_authorization ' "$work/knowledge-batch.log"
