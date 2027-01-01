@@ -163,6 +163,38 @@ func TestDecodeContentRejectsUnsupportedEncoding(t *testing.T) {
 	}
 }
 
+func TestGitHubContentsEncodingNoneUsesBlobAPI(t *testing.T) {
+	want := []byte("large git blob content\n")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/repos/acme/demo/contents/data.bin":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"name": "data.bin", "path": "data.bin", "type": "file", "sha": "blob-large", "size": len(want), "encoding": "none", "content": "",
+			})
+		case "/repos/acme/demo/git/blobs/blob-large":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"sha": "blob-large", "size": len(want), "encoding": "base64", "content": base64.StdEncoding.EncodeToString(want),
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	api, err := newAPI(plugin.ConnectionInfo{"provider": ProviderGitHub, "base_url": server.URL, "token": "test-token"}, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := api.getFile(t.Context(), repository{FullPath: "acme/demo"}, "main", "data.bin")
+	if err != nil {
+		t.Fatalf("getFile() error = %v", err)
+	}
+	got, err := decodeContent(entry)
+	if err != nil || string(got) != string(want) {
+		t.Fatalf("decoded blob = %q, %v", got, err)
+	}
+}
+
 func TestPluginGitLabUsesProjectIDsAndNestedNamespaces(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("PRIVATE-TOKEN") != "gitlab-token" {

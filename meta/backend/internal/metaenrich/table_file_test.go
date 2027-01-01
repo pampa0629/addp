@@ -416,6 +416,29 @@ func TestEnrichSingleTableFileItemRejectsMalformedJSONRecordCollection(t *testin
 	}
 }
 
+func TestEnrichSingleTableFileItemKeepsJSONCConfigurationAsDocument(t *testing.T) {
+	content := "{\n  // VS Code launch configuration\n  \"version\": \"0.2.0\",\n  \"configurations\": []\n}"
+	size := int64(len(content))
+	item := &metaitem.DetectedItem{ResolvedItem: dataitem.ResolvedItem{
+		Layout: format.LayoutSingle, DataType: datatype.Document, Format: string(format.FormatJSON), PrimaryContentPath: ".vscode/launch.json", SizeBytes: &size,
+	}}
+	enriched, ok, err := EnrichSingleTableFileItem(context.Background(), staticContentReader{content: content}, nil, 1, item, ".vscode/launch.json", size, false, "", nil, func(path string) plugin.EngineCatalogPath {
+		return plugin.FileItemPath(1, path)
+	})
+	if err != nil || ok || enriched != item {
+		t.Fatalf("JSONC enrichment = item:%#v table:%v err:%v, want original document", enriched, ok, err)
+	}
+}
+
+func TestHasJSONCCommentIgnoresURLInString(t *testing.T) {
+	if hasJSONCComment([]byte(`{"url":"https://example.com/a"}`)) {
+		t.Fatal("URL inside JSON string was treated as a comment")
+	}
+	if !hasJSONCComment([]byte(`{"url":"https://example.com/a" // comment\n}`)) {
+		t.Fatal("JSONC comment was not detected")
+	}
+}
+
 func TestEnrichResourceAttributesDetectsTableFormatFromContent(t *testing.T) {
 	content := buildMetaitemParquetRows(t, testMetaitemParquetRow{ID: 1, Name: "Alice"})
 	size := int64(len(content))

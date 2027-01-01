@@ -95,6 +95,45 @@ func TestFileDetectedItemInputKeepsCatalogAndIndexPaths(t *testing.T) {
 	}
 }
 
+func TestFileDetectedItemInputKeepsCatalogPathsForReferencedFiles(t *testing.T) {
+	resource := &commonModels.Engine{ID: 49, EngineType: "git"}
+	size := int64(10)
+	detected := &metaitem.DetectedItem{ResolvedItem: dataitem.ResolvedItem{
+		DataType: datatype.Table, Format: string(format.FormatShapefile), Layout: format.LayoutMulti,
+		PrimaryContentPath: "data/farmland.shp", SizeBytes: &size,
+		RefList: []dataitem.ItemRef{{Path: "data/farmland.shp", Primary: true}, {Path: "data/farmland.dbf"}},
+	}}
+	plan, ok := scanresource.PlanFileDetectedItem(resource.ID, "data", detected, "file")
+	if !ok {
+		t.Fatal("file item plan should be created")
+	}
+	root := plugin.EngineCatalogPath{Version: plugin.EngineCatalogPathVersion, EngineID: resource.ID, Segments: []plugin.EngineCatalogSegment{{Term: "service", Kind: "service"}}}
+	ref := plugin.EngineCatalogPath{Version: plugin.EngineCatalogPathVersion, EngineID: resource.ID, Segments: []plugin.EngineCatalogSegment{
+		{Term: "service", Kind: "service"}, {Term: "namespace", Kind: "namespace", Name: "pampa0629"}, {Term: "repository", Kind: "repository", Name: "gischain"},
+		{Term: "ref", Kind: "branch", Name: "main"}, {Term: "directory", Kind: "directory", Name: "data"},
+	}}
+	files := []metaitem.StorageFileRef{
+		{Path: "data/farmland.shp", EngineCatalogPath: appendCatalogFile(ref, "farmland.shp")},
+		{Path: "data/farmland.dbf", EngineCatalogPath: appendCatalogFile(ref, "farmland.dbf")},
+	}
+	input := FileDetectedInputWithCatalogPaths(resource, 1, nil, plan, detected, nil, nil, models.ScannedDepthDeep, files[0].EngineCatalogPath, files)
+	if got := input.EngineCatalogPathFor("data/farmland.dbf"); got.StringPath() != "pampa0629/gischain/main/data/farmland.dbf" {
+		t.Fatalf("sidecar path = %q, want structured Git path", got.StringPath())
+	}
+	if got := input.EngineCatalogPathFor("data/farmland.shp"); got.StringPath() != "pampa0629/gischain/main/data/farmland.shp" {
+		t.Fatalf("primary path = %q, want structured Git path", got.StringPath())
+	}
+	if root.StringPath() != "" {
+		t.Fatalf("service root string path = %q", root.StringPath())
+	}
+}
+
+func appendCatalogFile(parent plugin.EngineCatalogPath, name string) plugin.EngineCatalogPath {
+	path := parent
+	path.Segments = append(append([]plugin.EngineCatalogSegment(nil), parent.Segments...), plugin.EngineCatalogSegment{Term: "file", Kind: "file", Name: name})
+	return path
+}
+
 func TestFileDetectedMultiTIFFInputUsesPrimaryContentPath(t *testing.T) {
 	t.Parallel()
 
