@@ -1731,7 +1731,7 @@
     },
     "/api/v1/knowledge/libraries/{library}/batches": {
       "get": {
-        "description": "只返回批次状态和规划，不读取原件或索引内容。 | Return batch status and plans without reading sources or index content.",
+        "description": "仅返回最近 limit 个批次中所有数据项当前均可见的完整规划及状态。 | Return only fully visible plans and statuses among the latest limit batches.",
         "operationId": "list_batches_api_v1_knowledge_libraries__library__batches_get",
         "parameters": [
           {
@@ -1853,7 +1853,8 @@
         ],
         "x-addp-auth-mode": "permission",
         "x-addp-required-permissions": [
-          "knowledge.library.read"
+          "knowledge.library.read",
+          "meta.catalog.read"
         ]
       },
       "post": {
@@ -1984,7 +1985,7 @@
     },
     "/api/v1/knowledge/libraries/{library}/batches/{batch}": {
       "get": {
-        "description": "查询一个批次的状态和规划，不读取原件或索引内容。 | Get one batch status and plan without reading sources or index content.",
+        "description": "仅在所有数据项当前均可见时返回批次状态和规划。 | Return the plan and status only if all items are currently visible.",
         "operationId": "get_batch_api_v1_knowledge_libraries__library__batches__batch__get",
         "parameters": [
           {
@@ -2104,13 +2105,14 @@
         ],
         "x-addp-auth-mode": "permission",
         "x-addp-required-permissions": [
-          "knowledge.library.read"
+          "knowledge.library.read",
+          "meta.catalog.read"
         ]
       }
     },
     "/api/v1/knowledge/libraries/{library}/batches/{batch}/cancel": {
       "post": {
-        "description": "仅记录取消请求并将尚未开始的项目标记为 canceled。正在写入的项目保持运行，直到远端写入和清理可证实结束。 | Record cancellation and cancel only work that has not started. In-flight writes remain running until cleanup is proven.",
+        "description": "仅当所有数据项当前均可见时记录取消请求并将尚未开始的项目标记为 canceled。正在写入的项目保持运行，直到远端写入和清理可证实结束。 | Require visibility of all items. Record cancellation and cancel only unstarted work. In-flight writes remain running until cleanup is proven.",
         "operationId": "cancel_batch_api_v1_knowledge_libraries__library__batches__batch__cancel_post",
         "parameters": [
           {
@@ -2230,7 +2232,8 @@
         ],
         "x-addp-auth-mode": "permission",
         "x-addp-required-permissions": [
-          "knowledge.library.update"
+          "knowledge.library.update",
+          "meta.catalog.read"
         ]
       }
     },

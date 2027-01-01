@@ -382,6 +382,8 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             item_ids = json.loads(request.content).get("item_ids", [])
             rows = []
             for item_id in item_ids:
+                if self.meta_item_status.get(item_id) == 404:
+                    continue
                 if item_id in (7, 8):
                     rows.append(item(item_id, "file" if item_id == 8 else "object"))
                 elif item_id == 9:
@@ -543,6 +545,79 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         reader = await self.call(2, "GET", self.library + "/documents?limit=1", 200)
         self.assertIsNone(reader.json()["data"][0]["generation"])
         await self.call(2, "GET", self.library + "/documents?limit=1&cursor=invalid", 400)
+
+    async def create_test_batch(self, *items):
+        response = await self.call(1, "POST", self.library + "/batches", 201, json={
+            "entries": [{"item": n, "source_digest": str(n) * 64, "relative_path": f"test/{n}.pdf"}
+                        for n in items],
+        })
+        return response.json()["batch"]
+
+    async def test_batch_plan_filters_hidden_items_without_leaking_partial_plans(self):
+        await self.call(1, "PUT", self.library + "/readers/2", 204)
+        path = self.library + "/batches"
+        mixed = await self.create_test_batch(7, 8)
+        visible = await self.create_test_batch(8)
+        await self.call(2, "GET", path + "/" + mixed, 200)
+        self.meta_item_status[7] = 404
+        self.meta_item_requests = 0
+        response = await self.call(2, "GET", path, 200)
+        self.assertEqual([entry["batch"] for entry in response.json()["data"]], [visible])
+        self.assertEqual(self.meta_item_requests, 1)
+        self.assertNotIn("test/7.pdf", response.text)
+        self.assertNotIn("7" * 64, response.text)
+        await self.call(2, "GET", path + "/" + mixed, 403)
+        await self.call(1, "POST", path + "/" + mixed + "/cancel", 403)
+        self.meta_item_status.clear()
+        detail = await self.call(1, "GET", path + "/" + mixed, 200)
+        self.assertEqual(detail.json()["state"], "planned")
+        canceled = await self.call(1, "POST", path + "/" + mixed + "/cancel", 200)
+        self.assertEqual(canceled.json()["state"], "canceled")
+        self.assertEqual(self.reads, 0)
+
+    async def test_batch_plans_require_current_catalog_permission_and_membership(self):
+        path = self.library + "/batches"
+        batch = await self.create_test_batch(7)
+        self.permissions[1].remove("meta.catalog.read")
+        await self.call(1, "GET", path, 403)
+        await self.call(1, "GET", path + "/" + batch, 403)
+        await self.call(1, "POST", path + "/" + batch + "/cancel", 403)
+        self.permissions[1].add("meta.catalog.read")
+        self.meta_item_requests = 0
+        await self.call(1, "GET", path, 200)
+        for status in (403, 503):
+            self.final_meta_status = status
+            await self.call(1, "GET", path, status)
+        with patch.object(RequestAccess, "library", side_effect=[None, PermissionError()]):
+            self.final_meta_status = None
+            await self.call(1, "GET", path + "/" + batch, 403)
+        self.assertEqual(self.reads, 0)
+
+    async def test_batch_catalog_checks_are_bounded_and_reject_unrequested_items(self):
+        path = self.library + "/batches"
+        requests = []
+
+        async def catalog(_, ids):
+            requests.append(ids)
+            return [item(n) for n in ids]
+
+        with patch("main.MetaClient.get_items_by_ids", catalog):
+            for start in (1, 51):
+                await self.call(1, "POST", path, 201, json={
+                    "entries": [
+                        {"item": n, "source_digest": f"{n:064x}", "relative_path": f"{n}.pdf"}
+                        for n in range(start, start + 100)
+                    ],
+                })
+            requests.clear()
+            response = await self.call(1, "GET", path, 200)
+            self.assertEqual(len(response.json()["data"]), 2)
+            self.assertEqual([len(group) for group in requests], [100, 50])
+            self.assertCountEqual(requests[0] + requests[1], range(1, 151))
+        for response in ([item(151)], [item(51), item(51)]):
+            with patch("main.MetaClient.get_items_by_ids", return_value=response):
+                await self.call(1, "GET", path, 403)
+        self.assertEqual(self.reads, 0)
 
     async def test_document_list_requires_metadata_permission(self):
         await self.call(1, "POST", self.path, 201)
