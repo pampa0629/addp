@@ -132,6 +132,79 @@ func TestListFormatCapabilitiesReportsBuiltinAndSystemPluginInventory(t *testing
 	}
 }
 
+func TestFormatOperationsFollowRegisteredInterfacesWithoutAHost(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	if err := db.AutoMigrate(&models.Engine{}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := repository.ListFormatCapabilities(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Prefix runtime-dependent methods so every operation is checked independently.
+	want := map[string]string{
+		"csv":       "candidate inspect rows sample rows",
+		"max":       "candidate undeclared undeclared undeclared undeclared",
+		"las":       "candidate inspect undeclared undeclared undeclared",
+		"excel":     "candidate inspect child_sample child_sample undeclared",
+		"shapefile": "candidate inspect rows sample rows",
+		"json":      "candidate inspect rows_text sample_text rows",
+		"docx":      "candidate inspect text text undeclared",
+		"unknown":   "undeclared undeclared bytes bytes undeclared",
+		"access":    "runtime:probe undeclared undeclared undeclared undeclared",
+		"feather":   "candidate runtime:inspect runtime:rows runtime:sample undeclared",
+		"orc":       "candidate runtime:inspect runtime:rows runtime:sample undeclared",
+		"netcdf":    "candidate runtime:inspect runtime:slice runtime:slice undeclared",
+		"kml":       "candidate runtime:inspect runtime:child_rows runtime:child_sample rows",
+		"filegdb":   "candidate runtime:inspect runtime:child_rows runtime:child_sample runtime:child_rows",
+	}
+	for _, row := range rows {
+		ops := row.Operations
+		methods := []string{}
+		for _, op := range []repository.FormatOperation{ops.Identify, ops.Metadata, ops.Read, ops.Preview, ops.Write} {
+			if op.Method == "" || op.RuntimeRequired && (!row.RuntimeRequired || row.RuntimeAvailable) {
+				t.Fatalf("%s: inconsistent operation %+v", row.FormatID, op)
+			}
+			method := op.Method
+			if op.RuntimeRequired {
+				method = "runtime:" + method
+			}
+			methods = append(methods, method)
+		}
+		if expected, ok := want[row.FormatID]; ok {
+			if got := strings.Join(methods, " "); got != expected {
+				t.Errorf("%s: got %q, want %q", row.FormatID, got, expected)
+			}
+			delete(want, row.FormatID)
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("missing formats: %v", want)
+	}
+}
+
+func assertExternalTableOperations(t *testing.T, ops *repository.FormatOperations) {
+	t.Helper()
+	want := repository.FormatOperations{
+		Identify: repository.FormatOperation{Method: "probe", RuntimeRequired: true},
+		Metadata: repository.FormatOperation{Method: "inspect", RuntimeRequired: true},
+		Read:     repository.FormatOperation{Method: "rows", RuntimeRequired: true},
+		Preview:  repository.FormatOperation{Method: "sample", RuntimeRequired: true},
+		Write:    repository.FormatOperation{Method: "unsupported"},
+	}
+	if ops == nil || *ops != want {
+		t.Fatalf("external operations: %+v, want %+v", ops, want)
+	}
+}
+
 func TestApproveRuntimeBoundTableFormatAllowsExternalOverride(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
@@ -285,6 +358,7 @@ func checkFormatActivation(t *testing.T, db *gorm.DB, tenantA, tenantB uint) {
 			t.Fatalf("choices %v total %d: %v", rows, total, err)
 		}
 		row := rows[0]
+		assertExternalTableOperations(t, row.Operations)
 		if row.Selected != selected || row.Available != available || row.ReleaseVersion != version || row.EngineName != engine.Name || row.EngineID != engine.ID || row.PluginID != plugin || row.FormatID != fmtID || !slices.Equal(row.Extensions, []string{".las"}) {
 			t.Fatalf("unexpected choice %+v", row)
 		}
@@ -341,6 +415,7 @@ func checkFormatActivation(t *testing.T, db *gorm.DB, tenantA, tenantB uint) {
 	if err != nil || total != 2 || len(releases) != 1 || releases[0].ReleaseVersion != "2.0" || releases[0].Approved || releases[0].ManifestDigest != d2 || !slices.Equal(releases[0].Extensions, []string{".las"}) {
 		t.Fatalf("release page %v total %d: %v", releases, total, err)
 	}
+	assertExternalTableOperations(t, releases[0].Operations)
 	must(approve("2.0", d2))
 	lookup(tenantA, "2.0")
 	if err := repository.WithdrawFormatRelease(db, plugin, "missing"); !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -352,6 +427,19 @@ func checkFormatActivation(t *testing.T, db *gorm.DB, tenantA, tenantB uint) {
 	choiceRows, _, err = repository.ListTenantFormatChoices(t.Context(), db, tenantA, 1, 20, "")
 	if err != nil || len(choiceRows) != 1 || choiceRows[0].RuntimeStatus != "offline" || choiceRows[0].RuntimeAvailable {
 		t.Fatalf("offline runtime status = %+v, err = %v", choiceRows, err)
+	}
+	// A new plugin can replace the deployment for this format and engine.
+	// The previous selection remains, but no longer has a matching release.
+	replacement := manifest("2.0")
+	replacement.Descriptor.ID = "geology.replacement"
+	caps := fmt.Sprintf(`{"extensions":{"format_plugins":[{"plugin_id":%q,"version":"2.0","manifest_digest":%q,"protocol":"addp.format.table/v1"}]}}`, replacement.Descriptor.ID, d2)
+	must(db.Model(&engine).Updates(map[string]any{"capabilities": caps, "connection_status": models.EngineConnectionOnline}).Error)
+	must(db.Transaction(func(tx *gorm.DB) error {
+		return repository.ApproveFormatDeployment(tx, engine.ID, replacement, d2)
+	}))
+	choiceRows, _, err = repository.ListTenantFormatChoices(t.Context(), db, tenantA, 1, 20, plugin)
+	if err != nil || len(choiceRows) != 1 || !choiceRows[0].Selected || choiceRows[0].Operations != nil || choiceRows[0].Available {
+		t.Fatalf("saved choice without a deployment: %+v, err = %v", choiceRows, err)
 	}
 	must(repository.DisableFormatPlugin(db, tenantA, fmtID))
 	must(db.Model(&engine).Update("connection_status", models.EngineConnectionOnline).Error)
