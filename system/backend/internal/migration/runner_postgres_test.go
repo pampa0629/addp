@@ -4241,6 +4241,7 @@ func assertExecutionAuthorizationConstraints(t *testing.T, db *sql.DB) {
 			('tenant.data_viewer', 'develop.data_read.execute'),
 			('tenant.develop_runtime', 'system.execution_authorization.execute'),
 			('tenant.manager_runtime', 'system.execution_authorization.execute'),
+			('tenant.knowledge_runtime', 'system.execution_authorization.execute'),
 			('tenant.governance_manager', 'develop.data_read.execute'),
 			('tenant.governance_manager', 'system.execution_authorization.create'),
 			('tenant.model_runtime', 'system.engine_descriptor.read'),
@@ -4262,6 +4263,7 @@ func assertExecutionAuthorizationConstraints(t *testing.T, db *sql.DB) {
 		  AND pg_get_constraintdef(oid) LIKE '%quality%'
 		  AND pg_get_constraintdef(oid) LIKE '%transfer%'
 		  AND pg_get_constraintdef(oid) LIKE '%manager%'
+		  AND pg_get_constraintdef(oid) LIKE '%knowledge%'
 		  AND pg_get_constraintdef(oid) LIKE '%cleanup%'
 		  AND pg_get_constraintdef(oid) NOT LIKE '%addp-quality%'
 	`).Scan(&audienceConstraintCount); err != nil {
@@ -4287,7 +4289,7 @@ func assertExecutionAuthorizationConstraints(t *testing.T, db *sql.DB) {
 	`).Scan(&triggerCount); err != nil {
 		t.Fatalf("count execution authorization triggers: %v", err)
 	}
-	if permissionCount != 8 || rolePermissionCount != 21 || triggerCount != 7 || audienceConstraintCount != 1 || attemptBoundaryCount != 2 {
+	if permissionCount != 8 || rolePermissionCount != 22 || triggerCount != 9 || audienceConstraintCount != 1 || attemptBoundaryCount != 2 {
 		t.Fatalf("execution authorization catalog permissions=%d role_permissions=%d triggers=%d audience_constraints=%d attempt_columns=%d", permissionCount, rolePermissionCount, triggerCount, audienceConstraintCount, attemptBoundaryCount)
 	}
 	var fileGuards int

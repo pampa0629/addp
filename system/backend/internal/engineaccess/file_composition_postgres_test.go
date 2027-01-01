@@ -282,6 +282,9 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 				if kind == "nfs" && format == "tiff" {
 					readerPermissions = append(readerPermissions, DevelopDirectoryWritePermission)
 				}
+				if kind == "rustfs" && format == "text" {
+					readerPermissions = append(readerPermissions, "knowledge.library.update", "meta.catalog.read")
+				}
 				if kind == "rustfs" && format == "parquet" {
 					readerPermissions = append(readerPermissions, "transfer.task.execute", "develop.data_write.execute", "system.execution_authorization.create")
 				}
@@ -633,6 +636,9 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 					return
 				}
 				if kind == "rustfs" {
+					if format == "text" {
+						exerciseKnowledgeBatch(t, db, service, ctx, actor, reader, session.AccessToken, primary, &current)
+					}
 					if format == "parquet" {
 						exerciseTransferObjectAuthorization(t, db, service, ctx, actor, reader, session.AccessToken, primary, current)
 					}

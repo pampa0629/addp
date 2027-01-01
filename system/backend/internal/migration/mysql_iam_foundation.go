@@ -18,7 +18,7 @@ import (
 const mysqlIAMFoundationOwner = "system_iam_foundation"
 
 // MySQLIAMFoundationVersion is the shared MySQL and OceanBase IAM installation revision.
-const MySQLIAMFoundationVersion int64 = 56
+const MySQLIAMFoundationVersion int64 = 57
 
 //go:embed mysql_iam/[0-9]*.sql mysql_module_registry/[0-9]*.sql mysql_engine_catalog/[0-9]*.sql mysql_target_locks/[0-9]*.sql mysql_source_grant_catalog/[0-9]*.sql mysql_engine_delegations/[0-9]*.sql mysql_cleanup/[0-9]*.sql mysql_execution_authorization/[0-9]*.sql mysql_search_authorization/[0-9]*.sql oceanbase_iam/[0-9]*.sql
 var mysqlIAMFoundationSQL embed.FS
@@ -137,7 +137,7 @@ func MigrateMySQLEngineCatalog(db *gorm.DB) error {
 }
 
 const mysqlExecutionAuthorizationOwner = "system_execution_authorization"
-const mysqlExecutionAuthorizationVersion = 10
+const mysqlExecutionAuthorizationVersion = 11
 
 //go:embed mysql_execution_authorization_update_v1.sql
 var executionAuthorizationUpdateV1 string
@@ -315,12 +315,16 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			if err := installExecutionAuthorizationScope(conn, triggers); err != nil {
 				return err
 			}
-			if database.IsOceanBase(conn) || conn.Migrator().HasConstraint("execution_authorizations", "ck_execution_authorization_audience_v3") {
+			if database.IsOceanBase(conn) || conn.Migrator().HasConstraint("execution_authorizations", "ck_execution_authorization_audience_v4") {
 				return nil
 			}
-			return conn.Exec(`ALTER TABLE execution_authorizations DROP CHECK ck_execution_authorization_audience_v2,
-                ADD CONSTRAINT ck_execution_authorization_audience_v3 CHECK
-                (audience IN ('model','quality','develop','transfer','service','duckdb','spark','ontology','trino'))`).Error
+			prior := "ck_execution_authorization_audience_v2"
+			if conn.Migrator().HasConstraint("execution_authorizations", "ck_execution_authorization_audience_v3") {
+				prior = "ck_execution_authorization_audience_v3"
+			}
+			return conn.Exec(`ALTER TABLE execution_authorizations DROP CHECK ` + prior + `,
+                ADD CONSTRAINT ck_execution_authorization_audience_v4 CHECK
+                (audience IN ('model','quality','develop','transfer','service','duckdb','spark','ontology','trino','knowledge'))`).Error
 		}
 		if owner == mysqlSourceGrantCatalogOwner {
 			if err := installCreatorGrantOrigin(conn); err != nil {
@@ -585,12 +589,18 @@ func installExecutionAuthorizationScope(conn *gorm.DB, triggers []string) error 
 	}
 	var version string
 	if err := conn.Raw(`SELECT constraint_name FROM information_schema.table_constraints WHERE constraint_schema=DATABASE()
-        AND table_name='execution_authorizations' AND constraint_name IN ('ck_execution_authorization_generic_scope','ck_execution_authorization_scope_v2','ck_execution_authorization_scope_v3','ck_execution_authorization_scope_v5')`).Row().Scan(&version); err != nil {
+        AND table_name='execution_authorizations' AND constraint_name IN ('ck_execution_authorization_generic_scope','ck_execution_authorization_scope_v2','ck_execution_authorization_scope_v3','ck_execution_authorization_scope_v5','ck_execution_authorization_scope_v6')`).Row().Scan(&version); err != nil {
 		return err
 	}
 	switch version {
-	case "ck_execution_authorization_scope_v5":
+	case "ck_execution_authorization_scope_v6":
 		return nil
+	case "ck_execution_authorization_scope_v5":
+		scope, _, ok := strings.Cut(executionAuthorizationScope, ",\n    ADD CONSTRAINT fk_execution_notebook_session")
+		if !ok {
+			return fmt.Errorf("cannot isolate execution scope")
+		}
+		return conn.Exec("ALTER TABLE execution_authorizations DROP CHECK ck_execution_authorization_scope_v5, " + scope).Error
 	case "ck_execution_authorization_scope_v3":
 		return conn.Exec("ALTER TABLE execution_authorizations DROP CHECK ck_execution_authorization_scope_v3, " + executionAuthorizationScope).Error
 	case "ck_execution_authorization_scope_v2":
@@ -606,16 +616,16 @@ func installExecutionAuthorizationScope(conn *gorm.DB, triggers []string) error 
 // before retiring the old checks, and inspect each step on resumption.
 func installOceanBaseExecutionChecks(conn *gorm.DB) error {
 	const table = "execution_authorizations"
-	const audience = `ADD CONSTRAINT ck_execution_authorization_audience_v3 CHECK
-		(audience IN ('model','quality','develop','transfer','service','duckdb','spark','ontology','trino'))`
+	const audience = `ADD CONSTRAINT ck_execution_authorization_audience_v4 CHECK
+		(audience IN ('model','quality','develop','transfer','service','duckdb','spark','ontology','trino','knowledge'))`
 	const foreignKey = "ADD CONSTRAINT fk_execution_notebook_session"
 	scope, relationship, found := strings.Cut(executionAuthorizationScope, ",\n    "+foreignKey)
 	if !found {
 		return fmt.Errorf("execution authorization scope and notebook foreign key must be separately installable")
 	}
 	for _, constraint := range []struct{ name, ddl string }{
-		{"ck_execution_authorization_audience_v3", audience},
-		{"ck_execution_authorization_scope_v5", scope},
+		{"ck_execution_authorization_audience_v4", audience},
+		{"ck_execution_authorization_scope_v6", scope},
 		{"fk_execution_notebook_session", foreignKey + relationship},
 	} {
 		if !conn.Migrator().HasConstraint(table, constraint.name) {
@@ -625,7 +635,7 @@ func installOceanBaseExecutionChecks(conn *gorm.DB) error {
 		}
 	}
 	for _, obsolete := range []string{
-		"ck_execution_authorization_audience", "ck_execution_authorization_audience_v2",
+		"ck_execution_authorization_audience", "ck_execution_authorization_audience_v2", "ck_execution_authorization_audience_v3", "ck_execution_authorization_scope_v5",
 		"ck_execution_authorization_generic_scope", "ck_execution_authorization_scope_v2", "ck_execution_authorization_scope_v3",
 	} {
 		if conn.Migrator().HasConstraint(table, obsolete) {

@@ -501,7 +501,11 @@ func (r *Repository) CreateExecutionAuthorization(
 		(authorization.CleanupScope != nil && (authorization.CleanupScope.Validate() != nil || authorization.SourceReadScope != nil)) {
 		return fmt.Errorf("%w: exactly one execution authorization purpose is required", commonapi.ErrBadRequest)
 	}
-	if authorization.Audience == "manager" || authorization.SourceReadScope != nil {
+	if authorization.Audience == "knowledge" {
+		if authorization.SourceType != "user" || authorization.SourceExecutionAttempt != nil || authorization.SourceExecutionLeaseToken != nil || authorization.SourceNotebookSessionAuthorizationID != nil || !validKnowledgeAccesses(authorization.SourceReadScope, accesses) {
+			return commonapi.ErrBadRequest
+		}
+	} else if authorization.Audience == "manager" || authorization.SourceReadScope != nil {
 		targets, scopeErr := authorization.SourceReadScope.Targets()
 		expectedAudience := "manager"
 		if authorization.SourceReadScope.FileGDB() != nil || authorization.SourceReadScope.Object() != nil {
@@ -514,7 +518,7 @@ func (r *Repository) CreateExecutionAuthorization(
 				return commonapi.ErrBadRequest
 			}
 		}
-		if authorization.Audience != expectedAudience || authorization.InternalTask != nil ||
+		if authorization.SourceReadScope == nil || authorization.SourceReadScope.knowledge != nil || authorization.Audience != expectedAudience || authorization.InternalTask != nil ||
 			scopeErr != nil || len(targets) == 0 || len(accesses) != expectedCount ||
 			accesses[0].EngineID != int64(targets[0].EngineID) ||
 			len(accesses[0].Effects) != 1 || accesses[0].Effects[0] != "read" {

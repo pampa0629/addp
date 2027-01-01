@@ -4870,6 +4870,14 @@ const docTemplatemeta = `{
                 "boundary_hash": {
                     "type": "string"
                 },
+                "document": {
+                    "description": "Document is current Meta evidence, separate from stable Grant identity.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/authorizationfacts.DocumentIdentity"
+                        }
+                    ]
+                },
                 "engine_id": {
                     "type": "string",
                     "example": ""
@@ -5005,9 +5013,35 @@ const docTemplatemeta = `{
                 }
             }
         },
+        "authorizationfacts.DocumentIdentity": {
+            "type": "object",
+            "properties": {
+                "format": {
+                    "type": "string"
+                },
+                "item_id": {
+                    "type": "string",
+                    "example": ""
+                }
+            }
+        },
+        "authorizationfacts.ExternalTablePlugin": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
         "authorizationfacts.FileCompositionBoundary": {
             "type": "object",
             "properties": {
+                "external_plugin": {
+                    "$ref": "#/definitions/authorizationfacts.ExternalTablePlugin"
+                },
                 "format": {
                     "type": "string"
                 },

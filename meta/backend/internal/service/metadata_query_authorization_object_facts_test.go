@@ -55,6 +55,13 @@ func exerciseSingleObjectAuthorizationFacts(t *testing.T, db *gorm.DB) {
 				if err != nil || f.BasisState != authorizationfacts.AuthorizationBasisComplete {
 					t.Fatal(f, err)
 				}
+				if content && (format == "pdf" || format == "text") {
+					if f.Document == nil || f.Document.ItemID != int64(item.ID) || f.Document.Format != format {
+						t.Fatal("missing exact document identity")
+					}
+				} else if f.Document != nil {
+					t.Fatal("unexpected document identity")
+				}
 				if content {
 					if f.NativeObjectFormat != format {
 						t.Fatalf("observed native format = %q, want %q", f.NativeObjectFormat, format)
@@ -98,6 +105,21 @@ func exerciseSingleObjectAuthorizationFacts(t *testing.T, db *gorm.DB) {
 				}
 			}
 			initial := read(true)
+			if format == "text" {
+				storage := item.Attributes["storage"].(map[string]any)
+				storage["catalog_path"] = map[string]any{"segments": []any{map[string]any{"type": "ref", "name": "main"}}}
+				typed, err := s.GetDataItemAuthorizationFacts(t.Context(), 7, item.Fingerprint)
+				if err != nil || typed.Document == nil {
+					t.Fatal("missing original plain document", err)
+				}
+				if err := db.Model(&item).Update("attributes", item.Attributes).Error; err != nil {
+					t.Fatal(err)
+				}
+				if typed, err = s.GetDataItemAuthorizationFacts(t.Context(), 7, item.Fingerprint); err == nil && typed.Document != nil {
+					t.Fatal("typed identity downgraded to a plain document")
+				}
+				delete(storage, "catalog_path")
+			}
 			role := "main"
 			if format == "geopackage" {
 				role = "container"

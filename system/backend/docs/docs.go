@@ -809,6 +809,87 @@ const docTemplatesystem = `{
                 ]
             }
         },
+        "/auth/execution-authorizations/knowledge-batches": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "当前第一方用户确认待执行的文档清单，逐项核验读取权限 | Check each source of the first-party user's pending document batch",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "执行授权 | Execution Authorization"
+                ],
+                "summary": "签发知识库批次执行授权 | Issue Knowledge batch execution authorization",
+                "parameters": [
+                    {
+                        "description": "待执行批次 | Pending execution",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.KnowledgeBatchIssueRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "限时授权引用 | Expiring authorization reference",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_iam.KnowledgeIssued"
+                        }
+                    },
+                    "400": {
+                        "description": "签发失败 | Issuance failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "签发失败 | Issuance failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "签发失败 | Issuance failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "签发失败 | Issuance failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "签发失败 | Issuance failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "签发失败 | Issuance failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "knowledge.library.update",
+                    "meta.catalog.read",
+                    "manager.data_item.read"
+                ]
+            }
+        },
         "/auth/execution-authorizations/manager-model3d-glb": {
             "post": {
                 "security": [
@@ -7784,6 +7865,102 @@ const docTemplatesystem = `{
                     },
                     "403": {
                         "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.execution_authorization.execute"
+                ]
+            }
+        },
+        "/execution-authorizations/{id}/knowledge-document-accesses": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "限 addp-knowledge 当前租约。check 不开流，verify 核验原件摘要，read 仅返回核验后的原件 | Active Knowledge lease only. Check opens no source. Verify checks current bytes. Read delivers only verified bytes.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/octet-stream",
+                    "application/json"
+                ],
+                "tags": [
+                    "执行授权 | Execution Authorization"
+                ],
+                "summary": "复核或读取批次内的一份文档 | Check or read one confirmed Knowledge document",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "授权引用 | Authorization ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "当前租约及清单项 | Active lease and exact item",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.KnowledgeAccessRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "核验后的原件 | Verified document",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "204": {
+                        "description": "核验成功 | Check passed"
+                    },
+                    "400": {
+                        "description": "取件失败 | Document access failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "取件失败 | Document access failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "取件失败 | Document access failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "取件失败 | Document access failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "413": {
+                        "description": "取件失败 | Document access failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "取件失败 | Document access failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "取件失败 | Document access failed",
                         "schema": {
                             "$ref": "#/definitions/internal_api.IAMErrorResponse"
                         }
@@ -23224,6 +23401,14 @@ const docTemplatesystem = `{
                 "boundary_hash": {
                     "type": "string"
                 },
+                "document": {
+                    "description": "Document is current Meta evidence, separate from stable Grant identity.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/authorizationfacts.DocumentIdentity"
+                        }
+                    ]
+                },
                 "engine_id": {
                     "type": "string",
                     "example": ""
@@ -23323,6 +23508,18 @@ const docTemplatesystem = `{
                 },
                 "name": {
                     "type": "string"
+                }
+            }
+        },
+        "authorizationfacts.DocumentIdentity": {
+            "type": "object",
+            "properties": {
+                "format": {
+                    "type": "string"
+                },
+                "item_id": {
+                    "type": "string",
+                    "example": ""
                 }
             }
         },
@@ -27048,6 +27245,31 @@ const docTemplatesystem = `{
                     "type": "string"
                 },
                 "version": {
+                    "type": "string",
+                    "example": ""
+                }
+            }
+        },
+        "github_com_addp_system_internal_iam.KnowledgeIssued": {
+            "type": "object",
+            "properties": {
+                "audience": {
+                    "type": "string"
+                },
+                "config_digest": {
+                    "type": "string"
+                },
+                "execution_id": {
+                    "type": "string"
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string",
+                    "example": ""
+                },
+                "tenant_id": {
                     "type": "string",
                     "example": ""
                 }
@@ -33032,6 +33254,51 @@ const docTemplatesystem = `{
                 "value": {
                     "type": "string",
                     "maxLength": 32
+                }
+            }
+        },
+        "internal_api.KnowledgeAccessRequest": {
+            "type": "object",
+            "properties": {
+                "attempt": {
+                    "type": "integer"
+                },
+                "batch_id": {
+                    "type": "string"
+                },
+                "execution_id": {
+                    "type": "string"
+                },
+                "item_id": {
+                    "type": "integer"
+                },
+                "lease_token": {
+                    "type": "string"
+                },
+                "library_id": {
+                    "type": "integer"
+                },
+                "operation": {
+                    "type": "string",
+                    "enum": [
+                        "check",
+                        "read",
+                        "verify"
+                    ]
+                },
+                "source_digest": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api.KnowledgeBatchIssueRequest": {
+            "type": "object",
+            "properties": {
+                "execution_id": {
+                    "type": "string"
+                },
+                "expires_in": {
+                    "type": "integer"
                 }
             }
         },

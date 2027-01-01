@@ -46,6 +46,8 @@ type AuthorizationBoundary struct {
 
 // AuthorizationFacts contains only Meta's current resource facts, never an Allow.
 type AuthorizationFacts struct {
+	// Document is current Meta evidence, separate from stable Grant identity.
+	Document        *DocumentIdentity       `json:"document,omitempty"`
 	SchemaVersion   string                  `json:"schema_version"`
 	ItemFingerprint string                  `json:"item_fingerprint"`
 	EngineID        uint                    `json:"engine_id,string" swaggertype:"string"`
@@ -71,6 +73,11 @@ type AuthorizationFacts struct {
 	AfterDeleteOperationID string `json:"after_delete_operation_id,omitempty" format:"uuid"`
 }
 
+type DocumentIdentity struct {
+	ItemID int64  `json:"item_id,string" swaggertype:"string"`
+	Format string `json:"format"`
+}
+
 func ValidItemFingerprint(value string) bool {
 	if len(value) != sha256.Size*2 || strings.ToLower(value) != value {
 		return false
@@ -92,6 +99,11 @@ func (f AuthorizationFacts) validateIdentity() error {
 func (f AuthorizationFacts) Validate() error {
 	if err := f.validateIdentity(); err != nil {
 		return err
+	}
+	if d := f.Document; d != nil && (d.ItemID <= 0 || (d.Format != "pdf" && d.Format != "text" && d.Format != "markdown") ||
+		(f.ItemType != "object" && f.ItemType != "file") || f.BasisState != AuthorizationBasisComplete || f.Boundary == nil || f.Boundary.Layout != "single" ||
+		f.Boundary.NativeTarget.EngineID != f.EngineID || (f.NativeObjectFormat != "" && d.Format != f.NativeObjectFormat)) {
+		return errors.New("invalid single document identity")
 	}
 	if f.ObservedAt.IsZero() {
 		return errors.New("authorization facts observation is required")

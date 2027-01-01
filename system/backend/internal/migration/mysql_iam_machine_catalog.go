@@ -72,6 +72,23 @@ var mysqlIAMKnowledgeRegistryV52 []byte
 var mysqlIAMAPIConsumerCredentialV56 []byte
 
 func installMySQLIAMCatalog(tx *gorm.DB, from int64) error {
+	if err := installMySQLIAMCatalogThrough56(tx, from); err != nil || from >= 57 {
+		return err
+	}
+	result := tx.Exec(`INSERT INTO role_permissions(role_id,permission_id,source_type)
+ SELECT r.id,p.id,'product' FROM roles r JOIN permissions p
+ ON p.permission_key='system.execution_authorization.execute' AND p.status='active'
+ WHERE r.tenant_id IS NULL AND r.role_key='tenant.knowledge_runtime' AND r.status='active'`)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return fmt.Errorf("expected one Knowledge execution binding, got %d", result.RowsAffected)
+	}
+	return nil
+}
+
+func installMySQLIAMCatalogThrough56(tx *gorm.DB, from int64) error {
 	if err := installMySQLIAMCatalogThrough55(tx, from); err != nil || from >= 56 {
 		return err
 	}

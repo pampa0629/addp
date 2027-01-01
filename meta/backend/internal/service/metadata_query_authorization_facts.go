@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"reflect"
 	"time"
 
 	"github.com/addp/common/dataitem/authorizationfacts"
@@ -10,6 +11,7 @@ import (
 	"github.com/addp/common/engine/plugin"
 	commonjson "github.com/addp/common/jsonmap"
 	commonmodels "github.com/addp/common/models"
+	"github.com/addp/common/resourcetree"
 	"github.com/addp/meta/internal/models"
 	"gorm.io/gorm"
 )
@@ -181,6 +183,25 @@ func projectDataItemAuthorizationFacts(item models.MetaItem, observedAt time.Tim
 	}()
 	if err != nil {
 		return nil, err
+	}
+	// An offline reader must not infer item identity from a reusable path.
+	_, stored := commonjson.Section(item.Attributes, "storage")["catalog_path"]
+	_, topLevel := item.Attributes["catalog_path"]
+	if stored || topLevel {
+		path, ok := resourcetree.CatalogPathFromAttributes(item.Attributes)
+		if !ok || resourcetree.CatalogPathHasProviderSpecificSegments(*path) || facts.Boundary == nil || !reflect.DeepEqual(*path, facts.Boundary.NativeTarget) {
+			return facts, nil
+		}
+	}
+	if item.ID > 0 && facts.BasisState == authorizationfacts.AuthorizationBasisComplete && facts.Boundary != nil && facts.Boundary.NativeTarget.EngineID == item.EngineID &&
+		(item.ItemType == "file" || item.ItemType == "object") && commonjson.String(item.Attributes, "item", "layout") == "single" && commonjson.String(item.Attributes, "item", "data_type") == "document" {
+		switch format := commonjson.String(item.Attributes, "item", "format"); format {
+		case "pdf", "text", "markdown":
+			facts.Document = &authorizationfacts.DocumentIdentity{ItemID: int64(item.ID), Format: format}
+			if err := facts.Validate(); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return facts, nil
 }

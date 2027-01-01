@@ -473,6 +473,12 @@ Console 公开路由与 System standalone 路由使用同一模块内 path 和 q
 
 ## 十二、迁移演进
 
+### Knowledge 批量索引
+
+PostgreSQL 000376、MySQL 与 OceanBase 的 IAM 57 及执行授权 11 对应角色清单 177。只给现有 `tenant.knowledge_runtime` 增加 `system.execution_authorization.execute`，更新受影响主体授权版本，不新增用户权限、角色分配、来源 Grant 或机器凭据。保留原有保护投影和登记权限。
+
+`source_read_scope` 的 Knowledge 分支保存 `config_digest`、`knowledge_batch`、`engine_versions`，与其他用途互斥。插入须匹配真实 pending 及原主体，封存后不可换清单，仅允许清单中的引擎 read。消费使用[专用逐项入口](../../docs/spec/addp授权上下文规范.md#526-knowledge-批量索引执行授权)，不登记通用连接受众。先按标准入口完成平台库升级和 Meta 文档事实投影，再启用 Knowledge 领取。旧 Meta 或执行缺少必需事实时拒绝，不回填推测值。
+
 ### 通用规则
 
 - 仅通过新的 `NNNNNN_name.up.sql` 向前迁移。已发布或已执行 migration 的版本号、文件名和内容摘要必须保持不变；概念收敛或方案重做也不得改写历史迁移。

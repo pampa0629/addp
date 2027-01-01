@@ -18,6 +18,7 @@ import (
 type managerSourcePurpose string
 
 const (
+	knowledgeBatchIndex    managerSourcePurpose = execution.TaskTypeKnowledgeBatchIndex
 	managerSourceProfile   managerSourcePurpose = "data_profiling"
 	managerSourceModel3D   managerSourcePurpose = "model_3d_glb_generation"
 	managerSourceRasterCOG managerSourcePurpose = "raster_cog_generation"
@@ -26,6 +27,9 @@ const (
 )
 
 func (p managerSourcePurpose) audience() string {
+	if p == knowledgeBatchIndex {
+		return execution.AudienceKnowledge
+	}
 	if p == managerSourceFileGDB || p == managerSourceObject {
 		return execution.AudienceTransfer
 	}
@@ -36,6 +40,8 @@ func (p managerSourcePurpose) consumer() string { return "addp-" + p.audience() 
 
 func (p managerSourcePurpose) permission() string {
 	switch p {
+	case knowledgeBatchIndex:
+		return "knowledge.library.update"
 	case managerSourceObject:
 		return "transfer.task.execute"
 	case managerSourceProfile:
@@ -95,6 +101,8 @@ func (p managerSourcePurpose) matches(scope *SourceReadScope) bool {
 		return false
 	}
 	switch p {
+	case knowledgeBatchIndex:
+		return scope.knowledge != nil
 	case managerSourceObject:
 		return scope.object != nil
 	case managerSourceProfile:
@@ -114,19 +122,25 @@ func (r *Repository) managerSourceExecutionConfig(ctx context.Context, auth *Exe
 	if purpose.permission() == "" {
 		return nil, commonapi.ErrBadRequest
 	}
-	var row struct{ ExecutionConfig json.RawMessage }
+	var row struct {
+		ExecutionConfig json.RawMessage
+		SourceTaskID    *string
+	}
 	taskType := string(purpose)
 	if purpose == managerSourceFileGDB || purpose == managerSourceObject {
 		taskType = execution.TaskTypeSync
 	}
 	sourceModule := "manager"
+	if purpose == knowledgeBatchIndex {
+		sourceModule = execution.AudienceKnowledge
+	}
 	if purpose == managerSourceObject {
 		sourceModule = "transfer"
 	}
-	query := r.db.WithContext(ctx).Table("common.task_executions e").Select("e.execution_config").
+	query := r.db.WithContext(ctx).Table("common.task_executions e").Select("e.execution_config,e.source_task_id").
 		Where("e.execution_id=? AND e.tenant_id=? AND e.module=? AND e.source=? AND e.task_type=? AND e.execution_boundary='bounded' AND e.trigger_type='manual' AND e.parent_execution_id IS NULL", auth.ExecutionID.String(), auth.TenantID, purpose.audience(), sourceModule, taskType).
 		Where("e.actor_principal_id=? AND e.actor_tenant_membership_id=? AND e.issued_authorization_version=?", auth.ActorPrincipalID, auth.TenantMembershipID, auth.IssuedAuthorizationVersion)
-	if purpose == managerSourceObject {
+	if purpose == managerSourceObject || purpose == knowledgeBatchIndex {
 		query = query.Where("e.source_task_id IS NOT NULL AND e.triggered_by=e.actor_principal_id AND e.max_attempts=1")
 	} else if purpose == managerSourceFileGDB {
 		query = query.Where("e.source_task_id IS NULL AND e.triggered_by=e.actor_principal_id AND e.max_attempts=1 AND jsonb_typeof(e.metadata->'export_artifact_protection')='object'")
@@ -138,7 +152,7 @@ func (r *Repository) managerSourceExecutionConfig(ctx context.Context, auth *Exe
 	if pending {
 		query = query.Where("e.status='pending' AND e.attempt=0 AND e.execution_authorization_id IS NULL AND e.authorization_expires_at IS NULL AND e.lease_token IS NULL AND e.lease_owner IS NULL AND e.lease_expires_at IS NULL")
 	} else {
-		query = query.Where("e.status='running' AND e.attempt=? AND e.lease_token=? AND e.lease_owner IS NOT NULL AND length(btrim(e.lease_owner))>0 AND e.lease_expires_at>clock_timestamp() AND e.execution_authorization_id=? AND e.authorization_expires_at=? AND e.authorization_expires_at>clock_timestamp()", attempt, lease, auth.ID, auth.ExpiresAt)
+		query = query.Where("e.status='running' AND e.attempt=? AND e.lease_token=? AND e.lease_owner IS NOT NULL AND length(trim(e.lease_owner))>0 AND e.lease_expires_at>"+r.executionClockSQL()+" AND e.execution_authorization_id=? AND e.authorization_expires_at=? AND e.authorization_expires_at>"+r.executionClockSQL(), attempt, lease, auth.ID, auth.ExpiresAt)
 	}
 	result := query.Clauses(clause.Locking{Strength: "SHARE", Table: clause.Table{Name: "e"}}).Take(&row)
 	if errors.Is(result.Error, gorm.ErrRecordNotFound) || (result.Error == nil && result.RowsAffected != 1) {
@@ -147,24 +161,40 @@ func (r *Repository) managerSourceExecutionConfig(ctx context.Context, auth *Exe
 	if result.Error != nil {
 		return nil, wrapRepositoryError(result.Error)
 	}
+	if purpose == knowledgeBatchIndex {
+		b, _, err := execution.ParseKnowledgeBatch(row.ExecutionConfig)
+		if err != nil || row.SourceTaskID == nil || *row.SourceTaskID != b.BatchID || (!pending && attempt != 1) {
+			return nil, ErrExecutionAuthorizationUnavailable
+		}
+		return row.ExecutionConfig, nil
+	}
 	if _, err := purpose.scope(row.ExecutionConfig); err != nil {
 		return nil, err
 	}
 	return row.ExecutionConfig, nil
 }
+
+// Match the online original reader, including its independent preview gate.
+func (p managerSourcePurpose) permissions() []string {
+	keys := []string{p.permission(), "manager.data_item.read"}
+	switch p {
+	case knowledgeBatchIndex:
+		keys = append(keys, "meta.catalog.read")
+	case managerSourceObject:
+		keys = append(keys, "develop.data_write.execute")
+	}
+	return keys
+}
 func managerSourceUserCredential(auth *authorization.AuthContext, purpose managerSourcePurpose) bool {
 	if purpose.permission() == "" || auth == nil || auth.Principal.Type != "user" || auth.Context.Type != "tenant" || auth.Delegation != nil ||
 		len(auth.Client.Audiences) != 1 || auth.Client.Audiences[0] != "addp.api" ||
-		!authorization.HasContextPermissions(*auth, purpose.permission(), "manager.data_item.read") {
-		return false
-	}
-	if purpose == managerSourceObject && !authorization.HasContextPermissions(*auth, "develop.data_write.execute") {
+		!authorization.HasContextPermissions(*auth, purpose.permissions()...) {
 		return false
 	}
 	if auth.Token.Type == "first_party_access_token" {
 		return auth.Client.ScopeMode == "unrestricted" && len(auth.Client.Scopes) == 0
 	}
-	if auth.Token.Type == "oauth_access_token" && auth.Client.ScopeMode == "restricted" {
+	if purpose != knowledgeBatchIndex && auth.Token.Type == "oauth_access_token" && auth.Client.ScopeMode == "restricted" {
 		for _, scope := range auth.Client.Scopes {
 			if scope == "addp.api" {
 				return true
@@ -181,7 +211,12 @@ func managerSourcePermissions(rows []RoleAssignmentPermissionProjection, purpose
 			permissions[row.PermissionKey] = true
 		}
 	}
-	return permissions[purpose.permission()] && permissions["manager.data_item.read"] && (purpose != managerSourceObject || permissions["develop.data_write.execute"])
+	for _, key := range purpose.permissions() {
+		if !permissions[key] {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *Repository) currentManagerSourceConsumer(ctx context.Context, input authorizeManagerSourceInput, purpose managerSourcePurpose) error {
@@ -192,8 +227,8 @@ func (r *Repository) currentManagerSourceConsumer(ctx context.Context, input aut
 		JOIN system.tenant_memberships member ON member.principal_id=principal.id
 		WHERE client.client_id=? AND client.status='active' AND principal.id=? AND principal.status='active'
 		AND service.name=? AND service.owner_scope='platform' AND member.tenant_id=? AND member.status='active'
-		AND (member.expires_at IS NULL OR member.expires_at>clock_timestamp())
-		FOR SHARE OF client,principal,service,member`, purpose.consumer(), input.ServicePrincipalID, purpose.consumer(), input.TenantID).Scan(&id)
+		AND (member.expires_at IS NULL OR member.expires_at>`+r.executionClockSQL()+`)
+		FOR SHARE`, purpose.consumer(), input.ServicePrincipalID, purpose.consumer(), input.TenantID).Scan(&id)
 	if result.Error != nil {
 		return wrapRepositoryError(result.Error)
 	}
