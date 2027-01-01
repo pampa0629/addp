@@ -1,7 +1,13 @@
 <template>
   <div ref="containerRef" class="markdown-preview-container">
     <pre v-if="rawMode" class="markdown-raw">{{ rawText || t('common.markdown.empty') }}</pre>
-    <MarkdownContent v-else-if="rawText" class="markdown-body" :text="parsedContent.html" breaks />
+    <MarkdownContent
+      v-else-if="rawText"
+      class="markdown-body"
+      :text="parsedContent.html"
+      :image-resolver="imageResolver"
+      breaks
+    />
     <p v-else class="markdown-body markdown-empty">{{ t('common.markdown.empty') }}</p>
     <div v-if="truncated" class="truncate-tip">{{ t('common.markdown.truncated') }}</div>
   </div>
@@ -12,6 +18,10 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import MarkdownContent from '../MarkdownContent.vue'
 import mermaid from 'mermaid'
+import { getAccessToken } from '../../auth/authSession.js'
+import { getResourceItemByCatalogPath } from '../../api/resourceCapability.js'
+import { parseLocator } from '../../types/resourceLocator.js'
+import { buildStorageAssetURL, resolveMarkdownImagePath } from '../../utils/markdownImageResolver.mjs'
 
 const props = defineProps({
   data: {
@@ -21,7 +31,9 @@ const props = defineProps({
   rawMode: {
     type: Boolean,
     default: false
-  }
+  },
+  sourceLocator: { type: String, default: '' },
+  sourceEngineType: { type: String, default: '' }
 })
 
 const { t } = useI18n()
@@ -33,6 +45,49 @@ const rawText = computed(() => {
   }
   return content.text || ''
 })
+
+const imageResolutionCache = new Map()
+const imageContextKey = computed(() => `${props.sourceLocator}|${props.sourceEngineType}`)
+
+const resolveMarkdownImage = async (reference) => {
+  const cacheKey = `${imageContextKey.value}|${reference}`
+  if (imageResolutionCache.has(cacheKey)) return imageResolutionCache.get(cacheKey)
+  const pending = (async () => {
+    let source
+    try {
+      source = parseLocator(props.sourceLocator)
+    } catch {
+      return ''
+    }
+    const resolved = resolveMarkdownImagePath(source.path, reference, props.sourceEngineType)
+    if (!resolved) return ''
+    const item = await getResourceItemByCatalogPath('/api/v1/meta', {
+      engine_id: source.engineId,
+      catalog_path: resolved.catalogPath
+    })
+    const itemID = Number(item?.id || 0)
+    const itemEngineID = Number(item?.engine_id || source.engineId)
+    if (!Number.isInteger(itemID) || itemID <= 0 || itemEngineID !== source.engineId) return ''
+    const storage = item?.attributes?.storage || item?.attributes?.Storage || {}
+    const storageRef = storage.catalog_path || item?.full_name || resolved.catalogPath
+    const assetURL = buildStorageAssetURL(itemEngineID, itemID, storageRef)
+    if (!assetURL) return ''
+    const token = getAccessToken()
+    const response = await fetch(assetURL, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      credentials: 'include',
+      redirect: 'error'
+    })
+    if (!response.ok || !String(response.headers.get('content-type') || '').toLowerCase().startsWith('image/')) {
+      await response.body?.cancel()
+      return ''
+    }
+    return URL.createObjectURL(await response.blob())
+  })()
+  imageResolutionCache.set(cacheKey, pending)
+  return pending
+}
+const imageResolver = computed(() => props.sourceLocator ? resolveMarkdownImage : null)
 
 const truncated = computed(() => {
   return Boolean(rawText.value && (props.data?.object?.content?.truncated || props.data?.object?.truncated))

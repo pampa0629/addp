@@ -3,26 +3,51 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
+import { isRelativeMarkdownImageReference } from '../utils/markdownImageResolver.mjs'
 
 const props = defineProps({
   text: { type: String, default: '' },
   copyCode: Boolean,
-  breaks: Boolean
+  breaks: Boolean,
+  imageResolver: { type: Function, default: null }
 })
 const { t } = useI18n()
 const body = ref(null)
+const escapeAttribute = (value) => String(value ?? '')
+  .replaceAll('&', '&amp;')
+  .replaceAll('"', '&quot;')
+  .replaceAll('<', '&lt;')
+  .replaceAll('>', '&gt;')
+const markdownRenderer = () => {
+  const renderer = new marked.Renderer()
+  const defaultImage = renderer.image.bind(renderer)
+  renderer.image = (token) => {
+    const href = String(token?.href || '')
+    if (!isRelativeMarkdownImageReference(href) || typeof props.imageResolver !== 'function') return defaultImage(token)
+    const alt = escapeAttribute(token?.text || '')
+    const title = token?.title ? ` title="${escapeAttribute(token.title)}"` : ''
+    return `<img data-markdown-src="${escapeAttribute(href)}" alt="${alt}"${title}>`
+  }
+  return renderer
+}
 const html = computed(() => DOMPurify.sanitize(
-  marked.parse(props.text, { gfm: true, breaks: props.breaks }),
-  { USE_PROFILES: { html: true }, ALLOW_DATA_ATTR: false, ADD_ATTR: ['data-mermaid-id'] }
+  marked.parse(props.text, { gfm: true, breaks: props.breaks, renderer: markdownRenderer() }),
+  {
+    USE_PROFILES: { html: true },
+    ALLOW_DATA_ATTR: false,
+    ADD_ATTR: ['data-mermaid-id', 'data-markdown-src']
+  }
 ))
 const copyLabel = computed(() => t('common.markdown.copyCode'))
 let controls = new WeakMap()
 let decorations = []
+let imageObjectURLs = new Set()
+let imageRevision = 0
 
 function decorateCode() {
   const root = body.value
@@ -60,8 +85,40 @@ async function handleCopy(event) {
   }
 }
 
-onMounted(decorateCode)
-watch([html, copyLabel, () => props.copyCode], decorateCode, { flush: 'post' })
+async function hydrateImages() {
+  const current = ++imageRevision
+  const root = body.value
+  const resolver = props.imageResolver
+  if (!root || typeof resolver !== 'function') return
+  const images = [...root.querySelectorAll('img[data-markdown-src]')]
+  await Promise.all(images.map(async (image) => {
+    const reference = image.getAttribute('data-markdown-src') || ''
+    try {
+      const objectURL = await resolver(reference)
+      if (!objectURL || current !== imageRevision || !root.contains(image)) return
+      image.src = objectURL
+      image.removeAttribute('data-markdown-src')
+      imageObjectURLs.add(objectURL)
+    } catch {
+      if (current === imageRevision) image.setAttribute('data-markdown-error', 'true')
+    }
+  }))
+}
+
+onMounted(() => {
+  decorateCode()
+  hydrateImages()
+})
+watch([html, copyLabel, () => props.copyCode], () => {
+  decorateCode()
+  hydrateImages()
+}, { flush: 'post' })
+watch(() => props.imageResolver, hydrateImages, { flush: 'post' })
+onBeforeUnmount(() => {
+  imageRevision++
+  for (const objectURL of imageObjectURLs) URL.revokeObjectURL(objectURL)
+  imageObjectURLs = new Set()
+})
 </script>
 
 <style scoped>
@@ -69,4 +126,6 @@ watch([html, copyLabel, () => props.copyCode], decorateCode, { flush: 'post' })
 .markdown-content :deep(pre) { max-width: 100%; overflow-x: auto; }
 .markdown-content :deep(.markdown-code-block) { border: 1px solid var(--addp-border-color); border-radius: 6px; padding: 8px; }
 .markdown-content :deep(.markdown-code-block button) { color: var(--el-color-primary); background: transparent; border: 0; padding: 4px 0; cursor: pointer; font: inherit; font-size: 12px; }
+.markdown-content :deep(img) { max-width: 100%; height: auto; }
+.markdown-content :deep(img[data-markdown-error]) { display: none; }
 </style>
