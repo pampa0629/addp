@@ -49,6 +49,16 @@ func TestDelegatedCreatePersistsStoppedTaskWithoutExecution(t *testing.T) {
 		{name: "schedule_rejected", mutateRequest: func(r *models.CreateTaskRequest) { r.Schedule = "* * * * *" }, want: 400},
 		{name: "enabled_rejected", mutateRequest: func(r *models.CreateTaskRequest) { yes := true; r.Enabled = &yes }, want: 400},
 		{name: "scan_rejected", mutateRequest: func(r *models.CreateTaskRequest) { r.AutoScanMetadata = nil }, want: 400},
+		{name: "external_table_rejected", mutateRequest: func(r *models.CreateTaskRequest) {
+			r.Config["source"] = map[string]interface{}{
+				"locator":   "addp://engine/1/path/imports/log.las?type=file",
+				"data_type": "table", "representation": "encoded",
+				"attributes": map[string]interface{}{"item": map[string]interface{}{
+					"layout": "single", "data_type": "table", "format": "well_log_las",
+					"format_plugin": map[string]interface{}{"id": "geology.well-log-las", "version": "1.0.0"},
+				}},
+			}
+		}, want: http.StatusBadRequest},
 		{name: "continuous_rejected", mutateRequest: func(r *models.CreateTaskRequest) {
 			r.Config["runtime"] = map[string]interface{}{"boundary": "continuous"}
 		}, want: 400},
@@ -89,6 +99,9 @@ func TestDelegatedCreatePersistsStoppedTaskWithoutExecution(t *testing.T) {
 			r := models.CreateTaskRequest{Name: "Outdoor MongoDB to PG fixture", TaskType: "sync", Config: config, Enabled: &no, AutoScanMetadata: &no}
 			if tc.mutateRequest != nil {
 				tc.mutateRequest(&r)
+			}
+			if tc.name == "external_table_rejected" && validDelegatedTaskCreation(r) {
+				t.Fatal("delegated creation admitted an encoded plugin source")
 			}
 			payload, err := json.Marshal(r)
 			if err != nil {
