@@ -7,9 +7,10 @@ import secrets
 import sys
 import unittest
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
@@ -17,6 +18,7 @@ import httpx
 import psycopg
 from access import RequestAccess, authenticate, pdf_target
 from authorization_permissions_generated import PERMISSION_KEYS
+from batch_authorization import BatchLease, access_batch_document, issue_batch_grant
 from batch_snapshot import freeze_batch_config
 from batch_store import BatchStore
 from batch_worker import BatchWorkerConflict
@@ -594,6 +596,57 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(BatchWorkerConflict):
             await store.require_new_item(initial, 4, 9)
         self.assertEqual(self.reads, reads)
+
+    async def test_batch_authorization_drops_late_document_after_editor_downgrade(self):
+        library = int(self.library.split("/")[-1])
+        await self.call(1, "PUT", self.library + "/members/2", 204, json={"role": "editor"})
+        self.allowed.add(2)
+        created = await self.call(2, "POST", self.library + "/batches", 201, json={
+            "entries": [{"item": 7, "source_digest": sha256(self.data).hexdigest(), "relative_path": "a.pdf"}],
+        })
+        batch = UUID(created.json()["batch"])
+        token = next(key.split()[1] for key, member in self.tokens.items() if member == 2)
+        settings = app.state.settings
+        actor = await authenticate(settings.system_url, token)
+        access = RequestAccess(self.db, settings, token, actor, InternalSourceReader(settings.system_url))
+        store = BatchStore(self.db, self.tenant, library)
+        record = await store.get(batch)
+        raw = await freeze_batch_config(access, library, batch)
+        canonical = json.dumps(json.loads(raw), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        lease = BatchLease(uuid4(), 1, uuid4())
+        machine = AsyncMock()
+        machine.token.return_value = self.service_token
+        guard = AsyncMock()
+        reads = []
+
+        async def remote(request):
+            if request.url.path == "/api/v1/system/auth/execution-authorizations/knowledge-batches":
+                self.assertEqual(request.headers["authorization"], "Bearer " + token)
+                return httpx.Response(201, json={
+                    "id": "31", "execution_id": str(lease.execution), "audience": "knowledge",
+                    "tenant_id": "1", "config_digest": sha256(canonical.encode()).hexdigest(),
+                    "expires_at": (datetime.now(UTC) + timedelta(minutes=15)).isoformat(),
+                })
+            if request.url.path == "/api/v1/system/execution-authorizations/31/knowledge-document-accesses":
+                reads.append(request.url.path)
+                self.assertEqual(request.headers["authorization"], "Bearer " + self.service_token)
+                await self.call(1, "PUT", self.library + "/members/2", 204, json={"role": "viewer"})
+                return httpx.Response(200, content=self.data, headers={"Content-Type": "application/octet-stream"})
+            return self.remote(request)
+
+        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
+                          new=httpx.MockTransport(remote).handle_async_request):
+            grant = await issue_batch_grant(access, lease.execution, record, raw)
+            claim = await store.claim(record, record.plan.entries[0].idempotency_key)
+            # Reject the in-flight delivery and the next request before sending it.
+            for _ in range(2):
+                with self.assertRaises(PermissionError):
+                    await access_batch_document(settings.system_url, machine, grant, lease, claim, raw,
+                                                "read", db=self.db, require_current=guard)
+            self.assertEqual(len(reads), 1)
+            self.assertEqual(await store.get(batch), claim.record)
+            self.assertFalse(self.index)
+            self.assertFalse(self.sent)
 
     async def test_batch_claim_is_atomic_and_retry_does_not_replay_success(self):
         batch = UUID(await self.create_test_batch(7, 8))

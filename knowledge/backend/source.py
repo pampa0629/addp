@@ -105,20 +105,25 @@ async def _read_stream(
     ):
         if response.status_code in (401, 403):
             raise SourceAuthorizationRequired
-        response.raise_for_status()
-        try:
-            size = int(response.headers.get("content-length", "0"))
-        except (TypeError, ValueError) as exc:
-            raise PermissionError from exc
-        if response.status_code != 200 or not 0 < size <= MAX_BYTES or "content-range" in response.headers:
+        return await read_document_response(response, source_format)
+
+
+async def read_document_response(response: httpx.Response, source_format: str) -> bytes:
+    """Validate the complete bounded response for both online and leased reads."""
+    response.raise_for_status()
+    try:
+        size = int(response.headers.get("content-length", "0"))
+    except (TypeError, ValueError) as exc:
+        raise PermissionError from exc
+    if response.status_code != 200 or not 0 < size <= MAX_BYTES or "content-range" in response.headers:
+        raise PermissionError
+    data = bytearray()
+    async for block in response.aiter_bytes(65536):
+        if len(data) + len(block) > size:
             raise PermissionError
-        data = bytearray()
-        async for block in response.aiter_bytes(65536):
-            if len(data) + len(block) > size:
-                raise PermissionError
-            data.extend(block)
-        if len(data) != size:
-            raise PermissionError
+        data.extend(block)
+    if len(data) != size:
+        raise PermissionError
     body = bytes(data)
     # Meta's canonical format is the authority.  The source reference is only
     # a locator and must not become a second extension/MIME based registry.

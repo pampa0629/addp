@@ -6,10 +6,11 @@ from dataclasses import replace
 from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from access import RequestAccess
 from addp_common.auth import AuthorizationContext
+from batch_authorization import _manifest
 from batch_ingest import BatchSource, build_batch_plan
 from batch_snapshot import freeze_batch_config
 from batch_state import BatchRecord
@@ -54,6 +55,13 @@ class TestBatchSnapshot(unittest.IsolatedAsyncioTestCase):
 
     async def freeze(self):
         return await freeze_batch_config(self.access, 2, self.record.batch)
+
+    async def test_config_digest_matches_common_execution_cross_language_fixture(self):
+        # Same three synthetic documents as Common TestKnowledgeBatchCrossLanguage.
+        self.record = replace(self.record, batch=UUID("66d1ea1d-2ba2-4a9d-8182-a32855b556c5"))
+        self.store.get.return_value = self.record
+        digest, _ = _manifest(await self.freeze(), self.record)
+        self.assertEqual(digest, "6a6a87a135fb01e57cd15f059f3e9f2d9476e514e4884002181624e76a43fca0")
 
     async def test_exact_ordered_config_once_per_item_without_credentials(self):
         raw = await self.freeze()
