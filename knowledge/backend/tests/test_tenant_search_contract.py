@@ -33,11 +33,11 @@ class _Database:
 
     async def execute(self, statement, params=()):
         self.statements.append((statement, params))
-        if statement.startswith("SELECT generation,library,engine,item,digest,source_format"):
+        if statement.startswith("SELECT generation,library,engine,item,git_blob,source_format"):
             requested = set(params[1:])
             return _Result(
                 rows=tuple(
-                    (generation, library, engine, item, "a" * 64, "pdf")
+                    (generation, library, engine, item, None, "pdf")
                     for generation, library, engine, item, parts in self.records
                     if generation in requested
                 )

@@ -28,6 +28,7 @@ class _Database:
     autocommit = True
 
     def __init__(self, generation, document_parts, extra_generations=(), retire_on_active_check=False):
+        self.blobs = {}
         self.generations = [(generation, document_parts)] + list(extra_generations)
         self.statements = []
         self.parameters = []
@@ -36,11 +37,11 @@ class _Database:
     async def execute(self, statement, params=()):
         self.statements.append(statement)
         self.parameters.append(params)
-        if statement.startswith("SELECT generation,engine,item,digest,source_format FROM pdf_generation"):
+        if statement.startswith("SELECT generation,engine,item,git_blob,source_format FROM pdf_generation"):
             requested = set(params[2:])
             return _Result(
                 rows=tuple(
-                    (generation, 4, 7 + index, "a" * 64, "pdf")
+                    (generation, 4, 7 + index, self.blobs.get(generation), "pdf")
                     for index, (generation, _) in enumerate(self.generations)
                     if generation in requested
                 )
@@ -279,6 +280,25 @@ class TestLibrarySearchContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hits, [])
         self.assertEqual(access.source_checks, 2)
 
+    async def test_git_unbound_changed_and_changed_during_search_skip_only_stale_hits(self):
+        for stored, probes, loads in ((None, ["b"], 1), ("a", ["b"], 1), ("a", ["a", "b"], 2)):
+            with self.subTest(stored=stored, probes=probes):
+                stale, valid = uuid4(), uuid4()
+                db = _Database(stale, _parts(), ((valid, _parts()),))
+                db.blobs[stale] = stored
+                index = _Index([f"{stale.hex}_0", f"{valid.hex}_0"])
+                access = _Access("a" * 64)
+                versions = iter(probes)
+
+                async def check_source_read(doc, source_format):
+                    return next(versions) if doc.item == 7 else None
+
+                access.check_source_read = check_source_read
+                page = await Knowledge(db, None, None, "", index).search_library_page(access, 1, 9, "query")
+                self.assertTrue(page.stale_index)
+                self.assertEqual([hit.citation.generation for hit in page.hits], [valid])
+                self.assertEqual(sum(q.startswith("SELECT parts ") for q in db.statements), loads)
+
     async def test_stale_source_boundary_skips_one_document_and_keeps_other_hits(self):
         stale = uuid4()
         authorized = uuid4()
@@ -326,7 +346,7 @@ class TestLibrarySearchContract(unittest.IsolatedAsyncioTestCase):
 
         lookup_index = next(
             index for index, statement in enumerate(db.statements)
-            if statement.startswith("SELECT generation,engine,item,digest,source_format")
+            if statement.startswith("SELECT generation,engine,item,git_blob,source_format")
         )
         # The query is parameterized per Meilisearch page.  It must not scan
         # unrelated active generations in the same library.

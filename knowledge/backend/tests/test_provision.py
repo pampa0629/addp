@@ -107,12 +107,19 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                         WHERE state <> 'retired';
                     INSERT INTO library(tenant,name,owner_membership) VALUES (1,'old',7);
                     INSERT INTO library_member(tenant,library,membership) VALUES (1,1,8);
+                    INSERT INTO pdf_generation(tenant,library,engine,item,generation,digest,state,profile)
+                    VALUES (1,1,49,1,gen_random_uuid(),repeat('a',64),'active','');
                 """)
-                self.assertEqual(migrate_database(db, schema=schema), 8)
+                self.assertEqual(migrate_database(db, schema=schema), 9)
+                self.assertEqual(db.execute(
+                    "SELECT is_nullable FROM information_schema.columns WHERE table_schema=current_schema() "
+                    "AND table_name='pdf_generation' AND column_name='git_blob'"
+                ).fetchone(), ("YES",))
+                self.assertEqual(db.execute("SELECT digest,git_blob FROM pdf_generation").fetchone(), ("a" * 64, None))
                 first_history = db.execute(
                     "SELECT version,filename,sha256 FROM schema_migrations ORDER BY version"
                 ).fetchall()
-                self.assertEqual([row[0] for row in first_history], [1, 2, 3, 4, 5, 6, 7, 8])
+                self.assertEqual([row[0] for row in first_history], [1, 2, 3, 4, 5, 6, 7, 8, 9])
                 self.assertEqual(db.execute("SELECT role FROM library_member").fetchone(), ("viewer",))
                 self.assertEqual(db.execute(
                     "SELECT column_default,is_nullable FROM information_schema.columns "
@@ -149,7 +156,7 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("active", predicate)
                 self.assertNotIn("failed", predicate)
                 self.assertNotIn("retired", predicate)
-                self.assertEqual(migrate_database(db, schema=schema), 8)
+                self.assertEqual(migrate_database(db, schema=schema), 9)
                 self.assertEqual(db.execute(
                     "SELECT task_uid,enqueued_at FROM knowledge_index_delivery"
                 ).fetchall(), [(0, "2027-01-01T01:00:00.123456789Z")])

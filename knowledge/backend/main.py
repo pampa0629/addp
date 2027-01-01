@@ -30,7 +30,7 @@ from fastapi import Query as QueryParam
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from flow import Citation, Document, Knowledge
+from flow import Citation, Document, Knowledge, SourceVersionChanged
 from search_cursor import (
     AsyncSearchCursorCodec,
     SearchCursorChanged,
@@ -232,7 +232,12 @@ async def failure(request: Request, exc):
         status = 409
     elif isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403, 404):
         status = 403
-    if isinstance(exc, SourceAuthorizationRequired):
+    if isinstance(exc, SourceVersionChanged):
+        status = 409
+        code = "source_version_changed"
+        zh = "原件或引用版本已变化，请重新检索。若索引已过期，请联系知识库维护者刷新索引。"
+        en = "The source or citation version has changed. Search again and refresh any stale index."
+    elif isinstance(exc, SourceAuthorizationRequired):
         code, zh, en = SOURCE_AUTHORIZATION_ERROR
     else:
         code, zh, en = ERRORS[status]
@@ -241,6 +246,7 @@ async def failure(request: Request, exc):
 
 
 for error in (
+    SourceVersionChanged,
     Unauthorized,
     PermissionError,
     RequestValidationError,
@@ -414,6 +420,7 @@ class TenantPassage(Passage):
 
 
 class SearchPageInfo(BaseModel):
+    stale_index: bool = Field(False, description="已过滤版本过期或未绑定的文档 | Stale or unbound documents were excluded")
     has_more: bool
     next_cursor: str | None = None
 
@@ -1588,7 +1595,7 @@ async def search_tenant_page(body: SearchPageQuery, ctx: Current) -> TenantSearc
         next_cursor = await ctx.cursor.issue(expected, position=result.next_offset)
     return TenantSearchPage(
         data=[_tenant_passage(hit) for hit in result.hits],
-        page=SearchPageInfo(has_more=next_cursor is not None, next_cursor=next_cursor),
+        page=SearchPageInfo(has_more=next_cursor is not None, next_cursor=next_cursor, stale_index=result.stale_index),
     )
 
 
@@ -1622,7 +1629,7 @@ async def search_library_page(library: ID, body: SearchPageQuery, ctx: Current) 
         next_cursor = await ctx.cursor.issue(expected, position=result.next_offset)
     return LibrarySearchPage(
         data=[_library_passage(hit) for hit in result.hits],
-        page=SearchPageInfo(has_more=next_cursor is not None, next_cursor=next_cursor),
+        page=SearchPageInfo(has_more=next_cursor is not None, next_cursor=next_cursor, stale_index=result.stale_index),
     )
 
 
@@ -1717,7 +1724,7 @@ async def search_library(library: ID, body: SearchQuery, ctx: Current) -> list[L
     response_class=Response,
     responses={200: {"content": {"application/pdf": {}}, "description": "原文 | Original PDF"}},
     summary="回看引用 | Open a citation",
-    description="按使用者当前权限回看匹配引用的原件。 | Reauthorize before returning the matching source.",
+    description="复核原件读取权限及摘要，内容变化返回 409 source_version_changed。 | Recheck access and digest. Changed content returns 409 source_version_changed.",
 )
 async def open_citation(
     library: ID, engine: ID, item: ID, generation: UUID, part: Annotated[int, Field(ge=0)], ctx: Current
@@ -1736,7 +1743,7 @@ async def open_citation(
     "/{library}/engines/{engine}/items/{item}/text-generations/{generation}/citations/{part}",
     openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
     summary="回看文本引用 | Open a text citation",
-    description="重新核验来源权限后返回受保护文本片段和行号。 | Reauthorize and return a protected text passage with line locations.",
+    description="复核权限与摘要后返回受保护文本及行号，内容变化返回 409 source_version_changed。 | Recheck access and digest before returning text and lines. Changed content returns 409 source_version_changed.",
 )
 async def open_text_citation(
     library: ID, engine: ID, item: ID, generation: UUID, part: Annotated[int, Field(ge=0)], ctx: Current

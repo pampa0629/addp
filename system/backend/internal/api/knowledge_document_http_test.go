@@ -44,25 +44,9 @@ func TestKnowledgeDocumentHTTPFraming(t *testing.T) {
 	provider := &knowledgeFixtureProvider{data: strings.Repeat("x", 64<<10)}
 	plugin.Register(provider)
 	t.Cleanup(func() { plugin.Register(original) })
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = pool.Close() })
-	if err := db.AutoMigrate(&models.Engine{}); err != nil {
-		t.Fatal(err)
-	}
-	tenant := uint(3)
-	engine := models.Engine{TenantID: &tenant, Name: "document", EngineType: "nfs", EngineOrigin: "general", Version: 1, LifecycleState: models.EngineLifecycleActive}
-	if err := db.Create(&engine).Error; err != nil {
-		t.Fatal(err)
-	}
+	engines, engine := knowledgeHTTPTestEngine(t, "nfs")
 	online := &KnowledgeSourceStreamHandler{
-		engines: service.NewEngineService(repository.NewEngineRepository(db), nil, nil),
+		engines: engines,
 		observe: knowledgeSourceStreamObserverFunc(func(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error) {
 			return &engineaccess.SourceReadCheck{}, nil
 		}),
@@ -110,4 +94,26 @@ func TestKnowledgeDocumentHTTPFraming(t *testing.T) {
 			}
 		})
 	}
+}
+
+func knowledgeHTTPTestEngine(t *testing.T, engineType string) (*service.EngineService, models.Engine) {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	if err := db.AutoMigrate(&models.Engine{}); err != nil {
+		t.Fatal(err)
+	}
+	tenant := uint(3)
+	engine := models.Engine{TenantID: &tenant, Name: "document", EngineType: engineType, EngineOrigin: "general", Version: 1, LifecycleState: models.EngineLifecycleActive}
+	if err := db.Create(&engine).Error; err != nil {
+		t.Fatal(err)
+	}
+	return service.NewEngineService(repository.NewEngineRepository(db), nil, nil), engine
 }

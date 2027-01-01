@@ -35,12 +35,13 @@ class _Database:
 
     async def execute(self, statement, params=()):
         if statement.startswith("INSERT INTO pdf_generation"):
-            *key, generation, digest, source_format, profile = params
+            *key, generation, digest, source_format, profile, git_blob = params
             self.row = {
                 "key": tuple(key),
                 "generation": generation,
                 "digest": digest,
                 "source_format": source_format,
+                "git_blob": git_blob,
                 "profile": profile,
                 "model_version": None,
                 "deployment": None,
@@ -108,6 +109,9 @@ class _Access:
 
     async def text_format(self, doc):
         return "text"
+
+    async def index_snapshot(self, doc, source_format):
+        return await self.read_for(doc, "index", (source_format,)), None
 
     async def lock_publication(self, db, doc):
         await self.require_library(doc, "index")
