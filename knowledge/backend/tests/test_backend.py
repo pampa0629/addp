@@ -4,11 +4,13 @@ import asyncio
 import json
 import os
 import secrets
+import subprocess
 import sys
+import tempfile
 import unittest
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from hashlib import sha1, sha256
+from hashlib import sha256
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from urllib.parse import quote
@@ -152,7 +154,7 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.tenant = 1
         self.allowed = {1}
         self.denied_refs = set()
-        self.git_data = None
+        self.git = None
         self.data = b"%PDF-1.4\nFriday"
         self.sent = []
         self.manager_requests = 0
@@ -784,6 +786,7 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                         "hits": [
                             {"id": key}
                             for key in self.index
+                            if self.git is None or data["q"] in self.index[key]["text"]
                             if (
                                 self.index[key]["generation"] in scope
                                 if "generation =" in scope
@@ -842,8 +845,8 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                 PATH_2: (8, "file", b"%PDF-1.4\nSaturday"),
                 TEXT_PATH: (9, "file", TEXT_DATA),
             }
-            if self.git_data is not None:
-                sources[GIT_PATH] = (9, "file", self.git_data)
+            if self.git is not None:
+                sources[GIT_PATH] = (9, "file", None)
             self.assertIn(ref, sources)
             item_id, kind, data = sources[ref]
             locator = f"addp://engine/4/path/{quote(ref)}?type={kind}&item_id={item_id}"
@@ -857,11 +860,18 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                 if request.method == "HEAD":
                     return httpx.Response(403, headers={"X-ADDP-Error-Code": "source_authorization_required"})
                 return httpx.Response(403)
-            if request.method == "HEAD":
-                if ref == GIT_PATH:
+            if ref == GIT_PATH:
+                entry = self.git("ls-tree", "main", "--", "README.md").split()
+                if request.method == "HEAD":
                     self.assertEqual(request.headers.get("X-ADDP-Git-Blob"), "check")
-                    blob = sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
-                    return httpx.Response(204, headers={"X-ADDP-Git-Blob": blob})
+                    if not entry:
+                        return httpx.Response(409, headers={"X-ADDP-Error-Code": "source_version_changed"})
+                    return httpx.Response(204, headers={"X-ADDP-Git-Blob": entry[2].decode()})
+                if not entry:
+                    # Both adapters report a stream failure for a missing Git file.
+                    return httpx.Response(500 if manager_stream else 503)
+                data = self.git("cat-file", "blob", entry[2])
+            if request.method == "HEAD":
                 self.assertNotIn("X-ADDP-Git-Blob", request.headers)
                 return httpx.Response(204)
             if system_stream:
@@ -1601,7 +1611,28 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             ],
         }}
         with patch(__name__ + ".markdown_file_item", return_value=metadata):
-            self.git_data = b"# Markdown old"
+            repo = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", *args], cwd=repo,
+                    env={"PATH": os.environ["PATH"], "HOME": str(repo), "GIT_CONFIG_NOSYSTEM": "1"},
+                )
+
+            def commit(content):
+                file = repo / "README.md"
+                if content is None:
+                    file.unlink()
+                else:
+                    file.write_bytes(content)
+                git("add", "-A")
+                git("commit", "-qm", "update README")
+
+            self.git = git
+            git("init", "-q", "-b", "main")
+            git("config", "user.name", "Knowledge Test")
+            git("config", "user.email", "test@example.invalid")
+            commit(b"# Markdown old")
             path = self.library + "/engines/4/items/9"
             link = await self.call(1, "POST", path + "/text-link", 201)
             generation = path + "/text-generations/" + link.json()["generation"]
@@ -1614,16 +1645,40 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(before["data"][0]["text"], "# Markdown old")
             self.assertFalse(before["page"]["stale_index"])
             await self.call(2, "GET", cite, 200)
-            self.git_data = b"# Markdown new"
-            reads = self.reads
-            for url in (search, BASE + "/search"):
-                page = (await self.call(2, "POST", url + "/page", 200, json=query)).json()
-                self.assertEqual(page["data"], [])
-                self.assertTrue(page["page"]["stale_index"])
-                self.assertEqual((await self.call(2, "POST", url, 200, json=query)).json(), [])
-            self.assertEqual(self.reads, reads)
-            changed = await self.call(2, "GET", cite, 409)
-            self.assertEqual(changed.json()["error_code"], "source_version_changed")
+            self.unavailable = True
+            await self.call(2, "GET", cite, 503)
+            self.unavailable = False
+            # A transient download error with a valid version is not a deletion.
+            with patch.object(type(app.state.source_reader), "read", new=AsyncMock()) as read:
+                read.side_effect = httpx.HTTPStatusError(
+                    "stream failed", request=httpx.Request("GET", "https://manager.invalid"),
+                    response=httpx.Response(500),
+                )
+                await self.call(2, "GET", cite, 503)
+                self.allowed.remove(2)
+                await self.call(2, "GET", cite, 403)
+                self.assertEqual(read.await_count, 2)
+                self.allowed.add(2)
+            stages = (("modify", b"# Markdown alt"), ("delete", None), ("recreate", b"# Markdown new"))
+            for stage, content in stages:
+                with self.subTest(stage=stage):
+                    commit(content)
+                    reads = self.reads
+                    for url in (search, BASE + "/search"):
+                        page = (await self.call(2, "POST", url + "/page", 200, json=query)).json()
+                        self.assertEqual(page["data"], [])
+                        self.assertTrue(page["page"]["stale_index"])
+                        self.assertEqual((await self.call(2, "POST", url, 200, json=query)).json(), [])
+                    self.assertEqual(self.reads, reads)
+                    changed = await self.call(2, "GET", cite, 409)
+                    self.assertEqual(changed.json()["error_code"], "source_version_changed")
+                    if stage == "delete":
+                        reader = InternalSourceReader("https://system.invalid")
+                        with patch.object(app.state, "source_reader", reader):
+                            await self.call(2, "GET", cite, 409)
+                        self.allowed.remove(2)
+                        await self.call(2, "GET", cite, 403)
+                        self.allowed.add(2)
             self.allowed.remove(2)
             await self.call(2, "GET", cite, 403)
             await self.call(2, "POST", search, 403, json=query)
@@ -1635,6 +1690,13 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.call(2, "GET", current, 200)).json()["text"], "# Markdown new")
             refreshed = (await self.call(2, "POST", search, 200, json=query)).json()
             self.assertEqual([hit["text"] for hit in refreshed], ["# Markdown new"])
+            for scope in (search, BASE + "/search"):
+                result = await self.call(2, "POST", scope, 200, json={"query": "old"})
+                self.assertEqual(result.json(), [])
+            self.allowed.remove(2)
+            await self.call(2, "GET", current, 403)
+            await self.call(2, "GET", cite, 403)
+            await self.call(2, "POST", search, 403, json=query)
 
     async def test_file_storage_markdown_uses_library_search_and_source_permissions(self):
         text_source = self.library + "/engines/4/items/9/text-link"
