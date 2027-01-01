@@ -21,10 +21,12 @@ class Delivery:
         # This commit precedes dispatch. The PK elects at most one cleanup sender.
         if not self.db.autocommit or self.db.info.transaction_status != TransactionStatus.IDLE:
             raise RuntimeError("delivery requires independent commit")
+        # Serialize with expiry recovery. A foreign-key check alone can
+        # wait for the generation lock without rechecking writer_open.
         condition = "writer_open AND state='building'" if self.operation == "write" else _UNKNOWN
         row = await self.db.execute(
             "INSERT INTO knowledge_index_delivery(generation,operation,endpoint_hash) "
-            f"SELECT generation,%s,%s FROM pdf_generation WHERE {_SCOPE} AND generation=%s AND {condition} "
+            f"SELECT generation,%s,%s FROM pdf_generation WHERE {_SCOPE} AND generation=%s AND {condition} FOR UPDATE "
             "ON CONFLICT DO NOTHING",
             (self.operation, self.index.endpoint_hash, *doc.key, self.generation),
         )

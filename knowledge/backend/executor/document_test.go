@@ -212,6 +212,22 @@ func runHandoff(t *testing.T, stage string) {
 				t.Fatal("unexpected publication")
 			}
 			must(t, reservation.Check(ctx, db))
+			// The parser returned after writing, but the parent died before
+			// publication. Recovery gets no in-memory reservation or grant.
+			expireJob(t, db, *a)
+			expired, err := RecoverNextExpired(ctx, db, 7)
+			must(t, err)
+			if expired != a.Lease.ExecutionID {
+				t.Fatal("did not recover the expired attempt")
+			}
+			expectInterrupted(t, db, "running", "building", "failed", "index_write_unknown", true, true)
+			if !errors.Is(ReconcileExpired(ctx, db, 7, expired), ErrScope) {
+				t.Fatal("unverified external write was released")
+			}
+			probe("recover", 0)
+			must(t, ReconcileExpired(ctx, db, 7, expired))
+			expectInterrupted(t, db, "failed", "failed", "failed", "index_write_reconciled", false, false)
+			expectExpired(t, db, *a)
 		} else if state != "failed" || code != "index_write_unknown" {
 			t.Fatal("unconfirmed cleanup did not retain the barrier")
 		}

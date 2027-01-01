@@ -579,6 +579,31 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sent, ["/indexes/knowledge_pdf/documents", "/indexes/knowledge_pdf/documents/delete"])
             self.assertFalse(self.index)
 
+    async def test_late_registration_cannot_follow_expired_generation(self):
+        doc, generation = Document(1, 1, 4, 7), uuid4()
+        await self.db.execute(
+            "INSERT INTO pdf_generation(tenant,library,engine,item,generation,digest,state,profile) "
+            "VALUES(1,1,4,7,%s,repeat('a',64),'building','')", (generation,),
+        )
+        async with await psycopg.AsyncConnection.connect(os.environ["KNOWLEDGE_DSN"], autocommit=True) as peer:
+            async with self.db.transaction():
+                # The expired-attempt owner locks this version before checking receipts.
+                await self.db.execute("SELECT generation FROM pdf_generation WHERE generation=%s FOR UPDATE", (generation,))
+                pending = asyncio.create_task(Delivery(peer, app.state.index, generation, "write").reserve(doc))
+                async with asyncio.timeout(3):
+                    while not (await (await self.db.execute(
+                        "SELECT pg_backend_pid() = ANY(pg_blocking_pids(%s))", (peer.info.backend_pid,),
+                    )).fetchone())[0]:
+                        if pending.done():
+                            self.fail("registration did not wait for generation lock")
+                        await asyncio.sleep(0.01)
+                await self.db.execute(
+                    "UPDATE pdf_generation SET state='failed',writer_open=false,failure_code='publication_failed' "
+                    "WHERE generation=%s", (generation,),
+                )
+            self.assertFalse(await pending)
+        self.assertEqual(await (await self.db.execute("SELECT count(*) FROM knowledge_index_delivery")).fetchone(), (0,))
+
     async def test_concurrent_recovery_elects_one_sender_and_rechecks_cleanup_identity(self):
         doc = Document(1, 1, 4, 7)
         index = app.state.index
