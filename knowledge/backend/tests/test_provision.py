@@ -60,10 +60,12 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                 db.execute("UPDATE pdf_generation SET state='retired' WHERE false")
                 for table in (
                     "knowledge_protection_checkpoint", "knowledge_protection_projection",
-                    "knowledge_generation_protection", "knowledge_batch", "knowledge_search_cursor",
+                    "knowledge_generation_protection", "knowledge_batch", "knowledge_search_cursor", "knowledge_index_delivery",
                 ):
                     db.execute(sql.SQL("SELECT count(*) FROM {} ").format(sql.Identifier(table)))
                 for query in (
+                    "DELETE FROM knowledge_index_delivery",
+                    "UPDATE knowledge_index_delivery SET operation='write'",
                     "UPDATE library SET tenant=2",
                     "UPDATE library SET id=DEFAULT",
                     "UPDATE library SET owner_membership=8",
@@ -106,11 +108,11 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                     INSERT INTO library(tenant,name,owner_membership) VALUES (1,'old',7);
                     INSERT INTO library_member(tenant,library,membership) VALUES (1,1,8);
                 """)
-                self.assertEqual(migrate_database(db, schema=schema), 7)
+                self.assertEqual(migrate_database(db, schema=schema), 8)
                 first_history = db.execute(
                     "SELECT version,filename,sha256 FROM schema_migrations ORDER BY version"
                 ).fetchall()
-                self.assertEqual([row[0] for row in first_history], [1, 2, 3, 4, 5, 6, 7])
+                self.assertEqual([row[0] for row in first_history], [1, 2, 3, 4, 5, 6, 7, 8])
                 self.assertEqual(db.execute("SELECT role FROM library_member").fetchone(), ("viewer",))
                 self.assertEqual(db.execute(
                     "SELECT column_default,is_nullable FROM information_schema.columns "
@@ -129,6 +131,16 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                     "AND table_name IN ('knowledge_protection_checkpoint', 'knowledge_protection_projection', "
                     "'knowledge_generation_protection', 'knowledge_batch', 'knowledge_search_cursor')"
                 ).fetchone(), (5,))
+                generation = uuid.uuid4()
+                db.execute("INSERT INTO pdf_generation(tenant,library,engine,item,generation,digest,state,profile) "
+                           "VALUES(1,1,4,7,%s,'old','failed','')", (generation,))
+                receipt = "INSERT INTO knowledge_index_delivery VALUES(%s,'write',%s,%s,%s)"
+                for uid, stamp in ((-1, "time"), (None, "time"), (0, None)):
+                    with self.assertRaises(psycopg.errors.CheckViolation), db.transaction():
+                        db.execute(receipt, (generation, "a" * 64, uid, stamp))
+                db.execute(receipt, (generation, "a" * 64, 0, "2027-01-01T01:00:00.123456789Z"))
+                with self.assertRaises(psycopg.errors.UniqueViolation), db.transaction():
+                    db.execute(receipt, (generation, "a" * 64, None, None))
                 predicate = db.execute(
                     "SELECT pg_get_expr(i.indpred, i.indrelid) FROM pg_index i "
                     "JOIN pg_class c ON c.oid=i.indexrelid WHERE c.relname='one_current'"
@@ -137,7 +149,10 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("active", predicate)
                 self.assertNotIn("failed", predicate)
                 self.assertNotIn("retired", predicate)
-                self.assertEqual(migrate_database(db, schema=schema), 7)
+                self.assertEqual(migrate_database(db, schema=schema), 8)
+                self.assertEqual(db.execute(
+                    "SELECT task_uid,enqueued_at FROM knowledge_index_delivery"
+                ).fetchall(), [(0, "2027-01-01T01:00:00.123456789Z")])
                 self.assertEqual(db.execute(
                     "SELECT version,filename,sha256 FROM schema_migrations ORDER BY version"
                 ).fetchall(), first_history)
