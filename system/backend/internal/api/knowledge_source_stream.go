@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	commonapi "github.com/addp/common/api"
@@ -217,9 +218,16 @@ func (h *KnowledgeSourceStreamHandler) Stream(c *gin.Context) {
 		respondKnowledgeSourceResultTooLarge(c)
 		return
 	}
-	c.Header("Cache-Control", "no-store")
 	c.Header("Content-Disposition", "inline")
-	c.Data(http.StatusOK, http.DetectContentType(content), content)
+	writeKnowledgeDocument(c, http.DetectContentType(content), content)
+}
+
+// Knowledge checks the complete length before consuming protected bytes.
+// Set it only after authorization and all applicable size and digest checks.
+func writeKnowledgeDocument(c *gin.Context, contentType string, body []byte) {
+	c.Header("Cache-Control", "no-store")
+	c.Header("Content-Length", strconv.Itoa(len(body)))
+	c.Data(http.StatusOK, contentType, body)
 }
 
 // respondKnowledgeSourceStreamObservationError preserves the stable error code
