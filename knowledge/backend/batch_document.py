@@ -14,7 +14,7 @@ from batch_authorization import BatchGrant, BatchLease, _manifest, _unique, acce
 from batch_worker import BatchClaim, BatchWorkerConflict
 from batch_publication import Publication
 from flow import Document, parse_index_parts
-from index_delivery import Delivery
+from index_delivery import Delivery, recover_writes
 from protection import ProjectionStore
 from search import IndexTaskFailed, SearchIndex
 
@@ -173,6 +173,27 @@ async def prepare_batch_document(
             await delivery.reject(doc, unresolved=dispatched)
             raise
     return PreparedDocument(doc, entry["format"], entry["source_digest"], parts, binding)
+
+
+async def recover_from_executor(reader: BinaryIO, *, db, index: SearchIndex):
+    """One exact cleanup on the trusted private pipe. Never fall back to all versions."""
+    try:
+        raw = await asyncio.to_thread(reader.read, 257)
+        if not raw or len(raw) > 256:
+            raise ValueError
+        target = json.loads(raw.decode(), object_pairs_hook=_unique)
+        fields = ("tenant_id", "library_id", "engine_id", "item_id")
+        if not isinstance(target, dict) or set(target) != {*fields, "generation"}:
+            raise ValueError
+        ids = tuple(target[k] for k in fields)
+        if any(type(ident) is not int or not 0 < ident < 2**63 for ident in ids):
+            raise ValueError
+        generation = UUID(target["generation"])
+        if not generation.int or str(generation) != target["generation"]:
+            raise ValueError
+    except (AttributeError, TypeError, ValueError, RecursionError):
+        raise PermissionError("invalid cleanup target") from None
+    await recover_writes(db, index, Document(*ids), only_generation=generation)
 
 
 async def prepare_from_executor(

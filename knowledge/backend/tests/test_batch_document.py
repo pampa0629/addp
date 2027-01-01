@@ -12,7 +12,7 @@ from uuid import uuid4
 import httpx
 
 from batch_authorization import _manifest
-from batch_document import prepare_batch_document, prepare_from_executor
+from batch_document import prepare_batch_document, prepare_from_executor, recover_from_executor
 from batch_ingest import BatchSource, build_batch_plan
 from batch_state import BatchRecord
 from batch_worker import BatchWorkerConflict, claim_next, request_cancel
@@ -21,6 +21,22 @@ from protection import PHONE, Projection, ProjectionStore, snapshot_hash
 
 
 class TestLeasedDocument(unittest.IsolatedAsyncioTestCase):
+    async def test_cleanup_rejects_incomplete_or_ambiguous_target_before_lookup(self):
+        target = {"tenant_id": 7, "library_id": 1, "engine_id": 4, "item_id": 910, "generation": str(uuid4())}
+        for invalid in (
+            {**target, "tenant_id": True}, {**target, "library_id": 0}, {**target, "item_id": 2**63},
+            {**target, "engine_id": "4"}, {**target, "generation": None}, {**target, "extra": 1},
+            {**target, "generation": "00000000-0000-0000-0000-000000000000"},
+            {k: v for k, v in target.items() if k != "generation"},
+        ):
+            with self.assertRaises(PermissionError):
+                await recover_from_executor(BytesIO(json.dumps(invalid).encode()), db=self.db, index=None)
+        raw = json.dumps(target).encode()
+        for invalid in (raw + b" " * 257, raw[:-1] + b', "tenant_id": 7}', raw[:-1], raw + raw):
+            with self.assertRaises(PermissionError):
+                await recover_from_executor(BytesIO(invalid), db=self.db, index=None)
+        self.db.execute.assert_not_awaited()
+
     def setUp(self):
         self.db, self.tokens, self.guard = AsyncMock(), AsyncMock(), AsyncMock()
         self.db.execute.return_value.fetchone.return_value = (12, None)

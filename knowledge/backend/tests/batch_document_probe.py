@@ -11,7 +11,7 @@ from uuid import UUID
 import httpx
 import psycopg
 
-from batch_document import prepare_from_executor
+from batch_document import prepare_from_executor, recover_from_executor
 from flow import Document, parse_index_parts
 from index_delivery import recover_writes
 from batch_store import BatchStore
@@ -20,11 +20,12 @@ from protection import ProjectionStore
 from search import SearchIndex
 
 
-async def recover(db, record):
+async def recover(db, record, *, expired):
     item, = record.plan.entries
     doc = Document(record.tenant, record.library, 4, item.item)
     generation, = await (await db.execute(
-        "SELECT generation FROM pdf_generation WHERE (tenant,library,engine,item)=(%s,%s,%s,%s)", doc.key,
+        "SELECT generation FROM pdf_generation JOIN knowledge_index_delivery USING(generation) "
+        "WHERE (tenant,library,engine,item)=(%s,%s,%s,%s) AND operation='write' AND task_uid=0", doc.key,
     )).fetchone()
     operations = []
 
@@ -50,8 +51,11 @@ async def recover(db, record):
     async with index.client:
         with patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
                           new=httpx.MockTransport(transport).handle_async_request):
-            await recover_writes(db, index, doc)
-            await recover_writes(db, index, doc)
+            if expired:
+                await recover_from_executor(sys.stdin.buffer, db=db, index=index)
+            else:
+                await recover_writes(db, index, doc)
+                await recover_writes(db, index, doc)
     if operations != [("GET", "/tasks/0"), ("POST", "/indexes/knowledge_pdf/documents/delete"), ("GET", "/tasks/1")]:
         raise AssertionError("missing receipt or repeated cleanup")
 
@@ -65,8 +69,8 @@ async def main():
     ) as db:
         store = BatchStore(db, 7, 1)
         record = await store.get(UUID(batch))
-        if phase == "recover":
-            await recover(db, record)
+        if phase in ("recover", "expired-cleanup"):
+            await recover(db, record, expired=phase == "expired-cleanup")
             return
         if phase == "settle-recovered":
             # This fixture contains exactly one reserved generation.

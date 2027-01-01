@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"context"
 	"errors"
 	"os"
 	"strings"
@@ -96,12 +97,33 @@ func TestExpiredRecovery(t *testing.T) {
 	if s.commit(ctx, db, m) == nil || s.Interrupt(ctx, db) == nil || s.Check(ctx, db) == nil {
 		t.Fatal("late operation accepted")
 	}
-	if !errors.Is(ReconcileExpired(ctx, db, 7, id), ErrScope) || ReconcileExpired(ctx, db, 8, id) == nil {
+	if !errors.Is(ReconcileExpired(ctx, db, 7, id, nil), ErrScope) || ReconcileExpired(ctx, db, 8, id, nil) == nil {
 		t.Fatal("cleared unresolved task")
 	}
+	calls := 0
+	unconfirmed := func(_ context.Context, target CleanupTarget) error {
+		calls++
+		if target != (CleanupTarget{7, 1, 4, 910, s.Generation()}) {
+			t.Fatal("wrong cleanup scope")
+		}
+		return nil // Child exit alone does not establish cleanup.
+	}
+	tx := db.Begin()
+	defer tx.Rollback()
+	if !errors.Is(ReconcileExpired(ctx, tx, 7, id, unconfirmed), ErrScope) || calls != 0 {
+		t.Fatal("external cleanup allowed inside transaction")
+	}
+	must(t, tx.Rollback().Error)
+	if !errors.Is(ReconcileExpired(ctx, db, 7, id, unconfirmed), ErrScope) || calls != 1 {
+		t.Fatal("accepted callback without durable evidence")
+	}
+	expectInterrupted(t, db, "running", "building", "failed", "index_write_unknown", true, true)
 	must(t, db.Exec("UPDATE pdf_generation SET writer_open=false,failure_code='index_write_reconciled'").Error)
-	must(t, ReconcileExpired(ctx, db, 7, id))
-	must(t, ReconcileExpired(ctx, db, 7, id))
+	must(t, ReconcileExpired(ctx, db, 7, id, nil))
+	must(t, ReconcileExpired(ctx, db, 7, id, unconfirmed))
+	if calls != 1 {
+		t.Fatal("completed cleanup replayed")
+	}
 	expectInterrupted(t, db, "canceled", "canceled", "failed", "index_write_reconciled", false, false)
 }
 
@@ -170,7 +192,8 @@ func TestExpireBeforeReservation(t *testing.T) {
 	expectInterrupted(t, db, "partial_failed", "failed", "building", "", true, false)
 }
 
-func TestExpiredRollback(t *testing.T) {
+func reservedPair(t *testing.T) (*gorm.DB, context.Context, *Attempt, *ReservedDocument, *ReservedDocument) {
+	t.Helper()
 	db, ctx, a, second := claimPair(t)
 	migration, err := os.ReadFile("../migrations/000008_index_delivery.sql")
 	must(t, err)
@@ -181,6 +204,40 @@ func TestExpiredRollback(t *testing.T) {
 	must(t, err)
 	last, err := a.ReserveDocument(ctx, db, 911)
 	must(t, err)
+	return db, ctx, a, first, last
+}
+
+func TestResumeInterruptedCleanup(t *testing.T) {
+	db, ctx, a, first, last := reservedPair(t)
+	must(t, db.Exec(`INSERT INTO knowledge_index_delivery(generation,operation,endpoint_hash)
+		SELECT generation,'write',repeat('a',64) FROM pdf_generation`).Error)
+	expireJob(t, db, *a)
+	id, err := RecoverNextExpired(ctx, db, 7)
+	must(t, err)
+
+	var calls []uuid.UUID
+	clean := func(ctx context.Context, target CleanupTarget) error {
+		calls = append(calls, target.Generation)
+		if len(calls) == 2 {
+			return context.Canceled
+		}
+		// Emulate only the durable result of confirmed external cleanup.
+		return db.WithContext(ctx).Exec(`UPDATE pdf_generation SET writer_open=false,
+			failure_code='index_write_reconciled' WHERE generation=?`, target.Generation).Error
+	}
+	if !errors.Is(ReconcileExpired(ctx, db, 7, id, clean), context.Canceled) {
+		t.Fatal("interruption lost")
+	}
+	expectInterrupted(t, db, "running", "building", "failed", "index_write_unknown", true, true)
+	must(t, ReconcileExpired(ctx, db, 7, id, clean))
+	if len(calls) != 3 || calls[0] != first.Generation() || calls[1] != last.Generation() || calls[2] != last.Generation() {
+		t.Fatal("cleanup did not resume at remaining version")
+	}
+	expectInterrupted(t, db, "failed", "failed", "failed", "index_write_reconciled", false, false)
+}
+
+func TestExpiredRollback(t *testing.T) {
+	db, ctx, a, first, last := reservedPair(t)
 	must(t, db.Exec("UPDATE pdf_generation SET source_format='markdown' WHERE generation=?", last.Generation()).Error)
 	expireJob(t, db, *a)
 	if got, err := RecoverNextExpired(ctx, db, 7); err == nil || got != "" {
@@ -192,7 +249,7 @@ func TestExpiredRollback(t *testing.T) {
 		t.Fatal("first version escaped rollback")
 	}
 	must(t, db.Exec("UPDATE pdf_generation SET source_format='text' WHERE generation=?", last.Generation()).Error)
-	_, err = RecoverNextExpired(ctx, db, 7)
+	_, err := RecoverNextExpired(ctx, db, 7)
 	must(t, err)
 	expectExpired(t, db, *a)
 }
