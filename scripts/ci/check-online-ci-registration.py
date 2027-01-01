@@ -528,7 +528,8 @@ def validate_execution_runner_ci(repository: Path) -> None:
         'python3 scripts/ci/check-online-ci-registration.py --repository "." --select-execution-runner',
     ]:
         raise RegistrationError("Execution runner selection must use the canonical input inventory")
-    event_inputs.update(BEFORE="github.event.before", EVENT="github.event_name")
+    event_inputs.update(BEFORE="github.event.before", EVENT="github.event_name",
+                        MAIN_BASE="needs.platform-build-scope.outputs.main_base")
     if (re.findall(r"(?m)^          ADDP_CI_([A-Z_]+):", steps[3]) != list(event_inputs)
         or any(f"          ADDP_CI_{key}: ${{{{ {expression} }}}}\n" not in steps[3]
                for key, expression in event_inputs.items())):
