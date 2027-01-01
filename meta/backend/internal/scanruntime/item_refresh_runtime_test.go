@@ -2,6 +2,7 @@ package scanruntime
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
+	gitplugin "github.com/addp/common/engine/plugins/git"
 	"github.com/addp/common/format"
 	commonJSON "github.com/addp/common/jsonmap"
 	commonModels "github.com/addp/common/models"
@@ -343,6 +345,51 @@ func TestRefreshKnownDirectLeafItemUsesCatalogFactsWithoutContentReader(t *testi
 	}
 	if _, ok := result.Item.Attributes["type_info"]; ok {
 		t.Fatalf("topic runtime facts must not be persisted: %#v", result.Item.Attributes)
+	}
+}
+
+func TestGitRefreshUsesHashedBytesForSingleFileSize(t *testing.T) {
+	db := openObjectCatalogScanTestDB(t)
+	repo := metaRepo.NewScanRepository(db)
+	engine := &commonModels.Engine{ID: 91, EngineType: gitplugin.Type}
+	ref := gitplugin.RefPath(engine.ID, []string{"org"}, "repo", gitplugin.KindBranch, "main")
+	path := gitplugin.FilePath(ref, "README.md")
+	_, parent, err := NewFilesystemCatalogRuntime(db, slog.Default(), repo, nil).ensureFilesystemScanRootWithCatalogPath(1, engine, gitplugin.NewWithHTTPClient(nil), ref.StringPath(), ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := int64(5)
+	attrs := models.JSONMap{
+		"item":    map[string]interface{}{"layout": "single", "data_type": "document", "format": string(format.FormatMarkdown)},
+		"storage": map[string]interface{}{"physical_path": "README.md", "catalog_path": path, "total_size": old},
+	}
+	item, err := repo.UpsertItemWithDepth(1, engine.ID, parent, "file", "README.md", path.StoragePath(), attrs, nil, &old, nil, models.ScannedDepthBasic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := NewItemRefreshRuntime(repo, nil, nil)
+	for _, content := range []string{"# 示例\nUpdated README", ""} {
+		reader := staticObjectContentReader{content: content}
+		_, err := runtime.RefreshKnownItemByIDWithPlugin(t.Context(), reader, engine, 1, item.ID, "", nil, models.ScannedDepthDeep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := repo.GetItemByID(1, item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		size := int64(len(content))
+		if _, ok := commonJSON.Section(got.Attributes, "storage")["total_size"]; !ok {
+			t.Fatal("missing storage.total_size")
+		}
+		total := commonJSON.Int64(got.Attributes, "storage", "total_size")
+		hash := commonJSON.String(got.Attributes, "storage", "content_hash")
+		if got.SizeBytes == nil {
+			t.Fatal("missing refreshed file size")
+		}
+		if *got.SizeBytes != size || total != size || hash != fmt.Sprintf("%x", sha256.Sum256([]byte(content))) {
+			t.Fatalf("refreshed size = %v, storage.total_size = %d, hash = %s, want %d bytes from same stream", *got.SizeBytes, total, hash, size)
+		}
 	}
 }
 
