@@ -8,9 +8,10 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/addp/common/infra/bootstrap"
 	"github.com/addp/manager/internal/repository"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 func main() {
@@ -23,9 +24,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, "dsn, tenant-id, execution-id and reason are required")
 		os.Exit(2)
 	}
-	db, err := gorm.Open(postgres.Open(*dsn), &gorm.Config{})
+	db, err := bootstrap.OpenPostgreSQLDSN(*dsn, &gorm.Config{Logger: logger.Discard})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "open Manager PostgreSQL: %v\n", err)
+		fmt.Fprintln(os.Stderr, "open Manager PostgreSQL failed, check the platform provider and DSN")
 		os.Exit(1)
 	}
 	if err := repository.ReconcileUnknownGeneration(context.Background(), db, repository.UnknownGenerationReconciliation{

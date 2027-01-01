@@ -19,7 +19,12 @@ func Dialector(cfg database.Config) (gorm.Dialector, error) {
 	if err != nil {
 		return nil, err
 	}
-	return driver.Open(dsn), nil
+	return DialectorFromDSN(dsn), nil
+}
+
+// DialectorFromDSN accepts both pgx keyword and URL connection strings.
+func DialectorFromDSN(dsn string) gorm.Dialector {
+	return driver.Open(dsn)
 }
 
 // DSN builds connection settings for GORM and native PostgreSQL migration tools.
