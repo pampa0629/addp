@@ -17,21 +17,22 @@ import (
 	"github.com/google/uuid"
 )
 
+func mysqlGrantActor(t *testing.T, repo *Repository, memberID int64) Actor {
+	t.Helper()
+	actor := Actor{TenantID: 7, MembershipID: memberID, TokenExpiresAt: time.Now().Add(time.Minute)}
+	err := repo.db.Raw(`SELECT p.id,p.authorization_version FROM system.tenant_memberships m
+            JOIN system.principals p ON p.id=m.principal_id WHERE m.tenant_id=? AND m.id=?`, actor.TenantID, memberID).
+		Row().Scan(&actor.PrincipalID, &actor.AuthorizationVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return actor
+}
+
 func TestCatalogFulfillmentServiceAgainstMySQL(t *testing.T) {
 	repo := mysqlSourceGrantRepository(t)
 	ctx := t.Context()
-	actorFrom := func(repo *Repository, memberID int64) Actor {
-		t.Helper()
-		actor := Actor{TenantID: 7, MembershipID: memberID, TokenExpiresAt: time.Now().Add(time.Minute)}
-		err := repo.db.Raw(`SELECT p.id,p.authorization_version FROM system.tenant_memberships m
-            JOIN system.principals p ON p.id=m.principal_id WHERE m.tenant_id=? AND m.id=?`, actor.TenantID, memberID).
-			Row().Scan(&actor.PrincipalID, &actor.AuthorizationVersion)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return actor
-	}
-	actorFor := func(memberID int64) Actor { return actorFrom(repo, memberID) }
+	actorFor := func(memberID int64) Actor { return mysqlGrantActor(t, repo, memberID) }
 	t.Run("DevelopFileSourceGrantRevocation", func(t *testing.T) {
 		db := repo.db.Begin()
 		if db.Error != nil {
@@ -62,12 +63,12 @@ func TestCatalogFulfillmentServiceAgainstMySQL(t *testing.T) {
 				}
 				return engine.Version, nil
 			}))
-		if _, err := service.Create(ctx, CreateInput{Actor: actorFrom(files, 50001), EngineID: 99, TenantMembershipID: 50003,
+		if _, err := service.Create(ctx, CreateInput{Actor: mysqlGrantActor(t, files, 50001), EngineID: 99, TenantMembershipID: 50003,
 			ExpiresAt: time.Now().Add(time.Hour), Reason: "Authorize test file grants"}); err != nil {
 			t.Fatal(err)
 		}
-		reader := actorFrom(files, 50002)
-		input := CreateIndependentGrantInput{Actor: actorFrom(files, 50003), EngineID: 99, RequestID: uuid.New(), CatalogPath: target,
+		reader := mysqlGrantActor(t, files, 50002)
+		input := CreateIndependentGrantInput{Actor: mysqlGrantActor(t, files, 50003), EngineID: 99, RequestID: uuid.New(), CatalogPath: target,
 			ItemFingerprint: current.ItemFingerprint, ExpectedBoundaryHash: *current.BoundaryHash,
 			RecipientType: "user", RecipientID: reader.PrincipalID, Action: "read", ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: "Approve complete GeoPackage"}
 		exerciseDevelopFileGrant(t, db, service, ctx, input, userProvenance{PrincipalID: reader.PrincipalID, MembershipID: reader.MembershipID, AuthorizationVersion: reader.AuthorizationVersion}, current)
@@ -107,7 +108,7 @@ func TestCatalogFulfillmentServiceAgainstMySQL(t *testing.T) {
 		t.Fatalf("historical acceptance: basis calls=%d, %v", calls, err)
 	}
 	configureSearchObservationFixture(t, svc)
-	searchToken := issueMySQLSearchSession(t, repo, confirmer.PrincipalID, confirmer.MembershipID)
+	searchToken := issueMySQLTenantSession(t, repo, confirmer.PrincipalID, confirmer.MembershipID)
 	search := shared.SourceSearchCheckRequest{QueryNonce: strings.Repeat("1", 32), Targets: []engineplugin.EngineCatalogPath{}}
 	observeSearch := func() string {
 		t.Helper()
@@ -648,7 +649,7 @@ func TestCatalogFulfillmentServiceAgainstMySQL(t *testing.T) {
 	}
 }
 
-func issueMySQLSearchSession(t *testing.T, repo *Repository, principalID, membershipID int64) string {
+func issueMySQLTenantSession(t *testing.T, repo *Repository, principalID, membershipID int64) string {
 	t.Helper()
 	identity := repo.identity()
 	tokens, err := iam.NewTokenFamilyService(identity, iam.BrowserSessionConfig{ResourceTicketOwners: []string{"manager"}}, nil, nil)
@@ -680,7 +681,7 @@ func issueMySQLSearchSession(t *testing.T, repo *Repository, principalID, member
 		}
 	}
 	if session == nil {
-		t.Fatal("required a Manager tenant session")
+		t.Fatal("required a tenant session")
 	}
 	return session.AccessToken
 }

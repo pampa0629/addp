@@ -2,6 +2,8 @@ package engineaccess
 
 import (
 	"context"
+	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -96,6 +98,9 @@ func exerciseKnowledgeBatch(t *testing.T, db *gorm.DB, source *Service, ctx cont
 		if err != nil || lease == nil {
 			t.Fatal("claim exact object", err)
 		}
+		if err := execution.RenewLeaseBefore(ctx, db, *lease, time.Minute, &issued.ExpiresAt); err != nil {
+			t.Fatal("renew authorized attempt", err)
+		}
 		var runtimeID int64
 		if err := db.Raw("SELECT id FROM system.service_principals WHERE name='addp-knowledge'").Scan(&runtimeID).Error; err != nil || runtimeID == 0 {
 			t.Fatal("runtime unavailable", err)
@@ -155,14 +160,24 @@ func exerciseKnowledgeBatch(t *testing.T, db *gorm.DB, source *Service, ctx cont
 		if _, err := service.Authorize(ctx, input); err != nil {
 			t.Fatal("valid lease before revoke", err)
 		}
+		immutable := "execution source read scope is immutable"
+		expireLease := "UPDATE common.task_executions SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE execution_id=?"
+		revoke := "UPDATE system.execution_authorizations SET revoked_at=clock_timestamp(),revoked_reason='revoked' WHERE id=?"
+		mutate := "UPDATE system.execution_authorizations SET source_read_scope=jsonb_set(source_read_scope,'{config_digest}',to_jsonb(?::text)) WHERE id=?"
+		if db.Dialector.Name() == "mysql" {
+			immutable = "execution source boundary is immutable"
+			expireLease = "UPDATE common.task_executions SET lease_expires_at=NOW(6)-INTERVAL 1 SECOND WHERE execution_id=?"
+			revoke = "UPDATE system.execution_authorizations SET revoked_at=NOW(6),revoked_reason='revoked' WHERE id=?"
+			mutate = "UPDATE system.execution_authorizations SET source_read_scope=JSON_SET(source_read_scope,'$.config_digest',?) WHERE id=?"
+		}
 		// Keep each negative mutation local to its own rolled-back transaction.
 		for _, tc := range []struct {
 			name, query string
 			key         any
 		}{
-			{"expired lease", "UPDATE common.task_executions SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE execution_id=?", job.ExecutionID},
+			{"expired lease", expireLease, job.ExecutionID},
 			{"authorization version", "UPDATE system.principals SET authorization_version=authorization_version+1 WHERE id=?", reader.PrincipalID},
-			{"revoked authorization", "UPDATE system.execution_authorizations SET revoked_at=clock_timestamp(),revoked_reason='revoked' WHERE id=?", issued.ID},
+			{"revoked authorization", revoke, issued.ID},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				tx := db.Begin()
@@ -183,16 +198,84 @@ func exerciseKnowledgeBatch(t *testing.T, db *gorm.DB, source *Service, ctx cont
 				t.Fatal("generic access downgraded Knowledge scope")
 			}
 		}
-		if err := db.Exec("UPDATE system.execution_authorizations SET source_read_scope=jsonb_set(source_read_scope,'{config_digest}',to_jsonb(?::text)) WHERE id=?", strings.Repeat("a", 64), issued.ID).Error; err == nil {
-			t.Fatal("database allowed immutable scope mutation")
+		if err := db.Exec(mutate, strings.Repeat("a", 64), issued.ID).Error; err == nil || !strings.Contains(err.Error(), immutable) {
+			t.Fatal("expected immutable source guard", err)
+		}
+		verify, deliver := input, input
+		verify.Phase, deliver.Phase = "verify", "deliver"
+		for _, phase := range []iam.KnowledgeAccess{verify, deliver} {
+			if got, err := service.Authorize(ctx, phase); err != nil || got.Engine != nil || got.Document == nil || *got.Document != entry {
+				t.Fatal("final document check", phase.Phase, err)
+			}
 		}
 		if _, err := source.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: int64(path.EngineID), RequestID: grant.RequestID, Reason: "Withdraw Knowledge source"}); err != nil {
 			t.Fatal(err)
 		}
-		deny(input)
+		for _, phase := range []iam.KnowledgeAccess{check, input, verify, deliver} {
+			deny(phase)
+		}
+		var events []iam.AuditLog
+		if err := db.Where("entity_type=? AND entity_id=? AND tenant_id=? AND result=? AND event_name IN ?", "execution_authorization", strconv.FormatInt(issued.ID, 10), actor.TenantID, iam.AuditResultSucceeded, []string{"iam.execution_authorization.issued", "iam.execution_authorization.consumed"}).Order("id").Find(&events).Error; err != nil {
+			t.Fatal(err)
+		}
+		// Duplicate issue and rejected operations must leave no success receipts.
+		want := []string{"issue", "check", "open", "open", "verify", "deliver"}
+		if len(events) != len(want) {
+			t.Fatalf("got %d successful audit events, want %d", len(events), len(want))
+		}
+		for i, event := range events {
+			var detail struct {
+				ExecutionID string `json:"execution_id"`
+				Scope       struct {
+					Phase  string `json:"phase"`
+					Digest string `json:"config_digest"`
+					ItemID int64  `json:"item_id"`
+				} `json:"source_read_scope"`
+			}
+			principalID, itemID := runtimeID, entry.ItemID
+			if i == 0 {
+				principalID, itemID = reader.PrincipalID, 0
+			}
+			if err := json.Unmarshal(event.Details, &detail); err != nil || detail.ExecutionID != job.ExecutionID ||
+				detail.Scope.Phase != want[i] || detail.Scope.Digest != issued.ConfigDigest || detail.Scope.ItemID != itemID ||
+				event.PrincipalID == nil || *event.PrincipalID != principalID {
+				t.Fatal("unexpected Knowledge audit scope or actor", want[i], err)
+			}
+		}
 		if _, err := source.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: int64(path.EngineID), RequestID: metadata.RequestID, Reason: "Finish metadata counterexample"}); err != nil {
 			t.Fatal(err)
 		}
 		t.Log("Knowledge: exact document and lease accepted; no Grant, metadata only, changed document, disabled machine, generic access, scope mutation and revocation rejected")
 	})
+}
+
+func TestKnowledgeBatchAgainstMySQL(t *testing.T) {
+	repo := mysqlSourceGrantRepository(t)
+	ctx := t.Context()
+	target := plugin.ObjectItemPath(83, "models", "scene.text")
+	current := exactNativeObjectFacts(t, target)
+	source := NewService(repo, func(e *models.Engine) bool { return e.EngineType == "rustfs" }).
+		WithAuthorizationFactsReader(bindingFactsReaderFunc(func(_ context.Context, tenant uint, fp string) (*authorizationfacts.AuthorizationFacts, error) {
+			if tenant != 7 || fp != current.ItemFingerprint {
+				t.Fatal("unexpected Meta lookup")
+			}
+			copy := current
+			return &copy, nil
+		})).
+		WithIndependentTargetVerifier(independentVerifierFunc(func(ctx context.Context, tenant int64, path plugin.EngineCatalogPath) (int64, error) {
+			if tenant != 7 || path.EngineID != target.EngineID || path.StringPath() != target.StringPath() {
+				t.Fatal("unexpected provider target")
+			}
+			engine, err := repo.engine(ctx, tenant, int64(path.EngineID), false)
+			if err != nil {
+				return 0, err
+			}
+			return engine.Version, nil
+		}))
+	if _, err := source.Create(ctx, CreateInput{Actor: mysqlGrantActor(t, repo, 50001), EngineID: 83, TenantMembershipID: 50003, ExpiresAt: time.Now().Add(time.Hour), Reason: "Authorize exact document grant"}); err != nil {
+		t.Fatal(err)
+	}
+	reader := mysqlGrantActor(t, repo, 50002)
+	token := issueMySQLTenantSession(t, repo, reader.PrincipalID, reader.MembershipID)
+	exerciseKnowledgeBatch(t, repo.db, source, ctx, mysqlGrantActor(t, repo, 50003), userProvenance{PrincipalID: reader.PrincipalID, MembershipID: reader.MembershipID}, token, target, &current)
 }
