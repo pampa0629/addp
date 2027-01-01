@@ -42,7 +42,12 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                 db.execute("SET LOCAL ROLE addp_knowledge")
                 self.assertEqual(db.execute("SELECT current_schema()").fetchone(), ("knowledge",))
                 db.execute("INSERT INTO library(tenant,name,owner_membership) VALUES (1,'test',7)")
-                self.assertEqual(db.execute("SELECT id FROM library").fetchone(), (1,))
+                self.assertEqual(db.execute(
+                    "SELECT owner_membership FROM library WHERE tenant=1 AND id=1 FOR UPDATE"
+                ).fetchone(), (7,))
+                self.assertEqual(db.execute(
+                    "UPDATE library SET name='renamed' WHERE tenant=1 AND id=1 RETURNING id,name"
+                ).fetchone(), (1, "renamed"))
                 db.execute("INSERT INTO library_member(tenant,library,membership) VALUES (1,1,8)")
                 db.execute("UPDATE library_member SET role='editor' WHERE membership=8")
                 db.execute("INSERT INTO library_directory(tenant,library,name) VALUES (1,1,'docs')")
@@ -58,8 +63,14 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                     "knowledge_generation_protection", "knowledge_batch", "knowledge_search_cursor",
                 ):
                     db.execute(sql.SQL("SELECT count(*) FROM {} ").format(sql.Identifier(table)))
-                for query in ("DELETE FROM library", "CREATE TABLE knowledge.forbidden(i int)",
-                              "ALTER TABLE knowledge.library ADD forbidden int"):
+                for query in (
+                    "UPDATE library SET tenant=2",
+                    "UPDATE library SET id=DEFAULT",
+                    "UPDATE library SET owner_membership=8",
+                    "DELETE FROM library",
+                    "CREATE TABLE knowledge.forbidden(i int)",
+                    "ALTER TABLE knowledge.library ADD forbidden int",
+                ):
                     with self.assertRaises(psycopg.errors.InsufficientPrivilege), db.transaction():
                         db.execute(query)
             self.assertEqual(db.execute(

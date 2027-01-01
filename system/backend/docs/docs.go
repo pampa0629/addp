@@ -10963,7 +10963,7 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "返回可作为格式插件部署证据的活动内置 geopython 宿主，不包含连接信息 | Returns active built-in geopython hosts that can provide deployment evidence without connection details",
+                "description": "返回活动 GeoPython 和独立格式宿主及其报告的唯一发布和可选清单，独立宿主显示公开 HTTPS 地址。发现结果仍需核准。 | Returns active GeoPython and independent format hosts with unique reported releases and optional manifests, including public HTTPS origins for independent hosts. Discovery does not grant approval.",
                 "produces": [
                     "application/json"
                 ],
@@ -11003,6 +11003,72 @@ const docTemplatesystem = `{
                 "x-addp-auth-mode": "permission",
                 "x-addp-required-permissions": [
                     "system.format_release.update"
+                ]
+            },
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "按公开 HTTPS 地址发现单表格式，登记平台扩展引擎。核准和租户启用另行办理。 | Discover table formats over public HTTPS and register a platform extension engine. Approval and tenant activation are separate.",
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "格式插件 | Format plugins"
+                ],
+                "summary": "登记独立格式 Runtime | Register an independent format runtime",
+                "parameters": [
+                    {
+                        "description": "独立格式引擎 | Independent format engine",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.FormatRuntimeRegistration"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "已登记 | Registered"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.format_release.update",
+                    "platform.engine_deployment.create"
                 ]
             }
         },
@@ -14617,7 +14683,7 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "返回单个同 Tenant Engine Instance 的脱敏控制面投影，不返回数据引擎明文连接 | Return one same-tenant masked Engine Instance control-plane projection without data-engine plaintext connection details",
+                "description": "返回可见引擎的脱敏投影。独立格式引擎仅对具有有效绑定的租户返回端点。 | Return a masked descriptor. Independent format endpoints require an active tenant binding.",
                 "produces": [
                     "application/json"
                 ],
@@ -25798,6 +25864,17 @@ const docTemplatesystem = `{
                 }
             }
         },
+        "format.ExternalTableRelease": {
+            "type": "object",
+            "properties": {
+                "descriptor": {
+                    "$ref": "#/definitions/format.FormatDescriptor"
+                },
+                "protocol": {
+                    "type": "string"
+                }
+            }
+        },
         "format.FormatDescriptor": {
             "type": "object",
             "properties": {
@@ -29603,11 +29680,23 @@ const docTemplatesystem = `{
                 "connection_status": {
                     "type": "string"
                 },
+                "engine_type": {
+                    "type": "string"
+                },
                 "id": {
                     "type": "integer"
                 },
                 "name": {
                     "type": "string"
+                },
+                "origin": {
+                    "type": "string"
+                },
+                "releases": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_system_internal_repository.ReportedFormatRelease"
+                    }
                 }
             }
         },
@@ -29683,6 +29772,26 @@ const docTemplatesystem = `{
                     "type": "string"
                 },
                 "status": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_addp_system_internal_repository.ReportedFormatRelease": {
+            "type": "object",
+            "properties": {
+                "manifest": {
+                    "$ref": "#/definitions/format.ExternalTableRelease"
+                },
+                "manifest_digest": {
+                    "type": "string"
+                },
+                "plugin_id": {
+                    "type": "string"
+                },
+                "protocol": {
+                    "type": "string"
+                },
+                "version": {
                     "type": "string"
                 }
             }
@@ -30155,6 +30264,23 @@ const docTemplatesystem = `{
                 },
                 "total_pages": {
                     "type": "integer"
+                }
+            }
+        },
+        "internal_api.FormatRuntimeRegistration": {
+            "type": "object",
+            "required": [
+                "name",
+                "origin"
+            ],
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "maxLength": 255
+                },
+                "origin": {
+                    "type": "string",
+                    "maxLength": 512
                 }
             }
         },

@@ -9,6 +9,9 @@
         <el-button :loading="loading" :disabled="saving" @click="loadList">
           {{ t('system.module.refresh') }}
         </el-button>
+        <el-button v-if="canRegister" :disabled="saving" @click="openRegistration">
+          {{ t('system.formatPlugins.register') }}
+        </el-button>
         <el-button v-if="platform" type="primary" :disabled="saving" @click="openApproval">
           {{ t('system.formatPlugins.approve') }}
         </el-button>
@@ -197,22 +200,50 @@
       </template>
     </el-drawer>
 
+    <el-dialog v-if="canRegister" v-model="registrationOpen" :title="t('system.formatPlugins.register')" width="min(500px, calc(100vw - 24px))"
+      :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving">
+      <el-form label-position="top" :disabled="saving" @submit.prevent="registerHost">
+        <el-form-item :label="t('system.formatPlugins.runtimeName')" required>
+          <el-input v-model.trim="registration.name" maxlength="255" />
+        </el-form-item>
+        <el-form-item :label="t('system.formatPlugins.origin')" required>
+          <el-input v-model.trim="registration.origin" maxlength="512" placeholder="https://formats.example.org" />
+          <div class="format-plugins__hint">{{ t('system.formatPlugins.discoveryHint') }}</div>
+        </el-form-item>
+        <el-alert v-if="registrationError" :title="registrationError" type="error" :closable="false" show-icon />
+      </el-form>
+      <template #footer>
+        <el-button :disabled="saving" @click="registrationOpen = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="saving" :disabled="!registrationReady" @click="registerHost">{{ t('system.formatPlugins.discover') }}</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-if="platform" v-model="approvalOpen" :title="t('system.formatPlugins.approve')" width="min(640px, calc(100vw - 24px))"
       :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving">
       <el-form label-position="top" :disabled="saving" @submit.prevent="submitApproval">
         <el-form-item :label="t('system.formatPlugins.engine')" required>
-          <el-select v-model="approval.engineID" filterable :loading="hostsLoading" :placeholder="t('system.formatPlugins.selectEngine')" class="format-plugins__engine-select">
-            <el-option v-for="host in hosts" :key="host.id" :label="`${host.name} (#${host.id}) · ${host.connection_status}`" :value="host.id" />
+          <el-select v-model="approval.engineID" @change="selectHost" filterable :loading="hostsLoading" :placeholder="t('system.formatPlugins.selectEngine')" class="format-plugins__engine-select">
+            <el-option v-for="host in hosts" :key="host.id" :label="`${host.name} (#${host.id}) · ${host.connection_status}`" :value="host.id" :disabled="host.connection_status !== 'online'" />
           </el-select>
+          <div v-if="selectedHost?.origin" class="format-plugins__hint">{{ selectedHost.origin }}</div>
           <div v-if="!hostsLoading && !hosts.length" class="format-plugins__hint">
             {{ hostsError || t('system.formatPlugins.noHosts') }}
           </div>
         </el-form-item>
-        <el-form-item :label="t('system.formatPlugins.digest')" required>
-          <el-input v-model.trim="approval.digest" maxlength="71" />
+        <el-form-item v-if="approval.engineID" :label="t('system.formatPlugins.releases')" required>
+          <el-select v-if="reported.length" v-model="approval.pluginID" @change="selectRelease" filterable class="format-plugins__engine-select">
+            <el-option v-for="item in reported" :key="item.plugin_id" :value="item.plugin_id"
+              :label="[item.manifest?.descriptor?.format, item.plugin_id, item.version].filter(Boolean).join(' · ')" />
+          </el-select>
+          <span v-else class="format-plugins__hint">{{ t('system.formatPlugins.noReleases') }}</span>
         </el-form-item>
-        <el-form-item :label="t('system.formatPlugins.manifest')" required>
-          <el-input v-model="approval.manifest" type="textarea" :rows="7" maxlength="65536" show-word-limit />
+        <el-form-item v-if="release" :label="t('system.formatPlugins.digest')" required>
+          <el-input v-model.trim="approval.digest" maxlength="71" @input="approval.verified = false" />
+          <div v-if="approval.digest && approval.digest !== release.manifest_digest" class="format-plugins__mismatch">{{ t('system.formatPlugins.digestMismatch') }}</div>
+          <div v-else class="format-plugins__hint">{{ t('system.formatPlugins.digestHint') }}</div>
+        </el-form-item>
+        <el-form-item v-if="release && !release.manifest" :label="t('system.formatPlugins.manifest')" required>
+          <el-input v-model="approval.manifest" type="textarea" :rows="5" maxlength="65536" show-word-limit @input="approval.verified = false" />
         </el-form-item>
         <el-descriptions v-if="manifestDescriptor" :title="t('system.formatPlugins.manifestPreview')" :column="2" border size="small">
           <el-descriptions-item :label="t('system.formatPlugins.preview.plugin')">{{ manifestDescriptor.id || '—' }}</el-descriptions-item>
@@ -220,7 +251,7 @@
           <el-descriptions-item :label="t('system.formatPlugins.preview.format')">{{ manifestDescriptor.format || '—' }}</el-descriptions-item>
           <el-descriptions-item :label="t('system.formatPlugins.preview.extensions')">{{ manifestExtensions }}</el-descriptions-item>
         </el-descriptions>
-        <el-checkbox v-model="approval.verified">{{ t('system.formatPlugins.verified') }}</el-checkbox>
+        <el-checkbox v-if="release" v-model="approval.verified">{{ t('system.formatPlugins.verified') }}</el-checkbox>
         <el-alert v-if="approvalError" :title="approvalError" type="error" :closable="false" show-icon />
       </el-form>
       <template #footer>
@@ -274,8 +305,16 @@ const runtimeFilter = ref('all')
 const hosts = ref([])
 const hostsLoading = ref(false)
 const hostsError = ref('')
-const emptyApproval = () => ({ engineID: undefined, digest: '', manifest: '', verified: false })
+const canRegister = computed(() => platform.value && auth.hasPermission('platform.engine_deployment.create'))
+const registrationOpen = ref(false)
+const registration = reactive({ name: '', origin: '' })
+const registrationError = ref('')
+const registrationReady = computed(() => registration.name && /^https:\/\/[^/@?#\s]+\/?$/.test(registration.origin))
+const emptyApproval = () => ({ engineID: undefined, pluginID: undefined, digest: '', manifest: '', verified: false })
 const approval = ref(emptyApproval())
+const selectedHost = computed(() => hosts.value.find(item => item.id === approval.value.engineID))
+const reported = computed(() => selectedHost.value?.releases || [])
+const release = computed(() => reported.value.find(item => item.plugin_id === approval.value.pluginID))
 const manifestDescriptor = computed(() => {
   try {
     const value = JSON.parse(approval.value.manifest)
@@ -290,7 +329,8 @@ const manifestExtensions = computed(() => {
   return Array.isArray(extensions) ? extensions.join(', ') : '—'
 })
 const approvalReady = computed(() => approval.value.verified && Number.isSafeInteger(approval.value.engineID) &&
-  approval.value.engineID > 0 && /^sha256:[0-9a-f]{64}$/.test(approval.value.digest) && !!approval.value.manifest.trim())
+  approval.value.engineID > 0 && selectedHost.value?.connection_status === 'online' &&
+  release.value?.manifest_digest === approval.value.digest && /^sha256:[0-9a-f]{64}$/.test(approval.value.digest) && !!approval.value.manifest.trim())
 const operationKeys = ['identify', 'metadata', 'read', 'preview', 'write']
 function hasMethod(row, key) {
   const method = row.operations?.[key]?.method
@@ -433,6 +473,8 @@ watch(scope, () => {
   loading.value = false
   listError.value = ''
   approvalOpen.value = false
+  registrationOpen.value = false
+  hosts.value = []
   rows.value = []
   capabilityRows.value = []
   total.value = 0
@@ -560,6 +602,40 @@ async function confirmChange(row) {
   }
 }
 
+function openRegistration() {
+  registration.name = ''
+  registration.origin = ''
+  registrationError.value = ''
+  registrationOpen.value = true
+}
+async function registerHost() {
+  const target = scope.value
+  if (!target || !canRegister.value || !registrationReady.value || saving.value) return
+  saving.value = true
+  registrationError.value = ''
+  try {
+    await formatPluginsAPI.registerHost({ ...registration })
+    if (target !== scope.value) return
+    registrationOpen.value = false
+    ElMessage.success(t('system.formatPlugins.registered'))
+    openApproval()
+  } catch (error) {
+    if (target === scope.value) registrationError.value = error.response?.status === 400
+      ? t('system.formatPlugins.discoveryFailed') : message(error)
+  } finally {
+    saving.value = false
+  }
+}
+function selectHost(id) {
+  approval.value = { ...emptyApproval(), engineID: id }
+  approvalError.value = ''
+  if (reported.value.length === 1) selectRelease(reported.value[0].plugin_id)
+}
+function selectRelease(id) {
+  approval.value = { ...emptyApproval(), engineID: approval.value.engineID, pluginID: id }
+  if (release.value?.manifest) approval.value.manifest = JSON.stringify(release.value.manifest)
+  approvalError.value = ''
+}
 function openApproval() {
   approval.value = emptyApproval()
   approvalError.value = ''
@@ -570,13 +646,15 @@ function openApproval() {
 }
 async function loadHosts() {
   if (!platform.value) return
+  const target = scope.value
   hostsLoading.value = true
   try {
     const response = await formatPluginsAPI.listHosts()
+    if (target !== scope.value) return
     if (!Array.isArray(response)) throw new Error('invalid_response')
     hosts.value = response.filter(host => Number.isSafeInteger(host?.id) && host.id > 0 && typeof host.name === 'string')
   } catch (error) {
-    hostsError.value = message(error)
+    if (target === scope.value) hostsError.value = message(error)
   } finally {
     hostsLoading.value = false
   }
@@ -588,6 +666,11 @@ async function submitApproval() {
   try {
     manifest = JSON.parse(approval.value.manifest)
     if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw new SyntaxError()
+    if (manifest.protocol !== release.value.protocol || manifest.descriptor?.id !== release.value.plugin_id ||
+        manifest.descriptor?.version !== release.value.version) {
+      approvalError.value = t('system.formatPlugins.manifestMismatch')
+      return
+    }
   } catch {
     approvalError.value = t('system.formatPlugins.invalidManifest')
     return
@@ -875,6 +958,10 @@ async function submitApproval() {
 }
 .format-plugins__engine-select {
   width: min(560px, 100%);
+}
+.format-plugins__mismatch {
+  color: var(--el-color-danger);
+  font-size: 13px;
 }
 .format-plugins__hint {
   margin-top: 6px;

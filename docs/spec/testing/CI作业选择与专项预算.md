@@ -106,7 +106,7 @@ clean 与 resume 共用正式安装及版本核验，查注册目录、外键拒
 
 `meta-scan` 用同版三项 HTTP 服务、Worker 和 ODP。正式 `meta prepare-database` 核空库和四条就绪修订。独立运行账号启动 Meta Backend 与单槽 Worker。租户用户经 TOTP 与角色指派获扫描、源管理权限，通过 Gateway 登记隔离 PostgreSQL 并提交一次 basic 扫描。短锁源表核 Common 租约与 `started`，放行后核唯一执行、终态、`completed`、Schema、表身份、深度和 System 经 Gateway 返回的同一 DataItem 授权事实。原生 MySQL 对照走 `platform-meta-scan`。
 
-**盘点锁。** 完成扫描、停止本轮 Meta 后，`TestCatalogFeedConcurrentAppend/inventory` 用原运行身份直连三节点。同租户两目录各 1,601 项，每次清理单事务，SQL 每批最多 800 项，Manager 单个删除操作最多 100 项。
+**盘点锁。** 完成扫描、停止本轮 Meta 后，`TestCatalogFeedConcurrentAppend/inventory` 用原运行身份直连三节点。同租户两目录默认各 1,601 项（`ADDP_TEST_CATALOG_FEED_SIZE` 可选 401、1601、3201），每次清理单事务，SQL 每批最多 800 项，Manager 单个删除操作最多 100 项。
 
 1. 分别持授权版本行、Catalog 序号行或整笔未提交清理，另一目录须等对应租户行并超时。OceanBase 暂存全部删除后依次锁授权版本与序号，在相应锁定读返回 1205，尚未更新数据项。批量锁读和更新单语句 30 秒，保留调用方截止与更短测试锁等待。PostgreSQL、MySQL 独占安装门禁在首次更新进入触发器处超时。
 2. 第三端核回滚无版本、序号、缺失事件和索引删除残留。反序取锁只许一笔死锁回滚。两并发调用重做失败范围均成功，每项只一条缺失记录。另两目录在首次租户锁前会合并发提交，各占连续序号段，两计数按实际变更推进。
@@ -115,7 +115,7 @@ clean 与 resume 共用正式安装及版本核验，查注册目录、外键拒
 **可选表组对照。** 仅在 `meta-scan` 用同提交、镜像及配额分别从独占空集群开始。`ADDP_TEST_OCEANBASE_META_LAYOUT` 未设沿原流程。
 
 - `ADDP_TEST_OCEANBASE_META_LAYOUT=baseline`（`baseline` 组）保留默认布局，四表 Leader 须分布多节点。`grouped` 在正式安装后、Meta 启动前由夹具把 `meta_item`、`authorization_basis_revisions`、`data_item_changes`、`catalog_feed_position` 加入一个 `SHARDING='NONE'` 表组，独占租户管理员调用一次 `DBMS_BALANCE.TRIGGER_PARTITION_BALANCE()`。部署脚本及运行账号不变。核四表五索引三区完整副本、唯一 Leader，实验组须同节点。盘点前后留 tablet、日志流、节点，禁仅凭表组名推断。
-- 一个写连接直连数据项 Leader，另一个连其他节点，第三节点复核。以末轮整批 INSERT 分隔早期回滚与重做。`meta-layout.json` 对照末轮不同目录的租户行等待、首次更新至提交响应（两段相加）、两事务各两条 800 行 UPDATE 的 `RPC_COUNT`、耗时和重试。排除末条单行更新和触发器内层重复计数，不导出原始 SQL。缺审计、事务或节点不符、布局漂移即拒。核产品、SQL 标识、节点负载和清理，分报本地与远端，不以整轮或单样本推断稳定收益。
+- 一个写连接直连数据项 Leader，另一个连其他节点，第三节点复核。以末轮整批 INSERT 分隔早期回滚与重做。按写入节点分别核对单笔事务的全部更新批次，含尾批。`meta-layout.json` 对照末轮不同目录的租户行等待、首次更新至提交响应（两段相加）、两事务中 800 行整批 UPDATE 的 `RPC_COUNT`、耗时和重试。整批指标排除不足 800 行的尾批和触发器内层重复计数，不导出原始 SQL。缺审计、事务或节点不符、布局漂移即拒。核产品、SQL 标识、节点负载和清理，分报本地与远端，不以整轮或单样本推断稳定收益。
 
 **`meta-worker-failover`。** 复用扫描和独占源，两个单槽 Worker，租约 120 秒、续租 30 秒。确认一个领取且源查询等待，在续租前停 `common.task_executions` Leader。分记选主、ODP 查询中断、数据库时钟下的租约。跨初始到期点须仍为原实例、尝试、租约，放行仅完成一次。经 Gateway 另交一次扫描，对照事件、终态、查询次数和业务读回。代理、应用及 Worker 保持原进程。观测中断不推定过期。原任务失效时仅确认单次领取、实际截止及明确过期码后才继续核新任务，后者成功仍保留原失败与整轮非零退出。
 

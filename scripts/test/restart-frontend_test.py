@@ -50,6 +50,7 @@ kill() {
     return
   fi
   echo "signal $*" >> "$FIX/events"
+  if [[ "$*" == "-TERM 41005" ]]; then rm "$FIX/unmanaged"; return; fi
   [[ "$*" == "-TERM 41002" ]] || return 1
   if [[ "$MODE" != stuck ]]; then rm "$FIX/old"; fi
 }
@@ -67,6 +68,13 @@ ps() {
     return 0
   fi
   case "$2:$4" in
+    41005:ppid=) echo 1 ;;
+    41005:lstart=)
+      if [[ "$MODE" == old-reused && -e "$FIX/checked" ]]; then echo changed; else echo old; fi
+      touch "$FIX/checked" ;;
+    41005:uid=,pgid=) echo "$UID 42000" ;;
+    41002:pgid=) if [[ "$MODE" == same-group ]]; then echo 42000; else echo 43000; fi ;;
+    41005:command=) echo "node $FIX/$TARGET/frontend/node_modules/.bin/vite --port 5174 --strictPort" ;;
     41002:ppid=) echo 41001 ;;
     41001:ppid=) echo 1 ;;
     41002:lstart=)
@@ -80,6 +88,11 @@ ps() {
 }
 lsof() {
   case "$*" in
+    *"-p 41005 -iTCP -FnT"*)
+      [[ "$MODE" != unavailable ]] || return 1
+      echo n127.0.0.1:5174; echo TST=LISTEN
+      if [[ "$MODE" == connected ]]; then echo TST=ESTABLISHED; fi ;;
+    *"-iTCP:5174 "*) [[ -e "$FIX/unmanaged" ]] && echo 41005 ;;
     *" -d cwd "*)
       if [[ "$MODE" == foreign ]]; then echo n/another/worktree; else echo "n$FIX/$TARGET/frontend"; fi ;;
     *"-iTCP:$PORT "*)
@@ -136,6 +149,26 @@ touch "$FIX/new"
             with self.subTest(args=args):
                 self.assertEqual(self.invoke(*args).returncode, 2)
         self.assertEqual(self.events.read_text(), "")
+
+    def test_retire_only_confirmed_idle_unmanaged_listener(self):
+        (self.root / "unmanaged").touch()
+        args = ("--retire-frontend", "manager", "5174", "41005", "42000")
+        for mode in ("connected", "unavailable", "same-group", "old-reused", "foreign", "fallback", "duplicate"):
+            with self.subTest(mode=mode):
+                (self.root / "checked").unlink(missing_ok=True)
+                result = self.invoke(*args, mode=mode)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertNotIn("signal ", self.events.read_text())
+        for invalid in [args[:-1], (*args[:-1], "42001"), (*args[:2], "15174", *args[3:]),
+                        (*args[:3], "-1", "42000"), (*args, "-all")]:
+            self.assertNotEqual(self.invoke(*invalid).returncode, 0)
+        result = self.invoke(*args)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([s for s in self.events.read_text().splitlines() if s.startswith("signal ")],
+                         ["signal -TERM 41005"])
+        self.assertNotIn("npm ", self.events.read_text())
+        self.assertEqual(self.pid.read_text(), "41001\n")
+        self.assertEqual(self.state.read_text(), self.ports)
 
     def test_unconfirmed_owner_or_port_is_preserved(self):
         for mode in ("foreign", "duplicate", "reused", "non-vite", "unrelated", "no-state"):

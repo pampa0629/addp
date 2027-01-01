@@ -31,25 +31,30 @@ func TestFormatManagementListsKeepTheirUserContextAndPermission(t *testing.T) {
 	const platformList = "/format/platform/format-releases"
 	const tenantList = "/format/tenant/format-activations"
 	for _, tc := range []struct {
-		name, scope, permission, path string
-		status                        int
+		name, scope, permission, method, path string
+		status                                int
 	}{
-		{"platform needs its permission", "platform", "system.format_activation.update", platformList, http.StatusForbidden},
-		{"platform capabilities require release permission", "platform", "system.format_activation.update", platformList + "/capabilities", http.StatusForbidden},
-		{"tenant capabilities require activation permission", "tenant", "system.format_release.update", tenantList + "/capabilities", http.StatusForbidden},
-		{"platform hosts needs its permission", "platform", "system.format_activation.update", platformList + "/hosts", http.StatusForbidden},
-		{"tenant cannot list platform releases", "tenant", "system.format_release.update", platformList, http.StatusForbidden},
-		{"tenant needs its permission", "tenant", "system.format_release.update", tenantList, http.StatusForbidden},
-		{"platform cannot list tenant activations", "platform", "system.format_activation.update", tenantList, http.StatusForbidden},
-		{"platform reaches its list only", "platform", "system.format_release.update", platformList + "?page_size=101", http.StatusBadRequest},
-		{"tenant cannot substitute another tenant", "tenant", "system.format_activation.update", tenantList + "?tenant_id=9", http.StatusBadRequest},
-		{"duplicate page rejected", "tenant", "system.format_activation.update", tenantList + "?page=1&page=2", http.StatusBadRequest},
+		{"platform needs its permission", "platform", "system.format_activation.update", http.MethodGet, platformList, http.StatusForbidden},
+		{"platform capabilities require release permission", "platform", "system.format_activation.update", http.MethodGet, platformList + "/capabilities", http.StatusForbidden},
+		{"tenant capabilities require activation permission", "tenant", "system.format_release.update", http.MethodGet, tenantList + "/capabilities", http.StatusForbidden},
+		{"tenant cannot discover platform hosts", "tenant", "system.format_release.update", http.MethodGet, platformList + "/hosts", http.StatusForbidden},
+		{"platform hosts needs its permission", "platform", "system.format_activation.update", http.MethodGet, platformList + "/hosts", http.StatusForbidden},
+		{"tenant cannot list platform releases", "tenant", "system.format_release.update", http.MethodGet, platformList, http.StatusForbidden},
+		{"tenant needs its permission", "tenant", "system.format_release.update", http.MethodGet, tenantList, http.StatusForbidden},
+		{"platform cannot list tenant activations", "platform", "system.format_activation.update", http.MethodGet, tenantList, http.StatusForbidden},
+		{"tenant cannot register hosts", "tenant", "platform.engine_deployment.create,system.format_release.update", http.MethodPost, platformList + "/hosts", http.StatusForbidden},
+		{"deployment alone cannot register hosts", "platform", "platform.engine_deployment.create", http.MethodPost, platformList + "/hosts", http.StatusForbidden},
+		{"approval alone cannot register hosts", "platform", "system.format_release.update", http.MethodPost, platformList + "/hosts", http.StatusForbidden},
+		{"registration requires a valid origin", "platform", "platform.engine_deployment.create,system.format_release.update", http.MethodPost, platformList + "/hosts", http.StatusBadRequest},
+		{"platform reaches its list only", "platform", "system.format_release.update", http.MethodGet, platformList + "?page_size=101", http.StatusBadRequest},
+		{"tenant cannot substitute another tenant", "tenant", "system.format_activation.update", http.MethodGet, tenantList + "?tenant_id=9", http.StatusBadRequest},
+		{"duplicate page rejected", "tenant", "system.format_activation.update", http.MethodGet, tenantList + "?page=1&page=2", http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			actor := testIAMActorContext(tc.scope)
 			actor.Authorization.RoleAssignments = []commonauth.RoleAssignment{{
 				AssignmentID: "91", RoleKey: "custom.format", Scope: commonauth.AssignmentScope{Type: tc.scope, TenantID: actor.Context.TenantID},
-				Permissions: []string{tc.permission}, SourceType: "bootstrap", ValidFrom: actor.Token.IssuedAt,
+				Permissions: strings.Split(tc.permission, ","), SourceType: "bootstrap", ValidFrom: actor.Token.IssuedAt,
 			}}
 			runtime := &IAMRuntime{
 				Authentication: func(c *gin.Context) {
@@ -65,9 +70,9 @@ func TestFormatManagementListsKeepTheirUserContextAndPermission(t *testing.T) {
 			if err := RegisterFormatPluginRoutes(router.Group("/format"), runtime, &FormatPluginHandler{}); err != nil {
 				t.Fatal(err)
 			}
-			resp := performModuleRegistryRequest(router, http.MethodGet, tc.path, "")
+			resp := performModuleRegistryRequest(router, tc.method, tc.path, "")
 			if resp.Code != tc.status {
-				t.Fatalf("GET %s returned %d, want %d: %s", tc.path, resp.Code, tc.status, resp.Body)
+				t.Fatalf("%s %s returned %d, want %d: %s", tc.method, tc.path, resp.Code, tc.status, resp.Body)
 			}
 		})
 	}

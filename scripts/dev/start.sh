@@ -184,14 +184,10 @@ mkdir -p .dev-bins
 
 MAX_WAIT=${MAX_WAIT:-60}
 
-# 本地 Go 构建缓存，避免写入系统 GOPATH，并优先使用本机 Go 工具链
-export GOMODCACHE="${PROJECT_ROOT}/.gomodcache"
-export GOPATH="${PROJECT_ROOT}/.gopath"
-export GOTOOLCHAIN="local"
-
 # 加载颜色定义（提前加载，供检查函数使用）
 source "${SCRIPT_DIR}/../utils/colors.sh"
 source "${SCRIPT_DIR}/build-identity.sh"
+addp_dev_go_environment
 
 # ============================================================
 # Python 版本选择函数
@@ -242,6 +238,13 @@ SELECTED_MODULE_COUNT=0
 START_ALL=true
 EXPLICIT_ALL=false
 EXACT_PROCESS=false
+backend_only=false
+if [[ "${1:-}" == --backend-only ]]; then
+  addp_validate_backend_reload "$@" && [[ "-${ADDP_BACKEND_HANDOFF:-}" == "$2" ]] || exit 2
+  unset ADDP_BACKEND_HANDOFF
+  backend_only=true
+  shift
+fi
 WAIT_LIVE=false
 
 for arg in "$@"; do
@@ -396,12 +399,17 @@ enable_single_module_common_dependencies() {
 }
 
 # 根据选择的模块设置启动标志
-if [ "$EXACT_PROCESS" = false ] && addp_selects_transfer_workers "$START_ALL" "${SELECTED_MODULES[@]}"; then
+if [[ "$backend_only" == false && "$EXACT_PROCESS" == false ]] && addp_selects_transfer_workers "$START_ALL" "${SELECTED_MODULES[@]}"; then
   START_TRANSFER_BOUNDED_WORKER=true
   START_TRANSFER_CONTINUOUS_WORKER=true
 fi
 
-if [ "$START_ALL" = true ]; then
+if [[ "${backend_only:-false}" == true ]]; then
+  case "$SELECTED_MODULE" in
+    system) START_SYSTEM_BACKEND=true ;;
+    asset) START_ASSET_BACKEND=true ;;
+  esac
+elif [ "$START_ALL" = true ]; then
   # 启动所有模块
   START_SYSTEM_BACKEND=true
   START_SYSTEM_FRONTEND=true
@@ -1084,6 +1092,7 @@ case "$ADDP_RUNTIME_LOG_ROOT" in /*) ;; *) export ADDP_RUNTIME_LOG_ROOT="${PROJE
 # bound every discovery command so a stuck Docker enumeration never blocks the
 # business startup path.
 deployment_inventory_command() {
+  [[ "${backend_only:-false}" == false ]] || return 0
   local timeout_seconds="${ADDP_DEPLOYMENT_DISCOVERY_TIMEOUT_SECONDS:-10}"
   [[ "$timeout_seconds" =~ ^[1-9][0-9]*$ ]] || timeout_seconds=10
   python3 "$ROOT_DIR/scripts/utils/run-with-timeout.py" \
@@ -1100,7 +1109,9 @@ echo ""
 source "${ROOT_DIR}/scripts/infra/ports.sh"
 infra_optional_result=0
 infra_optional_failures=()
-if addp_infra_ready core; then
+if [[ "${backend_only:-false}" == true ]]; then
+  addp_infra_ready core || exit 1
+elif addp_infra_ready core; then
   echo -e "${GREEN}✓ 核心 Infra 容器健康，复用现有容器，跳过镜像构建和 Compose 更新${NC}"
   if ! addp_runtime_log_preflight; then
     infra_optional_result=1
@@ -1154,7 +1165,11 @@ echo "  PostgreSQL: localhost:${POSTGRES_PORT}  Redis: localhost:${REDIS_PORT}  
 # Runtime 容器归属与清理在所有部署模式都需要；仅本地模式解析开发端口。
 source "${SCRIPT_DIR}/ports.sh"
 if [ "${ADDP_ONLINE_HOST:-0}" != 1 ]; then
-  addp_dev_resolve_ports
+  if [[ "${backend_only:-false}" == true ]]; then
+    addp_dev_restore_port_map || exit 1
+  else
+    addp_dev_resolve_ports
+  fi
   generate_service_urls
   export RASTER_MOSAIC_RUNTIME_URL="http://${SERVICE_HOST:-localhost}:${RASTER_MOSAIC_RUNTIME_PORT}"
 fi
@@ -1224,7 +1239,7 @@ if [ "$START_SYSTEM_BACKEND" = true ]; then
   # 检查服务是否已在运行
   if check_service_running "system" "$SYSTEM_PORT"; then
     build_service "system" "system/backend"
-    addp_dev_prepare_database system || exit 1
+    if [[ "${backend_only:-false}" == false ]]; then addp_dev_prepare_database system || exit 1; fi
     (
       # System 单独重启也要保留已配置的运行身份，空凭据会撤销既有令牌。
       if [ "${ADDP_DEV_KNOWLEDGE_ENABLED:-false}" = true ]; then export KNOWLEDGE_SERVICE_CLIENT_SECRET; fi
@@ -1645,7 +1660,7 @@ if [ "$START_MANAGER_BACKEND" = true ] || [ "$START_META_BACKEND" = true ] || [ 
   # 启动 Asset Backend（带检查）
   if [ "$START_ASSET_BACKEND" = true ]; then
     if check_service_running "asset" "$ASSET_BACKEND_PORT"; then
-      addp_dev_prepare_database asset || exit 1
+      if [[ "${backend_only:-false}" == false ]]; then addp_dev_prepare_database asset || exit 1; fi
       addp_dev_load_search_key ADDP_MEILISEARCH_ASSET_KEY || echo "Asset search credentials unavailable; starting Asset with keyword search disabled" >&2
       python3 "${PROJECT_ROOT}/scripts/dev/process-metrics-launch.py" asset asset backend "${PROJECT_ROOT}/.dev-bins/addp-runtime-log" "${PROJECT_ROOT}/.dev-bins/addp-asset" &
       ASSET_PID=$!
@@ -1950,6 +1965,12 @@ echo ""
 if [ "${#BACKEND_STARTS[@]}" -gt 0 ]; then
   require_started_backends || exit 1
   echo -e "${GREEN}✓ 后端就绪检查通过，选定 Worker 进程存活${NC}"
+fi
+
+if [[ "${backend_only:-false}" == true ]]; then
+  addp_dev_background_check || echo '⚠ 后台检查未完成，请核对注册状态' >&2
+  echo "✓ 单后端 $SELECTED_MODULE 就绪，未换载前端、Worker 或 Runtime"
+  exit 0
 fi
 
 # DuckDB 等 Runtime 保留现有 Go 后端就绪前置条件。
@@ -2384,7 +2405,8 @@ start_selected_runtimes() {
   local task_names=()
   local started=$SECONDS
   local runtime_failures_file="$ROOT_DIR/.dev-state/runtime-failures"
-  local required_failure=0 optional_failure=0 index exit_code
+  local required_failure=0 index exit_code
+  failed_optional_runtimes=""
 
   # Native workflow runtimes are optional capabilities of the development
   # environment.  Their failure must remain visible, but it must not prevent
@@ -2427,7 +2449,7 @@ start_selected_runtimes() {
     fi
     name="${task_names[$index]}"
     if runtime_is_optional "$name"; then
-      optional_failure=1
+      failed_optional_runtimes="${failed_optional_runtimes:+$failed_optional_runtimes }$name"
       printf '%s\texit=%s\n' "$name" "$exit_code" >> "$runtime_failures_file"
       echo "⚠ Runtime/Python ${name} 启动失败 (PID: ${task_pids[$index]}, 退出码: ${exit_code})，继续启动 Gateway/前端；详情见 ${runtime_failures_file}" >&2
     else
@@ -2438,16 +2460,29 @@ start_selected_runtimes() {
   if [ "$required_failure" -ne 0 ]; then
     return 1
   fi
-  if [ "$optional_failure" -ne 0 ]; then
-    echo "⚠ 一个或多个可选 Runtime/Python 服务未就绪，Gateway/前端将继续启动" >&2
-  fi
   for task in "${tasks[@]}"; do
     IFS='|' read -r name flag pidvar pidfile <<< "$task"
     [ "${!flag}" = true ] || continue
+    if [[ " $failed_optional_runtimes " == *" $name "* ]]; then
+      printf -v "$pidvar" '%s' ''
+      continue
+    fi
     # PID 文件也是 stop.sh 的事实来源；未由脚本管理的复用服务可能没有 PID 文件。
     printf -v "$pidvar" '%s' "$(cat "${ROOT_DIR}/.dev-pids/${pidfile}.pid" 2>/dev/null || true)"
   done
-  echo "✓ Runtime/Python 全部就绪 ($((SECONDS - started))s)"
+  if [[ -n "$failed_optional_runtimes" ]]; then
+    echo "⚠ Runtime/Python 部分未就绪: $failed_optional_runtimes ($((SECONDS - started))s)，继续启动 Gateway/前端" >&2
+  elif (( ${#task_pids[@]} > 0 )); then
+    echo "✓ Runtime/Python 全部就绪 ($((SECONDS - started))s)"
+  fi
+}
+
+report_start_completion() {
+  if [[ -n "$failed_optional_runtimes" ]]; then
+    echo "⚠ ADDP 开发环境已降级启动，可选 Runtime 未就绪: $failed_optional_runtimes" >&2
+  else
+    echo -e "${GREEN}✓ ADDP 开发环境启动完成！${NC}"
+  fi
 }
 
 start_selected_runtimes
@@ -2657,7 +2692,7 @@ rm -f "$FRONTEND_PID_FILE"
 echo ""
 echo -e "${GREEN}========================================${NC}"
 require_started_backends || exit 1
-echo -e "${GREEN}✓ ADDP 开发环境启动完成！${NC}"
+report_start_completion
 echo -e "${GREEN}========================================${NC}"
 echo ""
 echo "服务地址:"
@@ -2777,7 +2812,7 @@ else
   echo ""
   echo -e "${GREEN}========================================${NC}"
   require_started_backends || exit 1
-echo -e "${GREEN}✓ ADDP 开发环境启动完成！${NC}"
+  report_start_completion
   echo -e "${GREEN}========================================${NC}"
   echo ""
   echo "停止所有服务: make dev-stop 或 ./scripts/dev/stop.sh"

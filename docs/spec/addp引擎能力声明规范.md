@@ -8,6 +8,8 @@
 
 每个 Engine 保存 `schema_version=engine.capabilities/v1`、实例探测结果、版本、目录模型、存储能力、计算能力、限制和扩展。`engine_family` 只作粗分类。System 以实例探测和 Provider 生成普通 API、目录和版本事实；业务模块消费声明，不自行复制能力表。
 
+平台登记的独立格式引擎使用 `engine_type=format_runtime`、`engine_family=format` 和 `extensions.format_plugins`。System 只接收独立 [HTTPS 格式服务](addp外部格式插件协议.md#登记独立-https-runtime)的发布清单，不据此授予工作流、存储或写入能力。启用范围由平台核准和租户绑定决定。
+
 能力生命周期为探测、登记、展示、实际调用和验收。连通、健康或目录可见不证明字段事实、内容读取、写入、CDC 或空间能力。未安装使用 `not_installed`，未知使用 `unknown`，不得用 `engine_unavailable` 掩盖声明缺口。
 
 ## 2. 顶层结构

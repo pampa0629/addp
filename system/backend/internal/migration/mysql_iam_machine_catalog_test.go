@@ -27,7 +27,7 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 		catalog.Permissions = append(catalog.Permissions, tenantCatalog.Permissions...)
 		catalog.Services = append(catalog.Services, tenantCatalog.Services...)
 	}
-	assertInstalledPermissionDescriptors(t, db, catalog.Permissions)
+	assertInstalledPermissionDescriptors(t, db, catalog.Permissions, false)
 	expected := make(map[string]platformMachine)
 	for _, s := range catalog.Services {
 		switch s.ID {
@@ -164,7 +164,7 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 	}
 }
 
-func assertInstalledPermissionDescriptors(t *testing.T, db *sql.DB, descriptors []commonauth.PermissionDescriptor) {
+func assertInstalledPermissionDescriptors(t *testing.T, db *sql.DB, descriptors []commonauth.PermissionDescriptor, exact bool) {
 	t.Helper()
 	expected := make(map[string]commonauth.PermissionDescriptor, len(descriptors))
 	for _, p := range descriptors {
@@ -187,6 +187,8 @@ func assertInstalledPermissionDescriptors(t *testing.T, db *sql.DB, descriptors 
 				t.Errorf("different permission %s: database=%+v release=%+v", p.Key, p, want)
 			}
 			delete(expected, p.Key)
+		} else if exact && p.Status == "active" {
+			t.Errorf("unexpected active permission %s", p.Key)
 		}
 	}
 	if err := rows.Err(); err != nil {

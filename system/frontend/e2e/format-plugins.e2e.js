@@ -8,6 +8,12 @@ const hostsEndpoint = `${platformEndpoint}/hosts`
 const formatID = 'well_log_las'
 const pluginID = 'geology.well-log-las'
 const digest = 'sha256:' + 'a'.repeat(64)
+const evidence = { plugin_id: pluginID, version: '1.0.0', protocol: 'addp.format.table/v1', manifest_digest: digest }
+const discovered = {
+  protocol: evidence.protocol, descriptor: {
+    id: 'field.sample', version: '1', format: 'field_sample', identification: { extensions: ['.field'] }, data_type: 'table', layouts: ['single']
+  }
+}
 const core = method => ({ method, runtime_required: false })
 const host = (method, status = 'available') => ({ method, runtime_required: true, status })
 const tableOperations = {
@@ -77,7 +83,12 @@ async function fixture(page, scope, permissions, initialChoice, extraCatalog = [
     const method = request.method()
     requests.push({ method, path: url.pathname, query: Object.fromEntries(url.searchParams), body: request.postDataJSON() })
     if (url.pathname === hostsEndpoint && method === 'GET') {
-      return route.fulfill({ json: [{ id: 6, name: 'GeoPython', connection_status: 'online' }] })
+      return route.fulfill({ json: [
+        { id: 6, name: 'GeoPython', connection_status: 'online', releases: [evidence] },
+        { id: 17, name: 'Independent', engine_type: 'format_runtime', origin: 'https://formats.example.org:443', connection_status: 'online', releases: [
+          { ...evidence, plugin_id: 'field.sample', version: '1', manifest: discovered }
+        ] }
+      ] })
     }
     if (url.pathname.endsWith('/format-releases/capabilities') || url.pathname.endsWith('/format-activations/capabilities')) {
       return route.fulfill({ json: [builtinCapability, capability, ...extraCatalog] })
@@ -327,17 +338,20 @@ test('platform approval submits the verified image digest and withdrawal uses th
   await page.getByRole('tab', { name: /用户插件/ }).click()
   await page.getByRole('button', { name: '核准发布' }).click()
   const dialog = page.getByRole('dialog')
+  await expect(page.getByRole('button', { name: '登记 Runtime' })).toHaveCount(0)
   await dialog.locator('.el-select').click()
   await page.getByText('GeoPython (#6) · online', { exact: true }).click()
-  await dialog.getByLabel('OCI 镜像摘要').fill(digest)
+  await dialog.getByLabel('部署制品摘要').fill(digest)
   await dialog.getByLabel('插件清单（JSON）').fill('{invalid')
   const approve = dialog.getByRole('button', { name: '核准发布' })
   await expect(approve).toBeDisabled()
-  await dialog.getByText('已核对宿主实际运行的镜像与此摘要一致').click()
+  await dialog.getByText('已核对实际部署的制品与此摘要一致').click()
   await approve.click()
   await expect(dialog.getByText('请输入有效的 JSON 对象。')).toBeVisible()
   expect(requests.filter(item => item.method === 'PUT')).toHaveLength(0)
   await dialog.getByLabel('插件清单（JSON）').fill(JSON.stringify(manifest))
+  await expect(approve).toBeDisabled()
+  await dialog.getByText('已核对实际部署的制品与此摘要一致').click()
   await approve.click()
   await expect(page.getByText('已核准', { exact: true })).toBeVisible()
   await expect(page.getByRole('tabpanel').getByText('不支持', { exact: true })).toBeVisible()
@@ -394,4 +408,45 @@ test('partial system plugin shows per-host gaps without disabling core writes', 
   await expect(summary.getByText('Runtime B · #8 · 仅限工作流 · vector_dataset.read_batch')).toHaveCount(2)
   await expect(summary.getByText('Runtime B · #8 · 算子核验失败')).toBeVisible()
   await expect(summary.getByText('ADDP 核心', { exact: true })).toHaveCount(2)
+})
+
+test('platform registers an independent reader and approves only a separately verified release', async ({ page }) => {
+  const requests = await fixture(page, 'platform', ['system.format_release.update', 'platform.engine_deployment.create'])
+  await page.goto(path)
+  await page.getByRole('button', { name: '登记 Runtime' }).click()
+  const form = page.getByRole('dialog', { name: '登记 Runtime' })
+  await form.getByLabel('Runtime 名称').fill('Independent')
+  await form.getByLabel('HTTPS 地址').fill('http://formats.example.org')
+  const register = form.getByRole('button', { name: '登记并发现格式' })
+  await expect(register).toBeDisabled()
+  await form.getByLabel('HTTPS 地址').fill('https://formats.example.org')
+  await register.click()
+  const dialog = page.getByRole('dialog', { name: '核准发布' })
+  const select = dialog.locator('.el-select').first()
+  await select.click()
+  await page.getByText('Independent (#17) · online', { exact: true }).click()
+  await expect(dialog.getByText('https://formats.example.org:443')).toBeVisible()
+  await expect(dialog.getByText('.field', { exact: true })).toBeVisible()
+  await expect(dialog.getByRole('textbox', { name: '插件清单（JSON）' })).toHaveCount(0)
+  const input = dialog.getByLabel('部署制品摘要')
+  await expect(input).toHaveValue('')
+  await input.fill('sha256:' + 'b'.repeat(64))
+  await dialog.getByText('已核对实际部署的制品与此摘要一致').click()
+  const approve = dialog.getByRole('button', { name: '核准发布' })
+  await expect(approve).toBeDisabled()
+  await expect(dialog.getByText('与 Runtime 报告的摘要不一致。')).toBeVisible()
+  await select.click()
+  await page.getByText('GeoPython (#6) · online', { exact: true }).click()
+  await expect(input).toHaveValue('')
+  await expect(dialog.getByRole('checkbox')).not.toBeChecked()
+  await select.click()
+  await page.getByText('Independent (#17) · online', { exact: true }).click()
+  await input.fill(digest)
+  await dialog.getByText('已核对实际部署的制品与此摘要一致').click()
+  await approve.click()
+  await expect(dialog).toBeHidden()
+  expect(requests.filter(item => item.method !== 'GET')).toEqual([
+    { method: 'POST', path: hostsEndpoint, query: {}, body: { name: 'Independent', origin: 'https://formats.example.org' } },
+    { method: 'PUT', path: platformEndpoint, query: {}, body: { engine_id: 17, manifest_digest: digest, manifest: discovered } }
+  ])
 })

@@ -5,6 +5,7 @@ const activationsPath = '/system/tenant/format-activations'
 
 export const formatPluginsAPI = {
   listReleases: (params, signal) => client.get(releasesPath, { params, signal }),
+  registerHost: body => explicitWriteClient.post(`${releasesPath}/hosts`, body),
   listHosts: signal => client.get(`${releasesPath}/hosts`, { signal }),
   listPlatformCapabilities: signal => client.get('/system/platform/format-releases/capabilities', { signal }),
   listChoices: (params, signal) => client.get(activationsPath, { params, signal }),

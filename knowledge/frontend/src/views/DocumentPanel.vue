@@ -83,18 +83,8 @@
                @closed="closePreview">
       <el-skeleton v-if="previewLoading" :rows="8" animated />
       <el-alert v-else-if="previewError" type="error" :title="previewAuthorizationRequired ? t('knowledge.sourceAuthorizationRequired') : previewSourceUnavailable ? t('knowledge.sourceUnavailable') : t('knowledge.previewFailed')" :closable="false" show-icon />
-      <div v-if="previewAuthorizationRequired" class="source-read-request">
-        <el-button type="primary" :loading="sourceReadRequestBusy" @click="requestSourceReadAccess">
-          {{ t('knowledge.requestSourceRead') }}
-        </el-button>
-        <el-button v-if="sourceReadRequestId" text :loading="sourceReadRequestBusy" @click="refreshSourceReadRequest">
-          {{ t('knowledge.refreshSourceReadRequest') }}
-        </el-button>
-        <el-button v-if="sourceReadRequestStatus === 'pending'" text :loading="sourceReadRequestBusy" @click="cancelSourceReadAccess">
-          {{ t('knowledge.cancelSourceReadRequest') }}
-        </el-button>
-        <p class="source-read-request-status">{{ sourceReadRequestStatusText }}</p>
-      </div>
+      <SourceReadRequest v-if="previewAuthorizationRequired" :key="previewLocator"
+                         :library="library" :locator="previewLocator" :name="previewTitle" />
       <DocumentPreview v-else-if="previewData" :data="previewData" />
       <el-empty v-else :description="t('knowledge.previewEmpty')" />
     </el-dialog>
@@ -126,18 +116,9 @@
       <el-button native-type="submit" type="primary" :icon="Search" :disabled="busy || !query.trim()">{{ t('knowledge.search') }}</el-button>
     </form>
     <el-alert v-if="message" :type="failed ? 'error' : 'info'" :title="t('knowledge.' + message)" :closable="false" show-icon />
-    <div v-if="message === 'sourceAuthorizationRequired'" class="source-read-request">
-      <el-button type="primary" :loading="sourceReadRequestBusy" @click="requestSourceReadAccess">
-        {{ t('knowledge.requestSourceRead') }}
-      </el-button>
-      <el-button v-if="sourceReadRequestId" text :loading="sourceReadRequestBusy" @click="refreshSourceReadRequest">
-        {{ t('knowledge.refreshSourceReadRequest') }}
-      </el-button>
-      <el-button v-if="sourceReadRequestStatus === 'pending'" text :loading="sourceReadRequestBusy" @click="cancelSourceReadAccess">
-        {{ t('knowledge.cancelSourceReadRequest') }}
-      </el-button>
-      <p class="source-read-request-status">{{ sourceReadRequestStatusText }}</p>
-    </div>
+    <SourceReadRequest v-if="message === 'sourceAuthorizationRequired' && selection"
+                       :key="selection.identity.locator" :library="library"
+                       :locator="selection.identity.locator" :name="selection.display.label" />
     <el-progress v-if="busy" :percentage="100" :indeterminate="true" :show-text="false" />
     <article v-for="hit in hits" :key="hit.engine_id + ':' + hit.item_id + ':' + hit.generation + ':' + hit.part">
       <div class="row">
@@ -176,12 +157,13 @@ import { FolderOpened, Search } from '@element-plus/icons-vue'
 import { ResourceTreePicker, createLatestRequestScope, isDocumentReadableStorageEngine, isSearchableDocument } from '@common-ui'
 import DocumentPreview from '@common-ui/components/previews/DocumentPreview.vue'
 import { libraries } from '../api/libraries'
-import { cancelSourceReadRequest, createSourceReadRequest, getSourceReadRequest, knowledgeSource } from '../api/source'
+import { knowledgeSource } from '../api/source'
+import SourceReadRequest from './SourceReadRequest.vue'
 import { parseLocatorSafe } from '../../../../common-frontend/basic/src/types/resourceLocator.js'
 import { documentPath, documentPathFromIds } from '../document'
 import { useAuthStore } from '../store/auth'
-import { knowledgeActionMessage } from '../errorMessages'
-import { sourceReadAuthorizationRequired, sourceReadRequestStatusLabel, sourceUnavailable } from '../sourceReadRequest'
+import { invalidatesSearchResults, knowledgeActionMessage, searchErrorMessage } from '../errorMessages'
+import { sourceReadAuthorizationRequired, sourceUnavailable } from '../sourceReadRequest'
 import { buildSearchPayload } from '../searchFilters'
 
 const props = defineProps({ library: { type: String, required: true } })
@@ -200,7 +182,7 @@ const documentStatus = ref(''), documentFormat = ref('')
 const directoryOptions = ref([]), directoryLoading = ref(false), directorySaving = ref(false), directoryBindingFailed = ref(false)
 const previewVisible = ref(false), previewLoading = ref(false), previewError = ref(false), previewData = ref(null), previewTitle = ref('')
 const previewAuthorizationRequired = ref(false), previewSourceUnavailable = ref(false)
-const sourceReadRequestBusy = ref(false), sourceReadRequestId = ref(''), sourceReadRequestStatus = ref(''), sourceReadRequestContext = ref(null)
+const previewLocator = ref('')
 const directoryFilterTreeProps = { value: 'id', label: 'name', children: 'children', isLeaf: 'leaf' }
 let previewObjectUrl = ''
 const documentEngine = engine => isDocumentReadableStorageEngine(engine)
@@ -232,65 +214,6 @@ function closePreview() {
   previewSourceUnavailable.value = false
   previewLoading.value = false
 }
-const sourceReadRequestStatusText = computed(() => {
-  if (!sourceReadRequestStatus.value) return t('knowledge.sourceReadRequestHint')
-  return t('knowledge.sourceReadRequestStatus_' + sourceReadRequestStatusLabel(sourceReadRequestStatus.value))
-})
-function setSourceReadRequestContext(locator, name = '') {
-  if (locator && sourceReadRequestContext.value?.locator && sourceReadRequestContext.value.locator !== locator) {
-    sourceReadRequestId.value = ''
-    sourceReadRequestStatus.value = ''
-  }
-  sourceReadRequestContext.value = locator ? { locator, name } : null
-}
-function resetSourceReadRequest() {
-  sourceReadRequestId.value = ''
-  sourceReadRequestStatus.value = ''
-  sourceReadRequestContext.value = null
-}
-async function requestSourceReadAccess() {
-  const context = sourceReadRequestContext.value || (selection.value && {
-    locator: selection.value.identity?.locator,
-    name: selection.value.display?.label
-  })
-  if (!context?.locator || sourceReadRequestBusy.value) return
-  sourceReadRequestBusy.value = true
-  try {
-    const result = await createSourceReadRequest({
-      locator: context.locator,
-      library: props.library,
-      purpose: 'knowledge.read',
-      reason: `用于知识库${props.library}中的文档预览、关联和检索${context.name ? `：${context.name}` : ''}`
-    })
-    sourceReadRequestId.value = result.request_id || ''
-    sourceReadRequestStatus.value = sourceReadRequestStatusLabel(result.status)
-  } catch (error) {
-    const code = error?.response?.data?.error_code
-    sourceReadRequestStatus.value = code === 'source_read_already_granted' ? 'approved' : 'unavailable'
-  } finally {
-    sourceReadRequestBusy.value = false
-  }
-}
-async function refreshSourceReadRequest() {
-  if (!sourceReadRequestId.value || sourceReadRequestBusy.value) return
-  sourceReadRequestBusy.value = true
-  try {
-    const result = await getSourceReadRequest(sourceReadRequestId.value)
-    sourceReadRequestStatus.value = sourceReadRequestStatusLabel(result.status)
-  } finally {
-    sourceReadRequestBusy.value = false
-  }
-}
-async function cancelSourceReadAccess() {
-  if (!sourceReadRequestId.value || sourceReadRequestBusy.value || sourceReadRequestStatus.value !== 'pending') return
-  sourceReadRequestBusy.value = true
-  try {
-    const result = await cancelSourceReadRequest(sourceReadRequestId.value)
-    sourceReadRequestStatus.value = sourceReadRequestStatusLabel(result.status)
-  } finally {
-    sourceReadRequestBusy.value = false
-  }
-}
 function bytesFromResponse(value) {
   if (value instanceof ArrayBuffer) return new Uint8Array(value)
   if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
@@ -312,7 +235,7 @@ async function previewNode(node) {
   previewAuthorizationRequired.value = false
   previewSourceUnavailable.value = false
   previewData.value = null
-  setSourceReadRequestContext(locator, previewTitle.value)
+  previewLocator.value = locator
   try {
     const response = await previewScope.request(options => knowledgeSource.get('/knowledge/source-stream', {
       ...options,
@@ -340,7 +263,6 @@ function select() {
   scope.invalidate()
   closePdf()
   textCitation.value = ''
-  resetSourceReadRequest()
   selection.value = draft.value
   query.value = message.value = generation.value = ''
   searchCursor.value = ''
@@ -359,7 +281,6 @@ function selectListed(document) {
   scope.invalidate()
   closePdf()
   textCitation.value = ''
-  resetSourceReadRequest()
   selection.value = {
     identity: { locator: document.locator },
     display: { label: document.name, engine_name: t('knowledge.engineNumber', { id: document.engine_id }), path: document.name },
@@ -495,18 +416,24 @@ async function execute(action, path, work, onSuccess, append = false) {
       const pageHits = Array.isArray(page?.data) ? page.data : []
       hits.value = append ? hits.value.concat(pageHits) : pageHits
       searchCursor.value = page?.page?.next_cursor || ''
-      if (pageHits.length && !append) generation.value = pageHits[0].generation
-      else if (!hits.value.length) message.value = 'noHits'
+      if (!hits.value.length) message.value = 'noHits'
+      // A library query may return another file first, or omit this file entirely.
+      if (selection.value && !generation.value) {
+        const selected = documentPath(props.library, selection.value.identity.locator)
+        const match = pageHits.find(hit => documentPathFromIds(props.library, hit.engine_id, hit.item_id) === selected)
+        if (match) generation.value = match.generation
+      }
     }
     if (onSuccess) await onSuccess(result)
   } catch (error) {
     if (!scope.current(ticket)) return
-    if (!append) hits.value = []
-    failed.value = true
-    message.value = error?.response?.status === 410 ? 'searchExpired' : knowledgeActionMessage(error)
-    if (sourceReadAuthorizationRequired(error)) {
-      setSourceReadRequestContext(selection.value?.identity?.locator, selection.value?.display?.label)
+    if (!append || invalidatesSearchResults(error)) {
+      hits.value = []
+      searchCursor.value = ''
     }
+    failed.value = true
+    const scopedToSelection = action !== 'search' && action !== 'citation'
+    message.value = scopedToSelection ? knowledgeActionMessage(error) : searchErrorMessage(error)
   } finally {
     if (scope.current(ticket)) busy.value = false
   }
@@ -576,7 +503,6 @@ watch(() => props.library, () => {
   hits.value = []
   searchFormat.value = searchStatus.value = searchDirectory.value = ''
   searchCursor.value = ''
-  resetSourceReadRequest()
   loadDocuments(true)
 })
 onBeforeUnmount(() => { scope.dispose(); documentsScope.dispose(); previewScope.dispose(); directoryScope.dispose(); closeCitation(); closePreview() })
@@ -599,8 +525,6 @@ onBeforeUnmount(() => { scope.dispose(); documentsScope.dispose(); previewScope.
 h3 { margin: 0; font-size: 16px; }
 small, p { color: var(--addp-text-secondary); }
 .hit-source { margin-left: 10px; }
-.source-read-request { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
-.source-read-request-status { flex: 1 1 100%; margin: 0; }
 p { line-height: 1.7; font-size: 14px; }
 .search { margin: 18px 0; flex-wrap: wrap; }
 .search .el-input { flex: 1 1 260px; }

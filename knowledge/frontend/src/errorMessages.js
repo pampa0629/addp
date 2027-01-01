@@ -8,3 +8,17 @@ export function knowledgeActionMessage(error) {
   if (status === 410) return 'searchExpired'
   return 'error'
 }
+
+export function invalidatesSearchResults(error) {
+  return [401, 403, 409, 410].includes(error?.response?.status)
+}
+
+export function searchErrorMessage(error) {
+  const status = error?.response?.status
+  if (status === 409) return 'searchChanged'
+  if (status === 410) return 'searchExpired'
+  // A collection denial does not identify a file. Never use the selected
+  // document as the target for a request covering another search result.
+  const message = knowledgeActionMessage(error)
+  return message === 'sourceAuthorizationRequired' ? 'searchSourceDenied' : message
+}

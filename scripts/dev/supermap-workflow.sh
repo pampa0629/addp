@@ -5,6 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 cd "${ROOT_DIR}"
 source "${SCRIPT_DIR}/ports.sh"
+source "${SCRIPT_DIR}/../infra/platform-database.sh"
 
 if [ "${ADDP_DEV_PORTS_RESOLVED:-0}" != 1 ] && [ -f ".env" ]; then
   set -a
@@ -99,7 +100,7 @@ if [ -n "${ADDP_SUPERMAP_METRICS_ENDPOINT:-}" ]; then
     -e "SYSTEM_URL=http://host.docker.internal:${SYSTEM_BACKEND_PORT:?}")
 fi
 echo "  启动 SuperMap Workflow Engine..."
-docker run -d \
+container_id=$(docker run -d \
   --name supermap-workflow-engine \
   --label com.docker.compose.project=addp-runtimes \
   --label com.docker.compose.project.config_files="${ROOT_DIR}/docker-compose.runtimes.yml" \
@@ -114,21 +115,28 @@ docker run -d \
   -e PORT=8103 \
   -e SUPERMAP_RESOURCE_LOCALHOST_ALIAS="${SUPERMAP_RESOURCE_LOCALHOST_ALIAS:-host.docker.internal}" \
   "${mount_args[@]}" \
-  "${image}" > .dev-pids/supermap-workflow-engine.pid
+  "${image}")
+printf '%s\n' "$container_id" > .dev-pids/supermap-workflow-engine.pid
 
 echo -n "  等待 SuperMap Workflow Engine 就绪"
-for _ in $(seq 1 90); do
-  if curl -fsS "http://localhost:${port}/health" 2>/dev/null | grep -q '"status":"healthy"'; then
-    echo " ✓"
-    break
-  fi
+deadline=$((SECONDS + 90))
+while (( SECONDS < deadline )); do
+  # Follow this launch by ID. A replacement with the same name must not
+  # supply its state or diagnostics for the previous container.
+  state=$(addp_bounded_docker_query inspect --format '{{.State.Status}}:{{.State.ExitCode}}' "$container_id") || state=unknown
+  case "$state" in
+    exited:*|dead:*) break ;;
+    running:*)
+      if health=$(curl -fsS --max-time 2 "http://localhost:${port}/health" 2>/dev/null) &&
+         [[ "$health" == *'"service":"supermap-workflow-engine"'* && "$health" == *'"status":"healthy"'* ]]; then
+        echo " ✓"
+        echo "  ✓ SuperMap Workflow Engine 已使用当前源码启动"
+        exit 0
+      fi ;;
+  esac
   echo -n "."
   sleep 1
 done
-if ! curl -fsS "http://localhost:${port}/health" 2>/dev/null | grep -q '"status":"healthy"'; then
-  echo " ✗" >&2
-  docker logs --tail 100 supermap-workflow-engine >&2 || true
-  exit 1
-fi
-
-echo "  ✓ SuperMap Workflow Engine 已使用当前源码启动"
+echo " ✗ SuperMap Workflow Engine 未就绪，容器状态 ${state:-unknown}" >&2
+addp_bounded_docker_query logs --tail 100 "$container_id" >&2 || true
+exit 1

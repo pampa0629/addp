@@ -480,6 +480,12 @@ Console 公开路由与 System standalone 路由使用同一模块内 path 和 q
 - 需要保留的外部数据必须另行批准离线导入方案，不进入 System Runtime；
 - migration 内不得访问 Redis、HTTP、外部 IdP、密钥服务或其他模块数据库。
 
+### 安装目录核验
+
+PostgreSQL 的 `catalog-integrity`、MySQL 的 `platform-system-iam-foundation` 和 OceanBase 中断恢复安装后的 `TestOceanBasePublishedCatalog` 使用同一套目录检查。按模块权限清单与 System 角色清单逐项核对有效权限属性、内置角色及其主体和作用域、产品绑定。对机器身份另核初始客户端状态、凭据是否为空、授权方式、受众和平台分配。缺项、多项、来源或属性不符均失败。OceanBase 目录检查只接收公开清单和运行账号，升级场景另核三个节点上的版本、管理员身份、授权版本与重复安装结果。
+
+当前保留一组历史差异。清单中 `copilot.sql.execute` 可委托，PostgreSQL 安装值为不可委托。MySQL IAM 56 及共用该安装链的 OceanBase 未发布此权限和 `tenant.ai_user` 角色的 12 条绑定。该差异仅描述安装目录，不能据此推断运行时 Tool 委托是否放行。核验不改库、不补角色分配或数据 Grant。调整委托范围需先核定 `query.draft.generate` 的授权边界，再通过前向迁移和委托正反例验证。
+
 ### 具体迁移约束
 
 - PostgreSQL 000367 与 MySQL IAM 56 将 `iam.api_consumer_credential.update` 仅绑定到内置 `tenant.administrator`。该权限限租户范围，不可委托、不可由租户定制。MySQL 由角色权限插入触发器推进现有有效持有者的授权版本，重复启动不再推进。迁移不新增角色分配或数据 Grant，不修改凭据。
