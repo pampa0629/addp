@@ -16,19 +16,21 @@ import (
 )
 
 const mysqlIAMFoundationOwner = "system_iam_foundation"
-const mysqlIAMFoundationVersion int64 = 56
+
+// MySQLIAMFoundationVersion is the shared MySQL and OceanBase IAM installation revision.
+const MySQLIAMFoundationVersion int64 = 56
 
 //go:embed mysql_iam/[0-9]*.sql mysql_module_registry/[0-9]*.sql mysql_engine_catalog/[0-9]*.sql mysql_target_locks/[0-9]*.sql mysql_source_grant_catalog/[0-9]*.sql mysql_engine_delegations/[0-9]*.sql mysql_cleanup/[0-9]*.sql mysql_execution_authorization/[0-9]*.sql mysql_search_authorization/[0-9]*.sql oceanbase_iam/[0-9]*.sql
 var mysqlIAMFoundationSQL embed.FS
 
 // RequireMySQLIAMFoundation checks the installed owner revision without DDL.
 func RequireMySQLIAMFoundation(db *gorm.DB) error {
-	return schema.RequireMySQL(db, mysqlIAMFoundationOwner, mysqlIAMFoundationVersion)
+	return schema.RequireMySQL(db, mysqlIAMFoundationOwner, MySQLIAMFoundationVersion)
 }
 
 // MigrateMySQLIAMFoundation installs the staged System IAM schema.
 func MigrateMySQLIAMFoundation(db *gorm.DB) error {
-	return migrateSystemMySQL(db, mysqlIAMFoundationOwner, mysqlIAMFoundationVersion, "mysql_iam", installMySQLIAMCatalog)
+	return migrateSystemMySQL(db, mysqlIAMFoundationOwner, MySQLIAMFoundationVersion, "mysql_iam", installMySQLIAMCatalog)
 }
 
 const mysqlModuleRegistryOwner = "system_module_registry"

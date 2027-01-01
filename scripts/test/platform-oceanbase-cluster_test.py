@@ -1171,7 +1171,7 @@ docker() {
                 self.assertIn("^TestOceanBaseTenantRoleRevocation$", execution)
 
     def test_system_installation_uses_separate_empty_schemas_and_requires_each_mode(self):
-        stage = ENTRY.read_text().split("\nstage=system-installation\n", 1)[1].split("\nstage=source-plans\n", 1)[0]
+        stage = ENTRY.read_text().split("\nstage=system-installation\n", 1)[1].split("\nstage=system-published-catalog\n", 1)[0]
         script = """
 work=$1
 result=$2
@@ -1248,6 +1248,39 @@ docker() {
                 databases = (work / "sql.txt").read_text().count("CREATE DATABASE system;")
                 self.assertEqual(databases, 3 if result == "PASS" else 1)
                 self.assertEqual(len(calls), 4 if result == "PASS" else 2)
+
+    def test_published_catalog_uses_only_public_manifests_and_runtime_after_resume(self):
+        stage = ENTRY.read_text().split("\nstage=system-published-catalog\n", 1)[1].split("\nstage=source-plans\n", 1)[0]
+        script = """
+work=$1
+result=$2
+nodes=(first-observer)
+addresses=(192.0.2.10)
+observer_home=/root/platform-ob
+runtime_user=addp_system_resume_runtime
+system_runtime_password=fixture
+docker() {
+    if [[ "$1" == cp ]]; then
+        [[ "$2" == "$work/iam-manifests" && "$3" == "first-observer:$observer_home/iam-manifests" ]]
+        return
+    fi
+    [[ "$1" == exec && "$ADDP_DATABASE_RUNTIME_PASSWORD" == fixture && "$*" != *DEPLOY* ]]
+    [[ "$*" == *"ADDP_DATABASE_RUNTIME_USER=addp_system_resume_runtime@addp_platform"* ]]
+    [[ "$*" == *"ADDP_TEST_OCEANBASE_IAM_MANIFESTS=$observer_home/iam-manifests"* ]]
+    [[ "$*" == *"oceanbase-iam-migration.test -test.run ^TestOceanBasePublishedCatalog$ "* ]]
+    echo "--- $result (0.01s)"
+}
+"""
+        for result in ("PASS: TestOceanBasePublishedCatalog", "SKIP: TestOceanBasePublishedCatalog",
+                       "PASS: TestOceanBasePublishedCatalogExtra"):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
+                run = subprocess.run(["bash", "-euo", "pipefail", "-c", script + stage, "catalog", directory, result],
+                                     cwd=ROOT, capture_output=True, text=True)
+                self.assertEqual(run.returncode == 0, result == "PASS: TestOceanBasePublishedCatalog", run.stderr)
+                staged = Path(directory) / "iam-manifests"
+                actual = {p.relative_to(staged) for p in staged.rglob("*") if p.is_file()}
+                expected = {p.relative_to(ROOT) for p in ROOT.glob("*/authorization/permissions.yaml")}
+                self.assertEqual(actual, expected | {Path("system/authorization/builtin_roles.yaml")})
 
     def test_meta_installation_uses_scoped_credentials_and_requires_an_empty_database(self):
         stage = ENTRY.read_text().split("    stage=meta-installation\n", 1)[1]
