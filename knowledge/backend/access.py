@@ -223,25 +223,23 @@ class RequestAccess:
                 params={"locator": target["locator"], "storage_ref": target["storage_ref"]},
                 headers={"Authorization": "Bearer " + self._token},
             )
-        if response.status_code in (401, 403):
-            try:
-                payload = response.json()
-            except ValueError:
-                payload = {}
-            if payload.get("error_code") == SourceAuthorizationRequired.error_code:
+        if response.status_code in (403, 409):
+            # System carries the decision in a header because HEAD has no body.
+            error_code = response.headers.get("x-addp-error-code")
+            if not error_code and response.content:
+                try:
+                    payload = response.json()
+                except ValueError:
+                    payload = None
+                if isinstance(payload, dict):
+                    error_code = payload.get("error_code")
+            if response.status_code == 403 and error_code == SourceAuthorizationRequired.error_code:
                 raise SourceAuthorizationRequired
+            if response.status_code == 409 and error_code == SourceAuthorizationBoundaryChanged.error_code:
+                raise SourceAuthorizationBoundaryChanged
+        if response.status_code in (401, 403):
             raise PermissionError("source read denied")
         if response.status_code != 204:
-            if response.status_code == 409:
-                error_code = response.headers.get("x-addp-error-code")
-                if not error_code:
-                    try:
-                        payload = response.json()
-                    except ValueError:
-                        payload = {}
-                    error_code = payload.get("error_code")
-                if error_code == SourceAuthorizationBoundaryChanged.error_code:
-                    raise SourceAuthorizationBoundaryChanged
             response.raise_for_status()
             raise PermissionError("source read check unavailable")
         await self.require_library(doc, "read")

@@ -8,14 +8,16 @@ import unittest
 from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import quote
 from uuid import uuid4
 
 import httpx
 import psycopg
-from access import pdf_target
+from access import RequestAccess, pdf_target
 from authorization_permissions_generated import PERMISSION_KEYS
 from flow import Document, Knowledge
 from main import app
+from migrations import migrate_database
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
@@ -134,6 +136,7 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.organization = {}
         self.tenant = 1
         self.allowed = {1}
+        self.denied_refs = set()
         self.data = b"%PDF-1.4\nFriday"
         self.sent = []
         self.manager_requests = 0
@@ -146,7 +149,7 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.lose_maintenance = False
         self.revoke_on_search = False
         self.fail_parse = False
-        self.revoke_meta_after = False
+        self.final_meta_status = None
         self.meta_item_requests = 0
         self.tokens = {f"Bearer addp_at_{secrets.token_hex(16)}": i for i in (1, 2)}
         self.service_token = "addp_at_" + secrets.token_hex(16)
@@ -295,6 +298,7 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                 if self.revoke_on_search:
                     self.allowed.clear()
                 scope = data["filter"]
+                offset = data.get("offset", 0)
                 return httpx.Response(
                     200,
                     json={
@@ -306,7 +310,7 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                                 if "generation =" in scope
                                 else self.index[key]["tenant"] == 1 and self.index[key]["library"] == 1
                             )
-                        ]
+                        ][offset:offset + data["limit"]]
                     },
                 )
             if path == "/indexes/knowledge_pdf/documents":
@@ -337,34 +341,43 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                     },
                 )
             return httpx.Response(404)
-        if (host, path) == ("system.invalid", "/api/v1/system/knowledge/source-stream"):
-            item_id = int(request.url.params["item_id"])
-            paths = {7: PATH, 8: PATH_2, 9: TEXT_PATH}
-            item_types = {7: "object", 8: "file", 9: "file"}
-            data = {7: self.data, 8: b"%PDF-1.4\nSaturday", 9: TEXT_DATA}[item_id]
-            self.assertEqual(request.url.params["storage_ref"], paths[item_id])
-            self.assertIn("addp://engine/4/path/", request.url.params["locator"])
-            self.assertIn(f"type={item_types[item_id]}&item_id={item_id}", request.url.params["locator"])
-            self.assertIn(f"item_id={item_id}", request.url.params["locator"])
+        system_stream = (host, path) == ("system.invalid", "/api/v1/system/knowledge/source-stream")
+        manager_stream = (host, path) == ("manager.invalid", "/api/v1/manager/storage-stream")
+        if system_stream or manager_stream:
+            if manager_stream:
+                self.manager_requests += 1
+                self.assertEqual(request.method, "GET")
+            self.assertIn(request.method, ("HEAD", "GET"))
+            self.assertEqual(set(request.url.params), {"storage_ref", "locator"})
+            ref = request.url.params["storage_ref"]
+            sources = {
+                PATH: (7, "object", self.data),
+                PATH_2: (8, "file", b"%PDF-1.4\nSaturday"),
+                TEXT_PATH: (9, "file", TEXT_DATA),
+            }
+            self.assertIn(ref, sources)
+            item_id, kind, data = sources[ref]
+            self.assertEqual(
+                request.url.params["locator"],
+                f"addp://engine/4/path/{quote(ref)}?type={kind}&item_id={item_id}",
+            )
             if self.unavailable:
                 return httpx.Response(503)
-            if member not in self.allowed:
+            if member not in self.allowed or ref in self.denied_refs:
                 if request.method == "HEAD":
-                    return httpx.Response(403, json={"error_code": "source_authorization_required"})
+                    return httpx.Response(403, headers={"X-ADDP-Error-Code": "source_authorization_required"})
                 return httpx.Response(403)
             if request.method == "HEAD":
                 return httpx.Response(204)
-            self.source_requests += 1
+            if system_stream:
+                self.source_requests += 1
             self.reads += 1
-            return httpx.Response(
-                200,
-                headers={"content-length": str(len(data))},
-                content=data,
-            )
+            return httpx.Response(200, content=data)
         if host == "meta.invalid" and path == "/api/v1/meta/items/batch":
             self.meta_item_requests += 1
-            if self.revoke_meta_after and self.meta_item_requests > 1:
-                return httpx.Response(403)
+            if self.final_meta_status is not None and self.meta_item_requests > 1:
+                # Meta omits hidden items, but rejects the entire batch on catalog denial.
+                return httpx.Response(self.final_meta_status, json=[])
             item_ids = json.loads(request.content).get("item_ids", [])
             rows = []
             for item_id in item_ids:
@@ -376,8 +389,6 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         if host == "meta.invalid" and path.startswith("/api/v1/meta/items/"):
             item_id = int(path.rsplit("/", 1)[-1])
             self.meta_item_requests += 1
-            if self.revoke_meta_after and self.meta_item_requests > 1:
-                return httpx.Response(403)
             if item_id in (7, 8):
                 return httpx.Response(200, json=item(item_id, "file" if item_id == 8 else "object"))
             if item_id == 9:
@@ -386,15 +397,6 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         if (host, path) == ("manager.invalid", "/api/v1/manager/engines"):
             self.manager_requests += 1
             return httpx.Response(200, json={"data": [{"id": 4, "engine_type": "rustfs"}]})
-        if (host, path) == ("manager.invalid", "/api/v1/manager/storage-stream"):
-            self.manager_requests += 1
-            self.assertEqual(request.url.params["storage_ref"], PATH)
-            if self.unavailable:
-                return httpx.Response(503)
-            if member not in self.allowed:
-                return httpx.Response(403)
-            self.reads += 1
-            return httpx.Response(200, content=self.data)
         self.fail(path)
 
     async def call(self, member, method, path, status, **kwargs):
@@ -493,7 +495,7 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.call(1, "GET", self.library + "/directories", 200)).json()[0]["name"], "项目资料")
         await self.call(2, "PATCH", self.library + "/directories/999999", 403, json={"name": "越权"})
         other = (await self.call(1, "POST", BASE, 201, json={"name": "另一个知识库"})).json()
-        other_library = f"/{other['id']}"
+        other_library = BASE + "/" + other["id"]
         # Directory ids are scoped by tenant and library. Reusing a parent
         # from another library must fail closed instead of creating a
         # cross-library tree edge.
@@ -541,19 +543,31 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
 
     async def test_document_list_requires_metadata_permission(self):
         await self.call(1, "POST", self.path, 201)
+        reads = self.reads
         self.permissions[1].discard("meta.catalog.read")
         response = await self.call(1, "GET", self.library + "/documents?limit=1", 403)
         self.assertEqual(response.json()["error_code"], "forbidden")
-        self.assertEqual(self.reads, 0)
+        self.assertEqual(self.reads, reads)
 
     async def test_document_list_drops_meta_revocation_before_delivery(self):
         await self.call(1, "POST", self.path, 201)
         self.meta_item_requests = 0
-        self.revoke_meta_after = True
+        reads = self.reads
+        self.final_meta_status = 200
         page = await self.call(1, "GET", self.library + "/documents?limit=1", 200)
         self.assertEqual(page.json()["data"], [])
         self.assertGreaterEqual(self.meta_item_requests, 2)
-        self.assertEqual(self.reads, 1)
+        self.assertEqual(self.reads, reads)
+
+    async def test_document_list_rejects_batch_permission_loss_before_delivery(self):
+        await self.call(1, "POST", self.path, 201)
+        reads = self.reads
+        self.meta_item_requests = 0
+        self.final_meta_status = 403
+        response = await self.call(1, "GET", self.library + "/documents?limit=1", 403)
+        self.assertEqual(response.json()["error_code"], "forbidden")
+        self.assertEqual(self.meta_item_requests, 2)
+        self.assertEqual(self.reads, reads)
 
     async def test_document_list_rechecks_library_membership_before_delivery(self):
         await self.call(1, "POST", self.path, 201)
@@ -680,12 +694,44 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         second = await self.call(1, "POST", second_path, 201)
         await self.call(1, "PUT", self.library + "/readers/2", 204)
 
+        self.allowed.add(2)
         hits = (await self.call(2, "POST", self.library + "/search", 200, json={"query": "day"})).json()
         self.assertEqual({(hit["engine_id"], hit["item_id"], hit["text"]) for hit in hits}, {(4, 7, "Friday"), (4, 8, "Saturday")})
         self.assertEqual({hit["generation"] for hit in hits}, {first.json()["generation"], second.json()["generation"]})
 
+        reads = self.reads
+        self.denied_refs.add(PATH_2)
+        visible = await self.call(2, "POST", self.library + "/search", 200, json={"query": "day"})
+        self.assertEqual([(hit["item_id"], hit["text"]) for hit in visible.json()], [(7, "Friday")])
+        self.assertEqual(self.reads, reads)
+
         await self.call(1, "DELETE", self.library + "/readers/2", 204)
-        await self.call(2, "POST", self.library + "/search", 403, json={"query": "day"})
+        revoked = await self.call(2, "POST", self.library + "/search", 403, json={"query": "day"})
+        self.assertEqual(revoked.json()["error_code"], "forbidden")
+
+    async def test_paged_search_rechecks_source_after_cursor_issuance(self):
+        schema = (await (await self.db.execute("SELECT current_schema()")).fetchone())[0]
+        with psycopg.connect(os.environ["KNOWLEDGE_POSTGRES_TEST_DSN"]) as owner:
+            migrate_database(owner, schema=schema)
+        await self.call(1, "POST", self.path, 201)
+        await self.call(1, "POST", self.library + "/engines/4/items/8", 201)
+        await self.call(1, "PUT", self.library + "/readers/2", 204)
+        self.allowed.add(2)
+        reads = self.reads
+        path = self.library + "/search/page"
+        query = {"query": "day", "limit": 1}
+        first = (await self.call(2, "POST", path, 200, json=query)).json()
+        self.assertEqual([row["item_id"] for row in first["data"]], [7])
+        self.assertTrue(first["page"]["has_more"])
+        cursor = first["page"]["next_cursor"]
+        self.assertTrue(cursor)
+
+        self.denied_refs.add(PATH_2)
+        denied = await self.call(2, "POST", path, 403, json={**query, "cursor": cursor})
+        self.assertEqual(denied.json()["error_code"], "source_authorization_required")
+        # The revoked candidate is skipped, then search probes for another visible hit.
+        self.assertEqual([query["offset"] for query in self.queries], [0, 1, 2])
+        self.assertEqual(self.reads, reads)
 
     async def test_library_search_offers_source_read_request_without_reopening_original(self):
         link = await self.call(1, "POST", self.path, 201)
@@ -730,7 +776,8 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         citation = await self.call(2, "GET", generation + "/citations/0", 200)
         self.assertEqual(citation.json()["text"], TEXT_DATA.decode())
         self.allowed.remove(2)
-        await self.call(2, "POST", self.library + "/search", 200, json={"query": "Markdown"})
+        denied = await self.call(2, "POST", self.library + "/search", 403, json={"query": "Markdown"})
+        self.assertEqual(denied.json()["error_code"], "source_authorization_required")
         await self.call(2, "GET", generation + "/citations/0", 403)
 
     async def test_empty_candidates_skip_plaintext_and_recheck_source(self):
