@@ -53,7 +53,23 @@ test('nested namespaces and slash-containing Git refs keep their typed boundary'
     const source = locator + '&catalog_path=' + Buffer.from(JSON.stringify(catalog)).toString('base64url')
     assert.equal(resolveMarkdownImageTarget(source, 'git', '../../other.png'), null)
     const target = resolveMarkdownImageTarget(source, 'git', '../图.png')
-    assert.equal(target.catalogPath, 'team/sub/repo/feature/api/图.png')
+    assert.equal(target.catalogPath, `team/sub/repo/${kind}:feature%2Fapi/图.png`)
+    const item = { id: 41, engine_id: 49, full_name: target.catalogPath, item_type: 'file' }
+    const url = new URL(buildMarkdownImageURL(target, item), 'https://example.test')
+    assert.equal(url.searchParams.get('storage_ref'), 'team/sub/repo/feature/api/图.png')
+    assert.equal(buildMarkdownImageURL(target, { ...item, full_name: 'team/sub/repo/feature/api/图.png' }), '')
     assert.deepEqual(target.catalog.segments, [...segments.slice(0, 5), { term: 'file', kind: 'file', name: '图.png' }])
   }
+})
+
+test('Git image metadata escapes literal percent before ref separators and rejects unknown kinds', () => {
+  const locator = 'addp://engine/49/path/team/repo/fix%252F%2Fv1/README.md?type=file&item_id=37'
+  const source = kind => {
+    const segments = [
+      ['service', ''], ['namespace', 'team'], ['repository', 'repo'], ['ref', 'fix%2F/v1'], ['file', 'README.md']
+    ].map(([term, name]) => ({ term, name, kind: term === 'ref' ? kind : term }))
+    return locator + '&catalog_path=' + Buffer.from(JSON.stringify({ version: 'catalog.path/v1', engine_id: 49, segments })).toString('base64url')
+  }
+  assert.equal(resolveMarkdownImageTarget(source('branch'), 'git', 'pic.png').catalogPath, 'team/repo/branch:fix%252F%2Fv1/pic.png')
+  assert.equal(resolveMarkdownImageTarget(source('unknown'), 'git', 'pic.png'), null)
 })
