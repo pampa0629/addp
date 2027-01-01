@@ -355,6 +355,21 @@ class T2CIRegistrationTest(unittest.TestCase):
         )
         self.assertEqual([], MODULE.validate_registration(self.repository))
 
+    def test_platform_main_coalesces_pending_pushes_without_cancelling_active_run(self) -> None:
+        platform = self.workflow.with_name("platform-ci.yml")
+        original = (SCRIPT.parents[2] / ".github/workflows/platform-ci.yml").read_text()
+        policy = "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
+        self.assertIn(policy, original.split("\njobs:", 1)[0])
+        for before, after in (
+            (policy, "  cancel-in-progress: ${{ github.event_name == 'pull_request' || "
+                     "(github.event_name == 'push' && github.ref == 'refs/heads/main') }}"),
+            ("'platform-ci-main'", "github.run_id"),
+            ("'platform-ci-main'", "'release-t2-main'"),
+        ):
+            with self.subTest(after=after):
+                platform.write_text(original.replace(before, after, 1))
+                self.assertTrue(MODULE.validate_path_selected_scheduling(self.repository))
+
     def test_frontend_groups_cannot_supersede_unrelated_runs(self) -> None:
         platform = self.workflow.with_name("platform-ci.yml")
         original = (SCRIPT.parents[2] / ".github/workflows/platform-ci.yml").read_text()
