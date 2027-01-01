@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/addp/common/engine/plugin"
 	gitplugin "github.com/addp/common/engine/plugins/git"
@@ -169,10 +170,32 @@ func TestGitIncremental(t *testing.T) {
 			if hash(first) != fmt.Sprintf("%x", sha256.Sum256([]byte("AAA"))) || first.SizeBytes == nil || *first.SizeBytes != 3 || refs.Load() != 1 {
 				t.Fatalf("initial deep scan hash=%s ref listings=%d", hash(first), refs.Load())
 			}
+			rangeNode := func() models.MetaNode {
+				t.Helper()
+				var n models.MetaNode
+				if err := db.Where("tenant_id=? AND engine_id=? AND full_name=?", 1, 91, branch.StoragePath()).First(&n).Error; err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			before := rangeNode()
+			old := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+			if err := db.Model(&before).Update("scanned_at", old).Error; err != nil {
+				t.Fatal(err)
+			}
 			tip.Store(0)
 			run("deep", false, models.GitFileChanges{Unchanged: 3})
+			verified := rangeNode()
+			if verified.ScannedAt == nil || !verified.ScannedAt.After(old) || verified.ScannedDepth != "deep" || verified.ScanStatus != "completed" {
+				t.Fatalf("reused range status=%s depth=%s at=%v", verified.ScanStatus, verified.ScannedDepth, verified.ScannedAt)
+			}
 			if trees.Load() != 0 || reads.Load() != 0 || refs.Load() != 1 {
 				t.Fatalf("unchanged: trees=%d reads=%d refs=%d", trees.Load(), reads.Load(), refs.Load())
+			}
+			run("basic", false, models.GitFileChanges{Unchanged: 3})
+			verified = rangeNode()
+			if verified.ScannedDepth != "deep" || verified.ScannedAt == nil || trees.Load() != 0 || reads.Load() != 0 {
+				t.Fatal("basic verification lost deep facts or invalidated checkpoint")
 			}
 			tip.Store(1)
 			fail.Store(true)
@@ -180,6 +203,10 @@ func TestGitIncremental(t *testing.T) {
 				t.Fatal("accepted failed listing")
 			}
 			item("delete.md", true)
+			failed := rangeNode()
+			if failed.ScanStatus != "failed" || failed.ScannedDepth != verified.ScannedDepth || failed.ScannedAt == nil || !failed.ScannedAt.Equal(*verified.ScannedAt) {
+				t.Errorf("listing failure status=%s depth=%s at=%v", failed.ScanStatus, failed.ScannedDepth, failed.ScannedAt)
+			}
 			fail.Store(false)
 			run("deep", false, models.GitFileChanges{Modified: 1, Deleted: 1, Unchanged: 1})
 			changed := item("old.md", true)

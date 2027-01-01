@@ -206,6 +206,15 @@ func filterMetadataResourceTree(ctx context.Context, root *resourcetree.TreeNode
 		}
 		if !isItem {
 			safe.Metadata["item_count"] = count
+			// An exact item can keep ancestors in the tree without granting
+			// node navigation. Do not expose range facts on those ancestors.
+			if navigation[node.Locator] {
+				for _, key := range []string{"scan_status", "scanned_depth", "scanned_at"} {
+					if value, ok := node.Metadata[key].(string); ok && value != "" {
+						safe.Metadata[key] = value
+					}
+				}
+			}
 		}
 		safe.Metadata["has_children"] = safe.HasChildren
 		return safe, count
