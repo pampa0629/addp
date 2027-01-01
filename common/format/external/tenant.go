@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 
 	"github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
@@ -36,10 +38,22 @@ func OpenTenantTable(ctx context.Context, system *client.SystemServiceClient, te
 	if err != nil {
 		return nil, format.ExternalTableRelease{}, err
 	}
-	if runtime.ID != binding.EngineID || runtime.EngineType != "geopython_workflow" || !runtime.IsBuiltin || runtime.RuntimeEndpoint == nil || runtime.LifecycleState != "active" {
+	if runtime.ID != binding.EngineID || runtime.RuntimeEndpoint == nil || runtime.LifecycleState != "active" {
 		return nil, format.ExternalTableRelease{}, errors.New("format host unavailable")
 	}
-	endpoint, err := plugin.RuntimeBaseURL(plugin.ConnectionInfo(runtime.AsEngine().ConnectionInfo))
+	var endpoint string
+	var direct http.RoundTripper
+	switch {
+	case runtime.EngineType == "geopython_workflow" && runtime.IsBuiltin:
+		endpoint, err = plugin.RuntimeBaseURL(plugin.ConnectionInfo(runtime.AsEngine().ConnectionInfo))
+	case runtime.EngineType == RuntimeEngineType && !runtime.IsBuiltin && runtime.ConnectionStatus == "online":
+		ep := runtime.RuntimeEndpoint
+		endpoint = ep.Protocol + "://" + net.JoinHostPort(ep.Host, strconv.Itoa(ep.Port))
+		_, _, err = RuntimeOrigin(endpoint)
+		direct = runtimeTransport
+	default:
+		return nil, format.ExternalTableRelease{}, errors.New("unsupported format host")
+	}
 	if err != nil {
 		return nil, format.ExternalTableRelease{}, err
 	}
@@ -47,7 +61,7 @@ func OpenTenantTable(ctx context.Context, system *client.SystemServiceClient, te
 	if err != nil {
 		return nil, format.ExternalTableRelease{}, err
 	}
-	transport := formatHostTransport{system: c, tenant: tenant, kind: kind, engine: binding.EngineID, digest: binding.ManifestDigest, id: release.Descriptor.ID, version: release.Descriptor.Version}
+	transport := formatHostTransport{direct: direct, system: c, tenant: tenant, kind: kind, engine: binding.EngineID, digest: binding.ManifestDigest, id: release.Descriptor.ID, version: release.Descriptor.Version}
 	reader, err := NewTableClient(base, transport)
 	if err != nil {
 		return nil, release, err
@@ -58,6 +72,7 @@ func OpenTenantTable(ctx context.Context, system *client.SystemServiceClient, te
 }
 
 type formatHostTransport struct {
+	direct  http.RoundTripper
 	system  *client.SystemServiceClient
 	tenant  uint
 	kind    format.FormatType
@@ -84,6 +99,10 @@ func (t formatHostTransport) checkRelease(ctx context.Context) error {
 
 func (t formatHostTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	err := t.checkRelease(req.Context())
+	if err == nil && t.direct != nil {
+		// Only the managed GeoPython host may receive an ADDP credential.
+		return t.direct.RoundTrip(req)
+	}
 	var token string
 	if err == nil {
 		token, err = t.system.TenantServiceAccessToken(req.Context(), t.tenant)
