@@ -163,11 +163,14 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membersh
     if (method === 'POST' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/search\/page$/.test(path) && req.postDataJSON().query === '巡检') {
       state.searchPayloads.push({ path, body: req.postDataJSON() })
       if (state.searchDenied || state.sourceDenied) return reply({}, 403)
+      if (state.pageFailure && req.postDataJSON().cursor) {
+        return reply({ error_code: state.pageFailure.code }, state.pageFailure.status)
+      }
       if (!linked && path.includes('/9007199254740993/')) return reply([])
       return reply({ data: [
         { generation: revision, part: 0, page: 2, text: '汛期应增加巡检频次，发现渗漏及时记录水位并上报。', engine_id: 4, item_id: 7 },
         { generation: secondRevision, part: 0, page: 3, text: '设计阶段应保留巡检记录和风险处置说明。', engine_id: 4, item_id: 8 }
-      ], page: { limit: 20, has_more: false, next_cursor: null } })
+      ], page: { limit: 20, has_more: !!state.pageFailure, next_cursor: state.pageFailure ? 'next-library' : null } })
     }
     if (method === 'POST' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/search\/page$/.test(path) && req.postDataJSON().query === 'Markdown') {
       return format === 'markdown' && linked ? reply({ data: [
@@ -238,7 +241,7 @@ test('maintainer creates, selects a Meta item, indexes, searches, opens, refresh
   await confirm(page, '刷新索引')
   await expect(page.getByRole('article')).toHaveCount(0)
   await confirm(page, '解除关联')
-  await expect(page.getByText('当前知识库还没有已关联的文档。')).toBeVisible()
+  await expect(page.getByText('当前没有可见的关联文档。')).toBeVisible()
   await page.getByPlaceholder('输入关键词，检索当前知识库').fill('巡检')
   await button(page, '检索').click()
   await expect(page.getByText(/当前知识库中没有可用的匹配片段/)).toBeVisible()
@@ -328,6 +331,29 @@ test('revoked source read clears prior library search results', async ({ page })
   expect(state.calls.filter(call => call === 'POST /api/v1/knowledge/libraries/2/search/page')).toHaveLength(2)
   expect(state.unexpected).toEqual([])
 })
+
+for (const [status, code, message] of [
+  [403, 'forbidden', '操作未获授权或文档版本已变化。'],
+  [403, 'source_authorization_required', '请在库内文档中点击需要的文件，申请该文件的原件读取权限。'],
+  [409, 'conflict', '检索范围已变化，请重新检索。'],
+  [410, 'expired', '检索已过期，请重新检索']
+]) {
+  test(`library continuation clears prior passages and cursor on ${code}`, async ({ page }) => {
+    const state = await visit(page, [read, meta])
+    state.setLinked(true)
+    state.pageFailure = { status, code }
+    await page.getByPlaceholder('输入关键词，检索当前知识库').fill('巡检')
+    await button(page, '检索').click()
+    await expect(page.locator('article')).toHaveCount(2)
+    await button(page, '加载更多检索结果').click()
+    await expect(page.getByText(message, { exact: true })).toBeVisible()
+    await expect(page.locator('article')).toHaveCount(0)
+    await expect(button(page, '加载更多检索结果')).toHaveCount(0)
+    await expect(button(page, '申请原件读取权限')).toHaveCount(0)
+    expect(state.searchPayloads.at(-1).body.cursor).toBe('next-library')
+    expect(state.unexpected).toEqual([])
+  })
+}
 
 test('library search covers all active documents without selecting one', async ({ page }) => {
   const state = await visit(page, [read, meta])

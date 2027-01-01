@@ -180,7 +180,7 @@ import { cancelSourceReadRequest, createSourceReadRequest, getSourceReadRequest,
 import { parseLocatorSafe } from '../../../../common-frontend/basic/src/types/resourceLocator.js'
 import { documentPath, documentPathFromIds } from '../document'
 import { useAuthStore } from '../store/auth'
-import { knowledgeActionMessage } from '../errorMessages'
+import { invalidatesSearchResults, knowledgeActionMessage, searchErrorMessage } from '../errorMessages'
 import { sourceReadAuthorizationRequired, sourceReadRequestStatusLabel, sourceUnavailable } from '../sourceReadRequest'
 import { buildSearchPayload } from '../searchFilters'
 
@@ -501,10 +501,14 @@ async function execute(action, path, work, onSuccess, append = false) {
     if (onSuccess) await onSuccess(result)
   } catch (error) {
     if (!scope.current(ticket)) return
-    if (!append) hits.value = []
+    if (!append || invalidatesSearchResults(error)) {
+      hits.value = []
+      searchCursor.value = ''
+    }
     failed.value = true
-    message.value = error?.response?.status === 410 ? 'searchExpired' : knowledgeActionMessage(error)
-    if (sourceReadAuthorizationRequired(error)) {
+    const scopedToSelection = action !== 'search' && action !== 'citation'
+    message.value = scopedToSelection ? knowledgeActionMessage(error) : searchErrorMessage(error)
+    if (scopedToSelection && message.value === 'sourceAuthorizationRequired') {
       setSourceReadRequestContext(selection.value?.identity?.locator, selection.value?.display?.label)
     }
   } finally {
