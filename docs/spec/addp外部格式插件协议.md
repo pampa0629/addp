@@ -171,6 +171,8 @@ GeoPython 内置的首个测井实现可通过 `GEOPYTHON_WELL_LOG_LAS_MANIFEST_
 | POST inspect | application/octet-stream，完整单文件 | JSON，采用 Common TableDescribeResult 的 table、format_info。首期必须提供精确 row_count 和有序 fields |
 | POST read | application/octet-stream，完整单文件。offset 是从零起算的行号，limit 是可选的正整数，省略时读至文件尾 | application/vnd.apache.arrow.stream，单一标准 Arrow IPC stream，字段与 inspect 一致 |
 
+Meta 将 `inspect` 返回的格式属性存入 `format_info.<格式 ID>`。例如 `field_sample` 的单位保存在 `format_info.field_sample.unit`。若 `format_info` 仅含以当前格式 ID 命名的对象，Meta 直接使用该对象中的属性。若同时返回其他属性，Meta 保留完整对象，避免丢失同级字段。再次深扫会更新当前格式的属性，其他格式的命名空间不受这次写入影响。
+
 分页传入 offset 和 limit，末页允许不足 limit 行，越过文件尾返回相同 schema 的零行流。连续读取使用同一 read 请求和多个 RecordBatch。两种模式保留源字段顺序、逻辑类型与 null 位图。调用者以绑定源的精确总数核对窗口行数，遇到协议错误、类型漂移、短流或取消，关闭读取并按原 Transfer 写入契约处置目标。offset 和 limit 以十进制查询参数传入，字段名以表格原声明为准。数据段缺失位使用 Arrow null，零值按数值编码。输入格式或窗口非法返回 HTTP 400。源或发布绑定失效由宿主在传递数据前拒绝；插件内部故障与格式不匹配分别处理。
 
 ## 上层接入与验收

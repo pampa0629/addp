@@ -200,8 +200,21 @@ func (p Processor) identifyTableCandidate(ctx context.Context, in *input, attrs 
 		return result, err
 	}
 	in.Detected.Fields = table.Facts.Table.Fields
-	metaattr.MergeStandardAttributes(attrs, metaattr.TableDescribeAttributes(metaattr.TableDescribeAttributesInput{FormatName: string(detected), Table: table.Facts.Table, FormatInfo: table.Facts.FormatInfo}))
+	applyExternalTableFacts(attrs, detected, table.Facts)
 	return result, nil
+}
+
+func applyExternalTableFacts(attrs models.JSONMap, detected format.FormatType, facts format.TableDescribeResult) {
+	metaattr.MergeStandardAttributes(attrs, metaattr.TableDescribeAttributes(metaattr.TableDescribeAttributesInput{Table: facts.Table}))
+
+	// Some readers already scope their inspect facts to the format ID.
+	// Replace only the selected namespace, including on a refresh of an older scan.
+	name := string(detected)
+	info := facts.FormatInfo
+	if scoped, ok := info[name].(map[string]any); ok && len(info) == 1 {
+		info = scoped
+	}
+	metaattr.ReplaceAttributeNamespace(attrs, "format_info", name, info)
 }
 
 func externalMatchAddsIdentity(nativeDetected, candidate format.FormatType, anotherExternalMatch bool) bool {

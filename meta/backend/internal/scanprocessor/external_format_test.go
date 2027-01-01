@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -143,5 +144,34 @@ func TestBasicLASRescanUsesContentAndPreservesItem(t *testing.T) {
 	stored, found, err := repo.FindItemByFullName(1, 7, "addp/well.las")
 	if err != nil || !found || stored.ID != old.ID || commonJSON.String(stored.Attributes, "item", "format") != "well_log_las" || probes != 4 {
 		t.Fatalf("stored=%+v probes=%d err=%v", stored, probes, err)
+	}
+}
+
+func TestExternalTableFactsKeepOneFormatNamespace(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		info, want map[string]any
+	}{
+		{"field_sample", map[string]any{"field_sample": map[string]any{"unit": "m"}}, map[string]any{"unit": "m"}},
+		{"well_log_las", map[string]any{"well_log_las": map[string]any{"step": 0, "curve_units": map[string]any{"GR": "API"}}}, map[string]any{"step": 0, "curve_units": map[string]any{"GR": "API"}}},
+		{"feather", map[string]any{"source_version": "v1"}, map[string]any{"source_version": "v1"}},
+		{"mixed", map[string]any{"mixed": map[string]any{"unit": "m"}, "source_version": "v2"}, map[string]any{"mixed": map[string]any{"unit": "m"}, "source_version": "v2"}},
+		{"isolated", map[string]any{"format_info": map[string]any{"other": "foreign"}}, map[string]any{"format_info": map[string]any{"other": "foreign"}}},
+		{"empty", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attrs := models.JSONMap{"format_info": map[string]any{
+				tc.name: map[string]any{tc.name: map[string]any{"stale": true}},
+				"other": map[string]any{"unit": "ft"},
+			}}
+			applyExternalTableFacts(attrs, format.FormatType(tc.name), format.TableDescribeResult{FormatInfo: tc.info})
+			want := map[string]any{"other": map[string]any{"unit": "ft"}}
+			if tc.want != nil {
+				want[tc.name] = tc.want
+			}
+			if !reflect.DeepEqual(attrs["format_info"], want) {
+				t.Fatalf("format_info = %#v, want %#v", attrs["format_info"], want)
+			}
+		})
 	}
 }
