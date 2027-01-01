@@ -4,9 +4,11 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/addp/meta/internal/models"
 	metaRepo "github.com/addp/meta/internal/repository"
 	"github.com/addp/meta/internal/scanflow"
+	"github.com/addp/meta/internal/scanresolver"
 	"github.com/addp/meta/internal/scanresource"
 	"gorm.io/gorm"
 )
@@ -55,6 +58,45 @@ func TestGitStructuredDirectoryListingAndMetaNodesRetainCatalogPath(t *testing.T
 	got, ok := resourcetree.CatalogPathFromAttributes(node.Attributes)
 	if !ok || got.StringPath() != directory.StringPath() {
 		t.Fatalf("node catalog_path = %#v, want %s", node.Attributes, directory.StringPath())
+	}
+}
+
+func TestGitNodeRefreshPreservesCatalogTarget(t *testing.T) {
+	db := openObjectCatalogScanTestDB(t)
+	runtime := NewFilesystemCatalogRuntime(db, slog.Default(), metaRepo.NewScanRepository(db), nil)
+	resource := &commonModels.Engine{ID: 91, Name: "Git demo", EngineType: gitplugin.Type}
+	provider := gitplugin.NewWithHTTPClient(nil)
+	resolver := scanresolver.New(db)
+	branch := gitplugin.RefPath(91, []string{"group"}, "demo", gitplugin.KindBranch, "feature/api")
+	tag := gitplugin.RefPath(91, []string{"group"}, "demo", gitplugin.KindTag, "feature/api")
+	for _, path := range []plugin.EngineCatalogPath{
+		catalogPathPrefix(branch, 2), catalogPathPrefix(branch, 3), branch, tag,
+		gitplugin.DirectoryPath(branch, "doc"), gitplugin.DirectoryPath(tag, "doc"),
+	} {
+		_, node, err := runtime.ensureFilesystemScanRootWithCatalogPath(1, resource, provider, path.StringPath(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := scanflow.Options{EngineID: resource.ID, NodeID: node.ID, Force: true}
+		scope, err := resolver.ResolveScope(1, opts)
+		if err != nil || scope.Mode != scanflow.ModeNode || len(scope.Targets) != 1 || len(scope.CatalogPaths) != 0 {
+			t.Fatalf("refresh %s: scope = %+v, err = %v", path.StoragePath(), scope, err)
+		}
+		loc, err := resourcetree.ParseURI(scope.Targets[0])
+		if err != nil || loc.NodeID == nil || *loc.NodeID != node.ID {
+			t.Fatalf("node locator = %+v, err = %v", loc, err)
+		}
+		got, err := resourcetree.EngineCatalogPathFromLocator(provider.EngineCatalogModel(), loc)
+		if err != nil || got.EngineID != path.EngineID || !slices.Equal(got.Segments, path.Segments) {
+			t.Fatalf("resolved %+v, want %+v: %v", got, path, err)
+		}
+		if _, err := resolver.ResolveScope(2, opts); !errors.Is(err, scanflow.ErrInvalidScope) {
+			t.Fatalf("cross-tenant node accepted: %v", err)
+		}
+		opts.CatalogPaths = []string{"other"}
+		if _, err := resolver.ResolveScope(1, opts); !errors.Is(err, scanflow.ErrInvalidScope) {
+			t.Fatalf("mixed Git selector accepted: %v", err)
+		}
 	}
 }
 
@@ -115,6 +157,10 @@ func TestEnsureFilesystemScanRootUsesDirectoryNodeForNonRootPath(t *testing.T) {
 	}
 	if rootNode.ID == scanNode.ID {
 		t.Fatal("scan path shp should use shp directory node, not filesystem root node")
+	}
+	scope, err := scanresolver.New(db).ResolveScope(1, scanflow.Options{EngineID: resource.ID, NodeID: scanNode.ID})
+	if err != nil || len(scope.Targets) != 0 || !slices.Equal(scope.CatalogPaths, []string{"shp"}) {
+		t.Fatalf("NFS node refresh = %+v, err = %v", scope, err)
 	}
 	if scanNode.ParentNodeID == nil || *scanNode.ParentNodeID != rootNode.ID {
 		t.Fatalf("scan node parent = %#v, want root id %d", scanNode.ParentNodeID, rootNode.ID)
