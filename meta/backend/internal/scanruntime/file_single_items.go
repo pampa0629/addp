@@ -28,6 +28,18 @@ type fileSingleItemScanInput struct {
 	isDeepScan    bool
 }
 
+// fileSingleItemScanResult carries the side effects of one file scan back to
+// the directory coordinator. Keeping aggregation in the coordinator preserves
+// stable progress, failure order, and reconciliation behavior while the actual
+// remote I/O and persistence run in bounded workers.
+type fileSingleItemScanResult struct {
+	file       metaitem.StorageFileRef
+	fullName   string
+	persisted  bool
+	extraction scanflow.ExtractionCounts
+	err        error
+}
+
 func (s *FilesystemCatalogRuntime) scanSingleFileItem(input fileSingleItemScanInput) (string, bool, scanflow.ExtractionCounts, error) {
 	itemName := input.file.Name
 	fullName := metapath.JoinFSPath(input.parentNode.FullName, itemName)

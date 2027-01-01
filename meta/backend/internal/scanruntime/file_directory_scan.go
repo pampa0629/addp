@@ -161,17 +161,24 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 		return totalItems, extractionStats, failures.Err()
 	}
 
+	remainingFiles := make([]metaitem.StorageFileRef, 0, len(files))
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
 			failures.Add(dirPath, err)
 			return totalItems, extractionStats, failures.Err()
 		}
-		if claimedPaths[file.Path] {
-			continue
+		if !claimedPaths[file.Path] {
+			remainingFiles = append(remainingFiles, file)
 		}
+	}
+	workerCount := 1
+	if resource.EngineType == "git" {
+		workerCount = scanFileItemConcurrency
+	}
+	fileResults := scanFileItems(ctx, remainingFiles, workerCount, func(scanCtx context.Context, file metaitem.StorageFileRef) fileSingleItemScanResult {
 		plan.progress.Operation("saving", file.Path)
 		fullName, persisted, fileExtractionStats, fileErr := s.scanSingleFileItem(fileSingleItemScanInput{
-			ctx:           ctx,
+			ctx:           scanCtx,
 			contentReader: contentReader,
 			connInfo:      connInfo,
 			resource:      resource,
@@ -183,16 +190,25 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 			force:         force,
 			isDeepScan:    isDeepScan,
 		})
+		// Report completion from the worker so cancellation and progress
+		// observers react as soon as an item finishes. Aggregation below still
+		// follows inventory order for stable reconciliation and failure order.
 		plan.progress.ItemDone(persisted && fileErr == nil)
-		if fullName != "" {
-			scannedItemFullNames[fullName] = true
+		return fileSingleItemScanResult{file: file, fullName: fullName, persisted: persisted, extraction: fileExtractionStats, err: fileErr}
+	})
+	for _, result := range fileResults {
+		if result.file.Path == "" && result.fullName == "" && result.err == nil {
+			continue
 		}
-		if persisted {
-			extractionStats = scanflow.MergeExtractionCounts(extractionStats, fileExtractionStats)
+		if result.fullName != "" {
+			scannedItemFullNames[result.fullName] = true
+		}
+		if result.persisted {
+			extractionStats = scanflow.MergeExtractionCounts(extractionStats, result.extraction)
 			totalItems++
 		}
-		if fileErr != nil {
-			failures.Add(file.Path, fileErr)
+		if result.err != nil {
+			failures.Add(result.file.Path, result.err)
 		}
 	}
 
