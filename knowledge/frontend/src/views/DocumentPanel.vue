@@ -474,7 +474,8 @@ async function execute(action, path, work, onSuccess, append = false) {
       const pageHits = Array.isArray(page?.data) ? page.data : []
       hits.value = append ? hits.value.concat(pageHits) : pageHits
       searchCursor.value = page?.page?.next_cursor || ''
-      if (!hits.value.length) message.value = 'noHits'
+      if (page?.page?.stale_index) message.value = 'staleIndex'
+      else if (!hits.value.length) message.value = 'noHits'
       // A library query may return another file first, or omit this file entirely.
       if (selection.value && !generation.value) {
         const selected = documentPath(props.library, selection.value.identity.locator)
@@ -491,7 +492,7 @@ async function execute(action, path, work, onSuccess, append = false) {
     }
     failed.value = true
     const scopedToSelection = action !== 'search' && action !== 'citation'
-    message.value = scopedToSelection ? knowledgeActionMessage(error) : searchErrorMessage(error)
+    message.value = scopedToSelection ? knowledgeActionMessage(error) : searchErrorMessage(error, action === 'citation')
   } finally {
     if (scope.current(ticket)) busy.value = false
   }

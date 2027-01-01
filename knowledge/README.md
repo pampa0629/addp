@@ -1,6 +1,6 @@
 # Knowledge 知识库
 
-公开入库首版处理已由 Meta 扫描的 RustFS/MinIO 对象和 NFS 文件中的 PDF、TXT、Markdown。一个请求处理一个库中的一份文档。原件留在 Business，Knowledge 保存关联、生效版本和分块，Meilisearch 保存派生文本，启用 Inference 后还可保存向量。**分块可能覆盖全文**，数据库、搜索索引、备份和模型输入都需要按来源敏感度管理。Knowledge 复用 Common/Meta 的 canonical format 事实，不从文件名或 MIME 值推断格式。
+公开入库首版处理已由 Meta 扫描的 RustFS/MinIO 对象、NFS 文件和 Git 文件中的 PDF、TXT、Markdown。一个请求处理一个库中的一份文档。原件留在 Business，Knowledge 保存关联、生效版本和分块，Meilisearch 保存派生文本，启用 Inference 后还可保存向量。**分块可能覆盖全文**，数据库、搜索索引、备份和模型输入都需要按来源敏感度管理。Knowledge 复用 Common/Meta 的 canonical format 事实，不从文件名或 MIME 值推断格式。
 
 本目录提供独立 FastAPI 应用、[OpenAPI](backend/openapi.json)、[WeKnora 版本与定制记录](weknora/README.md)和[隔离验证](pilot/README.md)。[前端](frontend/)已登记到 Console、开发启动及 Compose 静态镜像。本机开发可按需启动后端并通过 System 注册到 Gateway。支持按关键词检索单份文档和知识库内全部有效文档，不需要模型。TXT 与 Markdown 已开放基于 Meta DataItem 的关联、行号检索和文本引用回看，Knowledge 仍不上传或复制 Business 原件。
 
@@ -15,6 +15,12 @@
 | 其他声明文档读取能力的 `file`/`object` 插件 | `file` 或 `object` | 按 Common 能力和当前来源授权决定 | 选择器只列出同时声明 catalog、`stream_read` 和实时目录能力的实例；每个数据项仍须通过 System/Manager 的当前来源授权，不能由插件注册自动推导内容可读性 |
 
 Git 文件的单项详情与批量列表使用 Meta 已核验的 `attributes.storage.catalog_path` 构造定位符。定位符保留分支、标签或固定提交的类型和原名，`storage_ref` 使用目录段原名拼接的显示路径。索引状态“已生效”只说明文档已有生效版本。预览仍按当前账号核验原件，来源身份冲突（409）时刷新文档列表，原件读取被拒绝（403）时才提供申请入口。
+
+Git 文件在关联和刷新时绑定实际读取内容对应的 Git blob ID。Knowledge 通过 `HEAD /api/v1/system/knowledge/source-stream` 携带 `X-ADDP-Git-Blob: check` 请求当前文件版本。System 在查询 Git 目录树前后核验同一文件的读取授权，成功时仅在 204 响应的同名头返回文件对象 ID。查询失败、版本缺失或格式无效时停止交付。未请求版本的 HEAD 保持原有授权检查行为。
+
+库内和跨库检索在加载片段前和交付前按文件核验版本，不下载原件。同一分支上其他文件变化不会使本文件过期。原件已变化、文件已消失或旧索引没有绑定 Git 版本时，隐藏对应命中，保留其他合格结果，分页响应以 `page.stale_index=true` 提示。打开引用仍按当前授权读取并比对原件摘要。具备读取权限且内容变化或已有替代版本时返回 `409 source_version_changed`，撤权后仍拒绝读取。维护者刷新索引后须重新检索获取新引用。
+
+升级时先加载支持版本核验的 System，再按下方增量迁移入口执行 Knowledge 迁移 `000009_git_blob.sql` 并加载新版 Knowledge。旧索引仅有原件 SHA-256，无法据此推断当时的 Git 文件对象 ID。迁移保留原记录，不自动重建。请由维护者逐份刷新需继续检索的历史 Git 文档。
 
 本地文件不作为 Knowledge 自己注册的引擎。只有部署侧将其纳入现有受控 file 读取适配器，并由 Meta 生成 `item_type=file` 的正式事实时，才能按上表处理。Knowledge 不复制存储引擎注册表、连接信息或业务凭据。当前已验证的公开组合是 RustFS/MinIO object 与 NFS file，其他插件仍以其现有来源授权和格式事实为准。
 
@@ -41,7 +47,7 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 | GET 前缀本身 | 按编号降序返回本人创建和已加入的库。传 `page` 和 `page_size`，默认第 1 页、20 条，上限 100 条。返回 `data`、`total`、`page`、`page_size` 和 `total_pages`，每个库仅含字符串 id 和名称 name。 |
 | POST 前缀本身 | `{"name":"水利资料"}`，返回库编号和名称。记录返回的 id。 |
 | PATCH `/{library}` | `{"name":"水利资料新版"}`，重命名当前知识库。需要库维护权限，不改变成员、目录和文档关联。 |
-| GET `/{library}/documents` | 列出当前库中已关联、非 retired 且同时通过当前 Meta 目录可见性核验的单文档 PDF、TXT 或 Markdown。来源可以是 `object`（RustFS/MinIO）或 `file`（NFS/受控本地文件路径）。传 `limit`，默认 20、上限 100；可传不透明 `cursor` 续查。返回文档名称、来源定位、引擎与数据项编号、canonical format、索引状态和分页信息。仅实际维护者获得 generation，普通成员不会得到版本编号。此接口不读取原件、索引分块、Meilisearch 或 Inference。 |
+| GET `/{library}/documents` | 列出当前库中已关联、非 retired 且同时通过当前 Meta 目录可见性核验的单文档 PDF、TXT 或 Markdown。来源可以是 `object`（RustFS/MinIO）或 `file`（NFS、受控本地文件路径或 Git）。传 `limit`，默认 20、上限 100；可传不透明 `cursor` 续查。返回文档名称、来源定位、引擎与数据项编号、canonical format、索引状态和分页信息。仅实际维护者获得 generation，普通成员不会得到版本编号。此接口不读取原件、索引分块、Meilisearch 或 Inference。 |
 | PATCH `/{library}/directories/{directory}` | 仅重命名当前知识库内的目录，保留父目录和文档归属。请求体为 `{"name":"新名称"}`，名称沿用目录创建的长度和空白约束。 |
 | PUT、DELETE `/{library}/readers/{membership}` | 加入、移除使用者。使用 System 当前租户成员关系编号。 |
 | POST D | 关联并构建 PDF，返回 generation UUID。保存该值用于刷新和解绑。 |
@@ -133,7 +139,7 @@ System PostgreSQL 迁移 361/367 或 MySQL IAM 版本 50/54 登记默认禁用�
 
   迁移 8 增加私有表 `knowledge_index_delivery`，按文档版本和操作记录 Meilisearch 端点摘要、任务编号与完整入队时间。表内不保存正文、路径和凭据。旧版本没有投递记录时不推测远端任务身份。
 
-  迁移在一个 PostgreSQL 事务中取得 Knowledge 专用 advisory lock，补齐成员角色、加入申请、目录、失败版本状态、保护投影表、检索分页游标表、索引投递表和运行角色权限，并在私有 Schema 的 `schema_migrations` 中记录文件名与 SHA-256。重复执行只核对历史并跳过已完成版本，发现历史缺失或被修改会拒绝继续。
+  迁移在一个 PostgreSQL 事务中取得 Knowledge 专用 advisory lock，补齐成员角色、加入申请、目录、失败版本状态、保护投影表、检索分页游标表、索引投递表、Git 文件版本字段和运行角色权限，并在私有 Schema 的 `schema_migrations` 中记录文件名与 SHA-256。重复执行只核对历史并跳过已完成版本，发现历史缺失或被修改会拒绝继续。
 - 安装创建空的关键词索引和限权密钥。新文件权限为 0600，只含运行 DSN、搜索密钥和新生成的运行身份密钥。文件不会自动加载。联调负责人核对版本后按开发启动约定注入这三项配置，另行启用开关。不要将安装凭据传入后端。
 - 同名角色、Schema、索引、固定标识的密钥或目标文件已存在时停止。PostgreSQL 事务无法同时回滚 Meilisearch 和本地文件。遇错先查安装结果和索引任务，核清残留归属后处理，切勿覆盖凭据、直接重装或删除既有数据。
 

@@ -672,6 +672,12 @@
               }
             ],
             "title": "Next Cursor"
+          },
+          "stale_index": {
+            "default": false,
+            "description": "已过滤版本过期或未绑定的文档 | Stale or unbound documents were excluded",
+            "title": "Stale Index",
+            "type": "boolean"
           }
         },
         "required": [
@@ -3480,7 +3486,7 @@
     },
     "/api/v1/knowledge/libraries/{library}/engines/{engine}/items/{item}/generations/{generation}/citations/{part}": {
       "get": {
-        "description": "按使用者当前权限回看匹配引用的原件。 | Reauthorize before returning the matching source.",
+        "description": "复核原件读取权限及摘要，内容变化返回 409 source_version_changed。 | Recheck access and digest. Changed content returns 409 source_version_changed.",
         "operationId": "open_citation_api_v1_knowledge_libraries__library__engines__engine__items__item__generations__generation__citations__part__get",
         "parameters": [
           {
@@ -4067,7 +4073,7 @@
     },
     "/api/v1/knowledge/libraries/{library}/engines/{engine}/items/{item}/text-generations/{generation}/citations/{part}": {
       "get": {
-        "description": "重新核验来源权限后返回受保护文本片段和行号。 | Reauthorize and return a protected text passage with line locations.",
+        "description": "复核权限与摘要后返回受保护文本及行号，内容变化返回 409 source_version_changed。 | Recheck access and digest before returning text and lines. Changed content returns 409 source_version_changed.",
         "operationId": "open_text_citation_api_v1_knowledge_libraries__library__engines__engine__items__item__text_generations__generation__citations__part__get",
         "parameters": [
           {

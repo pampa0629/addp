@@ -5,10 +5,12 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
 	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
 	sharedauth "github.com/addp/common/middleware/auth"
 	commoni18n "github.com/addp/common/middleware/i18n"
@@ -143,7 +145,7 @@ func (h *KnowledgeSourceStreamHandler) checkEngine(c *gin.Context, target plugin
 	return reader, plugin.ConnectionInfo(engine.ConnectionInfo), true
 }
 
-// Check observes current source authorization without opening the provider or
+// Check observes current source authorization and optional Git tree facts without
 // reading original bytes. Knowledge uses this before delivering indexed
 // passages, so a denied source can be surfaced as a read-access request while
 // avoiding repeated source reads during library search.
@@ -160,18 +162,71 @@ func (h *KnowledgeSourceStreamHandler) Check(c *gin.Context) {
 		respondKnowledgeSourceStreamObservationError(c, err)
 		return
 	}
-	if _, _, ok := h.checkEngine(c, target); !ok {
+	reader, connection, ok := h.checkEngine(c, target)
+	if !ok {
 		return
 	}
+	// Only a typed, authorized Git file can request a provider version.
+	var blob string
+	var versionErr error
+	if c.GetHeader("X-ADDP-Git-Blob") == "check" {
+		if !authorizationfacts.IsGitFileTarget(target) {
+			respondIAMError(c, commonapi.ErrBadRequest)
+			return
+		}
+		blob, versionErr = knowledgeGitBlob(c.Request.Context(), reader, connection, target)
+	}
 	// Close the revoke-between-check-and-use window for the caller's next
-	// operation. This still observes only authorization facts and never opens
-	// the provider stream.
+	// operation. Never disclose a version if access was withdrawn during
+	// the provider lookup.
 	if _, err := h.observe.ObserveCurrentSourceRead(c.Request.Context(), credential, engineaccess.SourceReadCheckRequest{Targets: []plugin.EngineCatalogPath{target}}); err != nil {
 		respondKnowledgeSourceStreamObservationError(c, err)
 		return
 	}
 	c.Header("Cache-Control", "no-store")
+	if versionErr != nil {
+		if plugin.IsEngineCatalogErrorKind(versionErr, plugin.EngineCatalogErrorNotFound) {
+			c.Header("X-ADDP-Error-Code", "source_version_changed")
+			c.Status(http.StatusConflict)
+		} else {
+			respondKnowledgeSourceUnavailable(c)
+		}
+		return
+	}
+	if blob != "" {
+		c.Header("X-ADDP-Git-Blob", blob)
+	}
 	c.Status(http.StatusNoContent)
+}
+
+// The Git catalog resolves the typed ref to one commit before listing its
+// tree. Never return sibling facts or use ResolvePath (it downloads the file).
+func knowledgeGitBlob(ctx context.Context, reader plugin.ContentReadableProvider, connection plugin.ConnectionInfo, target plugin.EngineCatalogPath) (string, error) {
+	provider, ok := reader.(plugin.EngineCatalogProvider)
+	if !ok || provider.Type() != "git" || !authorizationfacts.IsGitFileTarget(target) {
+		return "", errors.New("Git catalog unavailable")
+	}
+	parent := target
+	parent.Segments = target.Segments[:len(target.Segments)-1]
+	entries, err := provider.ListChildren(ctx, connection, parent, plugin.ListOptions{})
+	if err != nil {
+		return "", err
+	}
+	var blob string
+	for _, entry := range entries {
+		if entry.Path.EngineID != target.EngineID || entry.Path.Version != target.Version || !slices.Equal(entry.Path.Segments, target.Segments) {
+			continue
+		}
+		if blob != "" || entry.Role != plugin.EngineCatalogRoleLeaf || entry.Storage == nil ||
+			!(plugin.EngineCatalogSegment{Term: "ref", Kind: "commit", Name: entry.Storage.ETag}).ValidGitRef() {
+			return "", errors.New("invalid Git file version")
+		}
+		blob = entry.Storage.ETag
+	}
+	if blob == "" {
+		return "", plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorNotFound, errors.New("Git file missing"))
+	}
+	return blob, nil
 }
 
 // Stream reads a single protected object or file after the same current-source

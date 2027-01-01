@@ -177,7 +177,7 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membersh
     if (method === 'POST' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/search\/page$/.test(path) && req.postDataJSON().query === 'Markdown') {
       return format === 'markdown' && linked ? reply({ data: [
         { generation: textRevision, part: 0, line_start: 1, line_end: 2, text: 'Markdown 文档中的巡检说明。', engine_id: 4, item_id: 9, format: 'markdown' }
-      ], page: { limit: 20, has_more: false, next_cursor: null } }) : reply({ data: [], page: { limit: 20, has_more: false, next_cursor: null } })
+      ], page: { stale_index: state.stale, limit: 20, has_more: false, next_cursor: null } }) : reply({ data: [], page: { limit: 20, has_more: false, next_cursor: null } })
     }
     if (method === 'POST' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/search\/page$/.test(path) && req.postDataJSON().query === 'Text') {
       return format === 'text' && linked ? reply({ data: [
@@ -186,6 +186,7 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membersh
     }
     if (method === 'GET' && path.endsWith('/text-generations/' + textRevision + '/citations/0')) {
       if (state.denied) return reply({}, 403)
+      if (state.changed) return reply({ error_code: 'source_version_changed' }, 409)
       const citationText = format === 'text' ? 'TXT 文档中的巡检说明。' : 'Markdown 文档中的巡检说明。'
       return reply({ generation: textRevision, part: 0, line_start: 1, line_end: 2, text: citationText })
     }
@@ -681,7 +682,7 @@ test('revoked library membership clears prior search results', async ({ page }) 
   await expect(page.getByText(/汛期应增加巡检/)).toBeVisible()
   state.searchDenied = true
   await button(page, '检索').click()
-  await expect(page.getByText('操作未获授权或文档版本已变化。')).toBeVisible()
+  await expect(page.getByText('操作未获授权。')).toBeVisible()
   await expect(page.locator('article')).toHaveCount(0)
   expect(state.calls.filter(call => call === 'POST /api/v1/knowledge/libraries/2/search/page')).toHaveLength(2)
   expect(state.unexpected).toEqual([])
@@ -695,14 +696,14 @@ test('revoked source read clears prior library search results', async ({ page })
   await expect(page.getByText(/汛期应增加巡检/)).toBeVisible()
   state.sourceDenied = true
   await button(page, '检索').click()
-  await expect(page.getByText('操作未获授权或文档版本已变化。')).toBeVisible()
+  await expect(page.getByText('操作未获授权。')).toBeVisible()
   await expect(page.locator('article')).toHaveCount(0)
   expect(state.calls.filter(call => call === 'POST /api/v1/knowledge/libraries/2/search/page')).toHaveLength(2)
   expect(state.unexpected).toEqual([])
 })
 
 for (const [status, code, message] of [
-  [403, 'forbidden', '操作未获授权或文档版本已变化。'],
+  [403, 'forbidden', '操作未获授权。'],
   [403, 'source_authorization_required', '请在库内文档中点击需要的文件，申请该文件的原件读取权限。'],
   [409, 'conflict', '检索范围已变化，请重新检索。'],
   [410, 'expired', '检索已过期，请重新检索']
@@ -857,13 +858,20 @@ test('maintainer links and cites a Markdown document with line locations', async
   await button(page, '选用文档').click()
   await confirm(page, '关联文档')
   await expect(page.getByText(/索引已建立/)).toBeVisible()
+  state.stale = true
   await page.getByPlaceholder('输入关键词，检索当前知识库').fill('Markdown')
   await button(page, '检索').click()
   await expect(page.getByText('Markdown 文档中的巡检说明。')).toBeVisible()
+  await expect(page.getByText(/部分文档的索引已过期/)).toBeVisible()
   await expect(page.getByText('第 1-2 行')).toBeVisible()
   await button(page, '回看原文').click()
   await expect(page.getByRole('dialog')).toContainText('Markdown 文档中的巡检说明。')
   await page.keyboard.press('Escape')
+  state.changed = true
+  await button(page, '回看原文').click()
+  await expect(page.getByText(/原件或引用版本已变化/)).toBeVisible()
+  await expect(page.getByText('Markdown 文档中的巡检说明。')).toHaveCount(0)
+  await expect(button(page, '申请读取权限')).toHaveCount(0)
   await confirm(page, '刷新索引')
   await confirm(page, '解除关联')
   expect(state.calls).toContain('POST ' + textSource + '/text-link')

@@ -31,11 +31,11 @@ class _Database:
     async def execute(self, statement, params=()):
         self.statements.append(statement)
         self.parameters.append(params)
-        if statement.startswith("SELECT generation,engine,item,digest,source_format FROM pdf_generation"):
+        if statement.startswith("SELECT generation,engine,item,git_blob,source_format FROM pdf_generation"):
             requested = {value for value in params if isinstance(value, UUID)}
             if self.generation not in requested:
                 return _Result(rows=())
-            return _Result(rows=((self.generation, 4, 7, "a" * 64, self.source_format),))
+            return _Result(rows=((self.generation, 4, 7, None, self.source_format),))
         if statement.startswith("SELECT parts FROM pdf_generation"):
             return _Result(([{"text": "filtered passage", "location": {"page": 1}}],))
         if statement.startswith("SELECT 1 FROM pdf_generation"):
