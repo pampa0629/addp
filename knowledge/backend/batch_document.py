@@ -1,9 +1,12 @@
 """Private executor input for a single claimed item. No API or login-token fallback."""
 
+import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime
+from hashlib import sha256
 import json
 import re
+from typing import BinaryIO
 from uuid import UUID
 
 from access import protect_document_parts
@@ -11,6 +14,9 @@ from batch_authorization import BatchGrant, BatchLease, _manifest, _unique, acce
 from batch_worker import BatchClaim, BatchWorkerConflict
 from flow import Document, parse_index_parts
 from protection import ProjectionStore
+
+
+_INPUT_LIMIT = 512 * 1024 + 1024
 
 
 @dataclass(frozen=True)
@@ -28,7 +34,7 @@ def _decode(raw: bytes, claim: BatchClaim):
     # Only the executor supplies this pipe. It has already validated the complete
     # config with Common. Compare to the owner's claim before using credentials.
     try:
-        if not 0 < len(raw) <= 512 * 1024 + 1024:
+        if not 0 < len(raw) <= _INPUT_LIMIT:
             raise ValueError
         data = json.loads(raw.decode(), object_pairs_hook=_unique)
         if not isinstance(data, dict) or set(data) != {
@@ -101,3 +107,36 @@ async def prepare_batch_document(
     if protection.enabled:
         await protection.lock_current(doc.tenant, binding)
     return PreparedDocument(doc, entry["format"], entry["source_digest"], parts, binding)
+
+
+async def prepare_from_executor(
+    reader: BinaryIO, writer: BinaryIO, claim: BatchClaim, *, db, origin, tokens, parser, protection: ProjectionStore,
+) -> PreparedDocument:
+    """Single-item child side of Attempt.GuardDocument. The parent owns the
+    lifetime of the private pipes and closes them if the execution stops.
+    """
+    line = await asyncio.to_thread(reader.readline, _INPUT_LIMIT + 2)
+    if not line.endswith(b"\n"):
+        raise PermissionError("missing executor handoff")
+    raw = line[:-1]
+    request = sha256(raw).hexdigest().encode("ascii") + b"\n"
+
+    def confirm():
+        if writer.write(request) != len(request):
+            raise PermissionError("incomplete executor check")
+        writer.flush()
+        if reader.readline(6) != b"true\n":
+            raise PermissionError("executor rejected document")
+
+    async def require_current(_claim, _lease, _grant):
+        # This closure is private to this exact decoded input. The parent
+        # re-locks the original execution, batch and membership every time.
+        try:
+            await asyncio.to_thread(confirm)
+        except OSError:
+            raise PermissionError("executor unavailable") from None
+
+    return await prepare_batch_document(
+        raw, claim, db=db, origin=origin, tokens=tokens, require_current=require_current,
+        parser=parser, protection=protection,
+    )

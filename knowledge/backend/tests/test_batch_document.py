@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from io import BytesIO
 import json
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -11,7 +12,7 @@ from uuid import uuid4
 import httpx
 
 from batch_authorization import _manifest
-from batch_document import prepare_batch_document
+from batch_document import prepare_batch_document, prepare_from_executor
 from batch_ingest import BatchSource, build_batch_plan
 from batch_state import BatchRecord
 from batch_worker import BatchWorkerConflict, claim_next, request_cancel
@@ -127,6 +128,19 @@ class TestLeasedDocument(unittest.IsolatedAsyncioTestCase):
             await self.prepare()
         self.tokens.token.assert_not_awaited()
         self.assertFalse(self.operations)
+
+    async def test_pipe_requires_fresh_exact_approval_before_opening_source(self):
+        raw = json.dumps(self.input).encode()
+        for reply in (b"", b"false\n", b"true", b"true!\n"):
+            writer = BytesIO()
+            with self.subTest(reply=reply), self.assertRaises(PermissionError):
+                await prepare_from_executor(
+                    BytesIO(raw + b"\n" + reply), writer, self.claim, db=self.db, origin="https://system.invalid",
+                    tokens=self.tokens, parser=self.parser, protection=self.protection,
+                )
+            self.assertEqual(writer.getvalue(), sha256(raw).hexdigest().encode() + b"\n")
+        self.assertEqual(self.operations, [])
+        self.parser.assert_not_awaited()
 
     async def test_cancellation_during_read_never_parses(self):
         self.after_read = lambda: setattr(self.store.get, "return_value", request_cancel(self.claim.record))
