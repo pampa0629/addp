@@ -1798,7 +1798,7 @@ jobs:
   common-ftp:
     name: FTP protocol admission (${{ matrix.arch }})
     needs: selection
-    if: always() && ((github.event_name == 'workflow_dispatch' && inputs.release_suite == 'ftp-admission') || needs.selection.outputs.ftp == 'true')
+    if: always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.release_suite == 'ftp-admission') || needs.selection.outputs.ftp == 'true')
     strategy:
       fail-fast: false
       matrix:
@@ -1845,7 +1845,7 @@ jobs:
   common-nfs-publication:
     name: NFS complete file publication (Linux amd64)
     needs: selection
-    if: always() && needs.selection.outputs.nfs_publication == 'true'
+    if: always() && !cancelled() && needs.selection.outputs.nfs_publication == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -1888,7 +1888,7 @@ jobs:
   common-starrocks:
     name: StarRocks read-only Provider (${{ matrix.arch }})
     needs: selection
-    if: always() && ((github.event_name == 'workflow_dispatch' && inputs.release_suite == 'starrocks-admission') || needs.selection.outputs.starrocks_provider == 'true')
+    if: always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.release_suite == 'starrocks-admission') || needs.selection.outputs.starrocks_provider == 'true')
     strategy:
       fail-fast: false
       matrix:
@@ -3542,7 +3542,7 @@ jobs:
     name: Monitor metrics infrastructure
     needs: [selection, monitor-metrics-cases]
     if: >-
-      always() && !startsWith(github.ref, 'refs/tags/v') && needs.selection.result != 'skipped'
+      always() && !cancelled() && !startsWith(github.ref, 'refs/tags/v') && needs.selection.result != 'skipped'
       && !(needs.selection.result == 'success' && needs.selection.outputs.monitor_metrics == 'false' && needs.monitor-metrics-cases.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
