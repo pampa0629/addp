@@ -64,6 +64,12 @@ def _polygon(points):
     return poly
 
 
+def _is_clockwise(points):
+    """Return ring winding without relying on version-specific OGR helpers."""
+    ring = points if points[-1] == points[0] else [*points, points[0]]
+    return sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(ring, ring[1:])) < 0
+
+
 def _suppress(candidates, check):
     # Compare actual rotated rectangles, not their axis-aligned envelopes.
     # A grid limits comparisons to earlier winners in overlapping cells.
@@ -98,7 +104,10 @@ def _feature(box, points, transform, affine):
             or max(x for x, _ in ring) - min(x for x, _ in ring) > 180):
         raise ValueError("unsupported geographic footprint")
     polygon = _polygon(ring)
-    if polygon.GetGeometryRef(0).IsClockwise():
+    ogr_ring = polygon.GetGeometryRef(0)
+    clockwise = (ogr_ring.IsClockwise() if hasattr(ogr_ring, "IsClockwise")
+                 else _is_clockwise(ring))
+    if clockwise:
         ring.reverse()
     ring.append(ring[0])
     # Odd-sized grids can rescale the axes by slightly different factors.
