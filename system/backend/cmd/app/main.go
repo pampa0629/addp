@@ -27,6 +27,7 @@ import (
 	"github.com/addp/system/internal/models"
 	"github.com/addp/system/internal/repository"
 	"github.com/addp/system/internal/service"
+	"gorm.io/gorm"
 )
 
 // Run serves the module until the process owner cancels parent or startup fails.
@@ -67,25 +68,9 @@ func Run(parent context.Context, listening func()) error {
 		logger.L().Error("数据库初始化失败", "error", err)
 		return err
 	}
-	if db.Dialector.Name() == "mysql" {
-		if err := migration.CheckMySQLSystemStartup(db); err != nil {
-			logger.L().Error("数据库初始化失败", "error", err)
-			return err
-		}
-	} else {
-		pool, err := db.DB()
-		if err == nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			err = migration.CheckPostgresSystemStartup(ctx, pool)
-			cancel()
-		}
-		if err == nil {
-			err = schema.Require(db, "common", schema.CommonVersion)
-		}
-		if err != nil {
-			logger.L().Error("数据库初始化失败", "error", err)
-			return err
-		}
+	if err := checkDatabaseVersion(db); err != nil {
+		logger.L().Error("数据库初始化失败", "error", err)
+		return err
 	}
 	adminMode, err := iam.LoadPlatformAdministratorMode()
 	if err == nil {
@@ -290,4 +275,34 @@ func newSystemRegistrationRequest(serviceURL, instanceID string) *models.ModuleR
 			"module": "system",
 		},
 	}
+}
+
+// CheckDatabase checks startup compatibility using only the runtime account.
+func CheckDatabase() error {
+	db, err := repository.InitDB(config.Load())
+	if err != nil {
+		return err
+	}
+	pool, err := db.DB()
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	return checkDatabaseVersion(db)
+}
+
+func checkDatabaseVersion(db *gorm.DB) error {
+	if db.Dialector.Name() == "mysql" {
+		return migration.CheckMySQLSystemStartup(db)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := migration.CheckPostgresSystemStartup(ctx, pool); err != nil {
+		return err
+	}
+	return schema.Require(db, "common", schema.CommonVersion)
 }

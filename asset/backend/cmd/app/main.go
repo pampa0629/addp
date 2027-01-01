@@ -37,10 +37,7 @@ func Run(parent context.Context) error {
 		return fmt.Errorf("Failed to connect to database: %w", err)
 	}
 
-	if err := schema.Require(db, "common", schema.CommonVersion); err != nil {
-		return fmt.Errorf("Failed to ensure execution store: %w", err)
-	}
-	if err := schema.Require(db, "asset", repository.SchemaVersion); err != nil {
+	if err := CheckDatabaseVersion(db); err != nil {
 		return err
 	}
 	// Catalog 只是创建、编辑和发布时的运行时软依赖，不进入 Asset Ready。
@@ -135,4 +132,12 @@ func Run(parent context.Context) error {
 	shutdownErr := shutdownHTTP()
 	<-registration.Done()
 	return shutdownErr
+}
+
+// CheckDatabaseVersion checks the same schema revisions before and after a reload.
+func CheckDatabaseVersion(db *gorm.DB) error {
+	if err := schema.Require(db, "common", schema.CommonVersion); err != nil {
+		return fmt.Errorf("Failed to ensure execution store: %w", err)
+	}
+	return schema.Require(db, "asset", repository.SchemaVersion)
 }

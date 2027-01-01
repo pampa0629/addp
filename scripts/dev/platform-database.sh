@@ -18,16 +18,16 @@ addp_dev_select_database() {
   addp_select_managed_database "$ROOT_DIR"
 }
 
-addp_dev_prepare_database() (
-  [[ "${ADDP_ONLINE_HOST:-0}" != 1 ]] || return 0
-  local module=$1 container mapping db_name
-  container=$(docker ps -q --no-trunc --filter label=com.docker.compose.project=addp-infra \
+# Reuse the installer identity checks without acquiring deployment credentials.
+addp_dev_database_container() {
+  local container mapping db_name
+  container=$(addp_bounded_docker_query ps -q --no-trunc --filter label=com.docker.compose.project=addp-infra \
     --filter label=com.docker.compose.service=postgres \
     --filter "label=com.docker.compose.project.working_dir=$ROOT_DIR") || return 1
   if [[ ! "$container" =~ ^[a-f0-9]{64}$ ]]; then
     echo '无法唯一确定当前工作区的运行中 PostgreSQL 容器。' >&2; return 1
   fi
-  addp_infra_verify_container postgres "$container" || return 1
+  addp_infra_verify_container postgres "$container" >/dev/null || return 1
   mapping=$(docker port "$container" 5432/tcp) || return 1
   if ! grep -Fxq "127.0.0.1:${POSTGRES_PORT:?}" <<< "$mapping" &&
      ! grep -Fxq "0.0.0.0:$POSTGRES_PORT" <<< "$mapping"; then
@@ -37,7 +37,14 @@ addp_dev_prepare_database() (
   if [[ -z "$db_name" || "$db_name" != "${POSTGRES_DB:-addp}" ]]; then
     echo '平台库名与本机 Infra 容器不符。' >&2; return 1
   fi
-  export POSTGRES_HOST=127.0.0.1 POSTGRES_DB="$db_name"
+  printf '%s\n' "$container"
+}
+
+addp_dev_prepare_database() (
+  [[ "${ADDP_ONLINE_HOST:-0}" != 1 ]] || return 0
+  local module=$1 container
+  container=$(addp_dev_database_container) || return 1
+  export POSTGRES_HOST=127.0.0.1 POSTGRES_DB="${POSTGRES_DB:-addp}"
   if [[ -z "${ADDP_DATABASE_DEPLOY_USER:-}${ADDP_DATABASE_DEPLOY_PASSWORD:-}" ]]; then
     ADDP_DATABASE_DEPLOY_USER=$(docker exec "$container" printenv POSTGRES_USER) || return 1
     ADDP_DATABASE_DEPLOY_PASSWORD=$(docker exec "$container" printenv POSTGRES_PASSWORD) || return 1
