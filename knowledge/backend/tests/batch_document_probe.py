@@ -19,7 +19,7 @@ from protection import ProjectionStore
 
 
 async def main():
-    schema, batch, phase = sys.argv[1:]
+    schema, batch, phase, *outcomes = sys.argv[1:]
     if not re.fullmatch(r"kb_exec_[a-f0-9]{32}", schema):
         raise ValueError
     async with await psycopg.AsyncConnection.connect(
@@ -27,6 +27,11 @@ async def main():
     ) as db:
         store = BatchStore(db, 7, 1)
         record = await store.get(UUID(batch))
+        if phase == "settle":
+            for entry, outcome in zip(record.plan.entries, outcomes, strict=True):
+                claim = await store.claim(record, entry.idempotency_key)
+                record = await store.complete(claim, outcome, remote_write_state="confirmed")
+            return
         key = record.plan.entries[0].idempotency_key
         if phase == "claim":
             await store.claim(record, key)

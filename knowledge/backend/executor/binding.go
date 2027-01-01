@@ -216,9 +216,8 @@ func lockReady(tx *gorm.DB, p Pending, config *execution.KnowledgeBatch) error {
 	return nil
 }
 
-// Every planned item must be present. At least one must have the required
-// state; only a settled running cancellation can also contain prior outcomes.
-func matchPlan(p Pending, config *execution.KnowledgeBatch, plan, states []byte, required string, prior ...string) error {
+// Require the exact frozen plan and all item keys, including on completion.
+func planProgress(p Pending, config *execution.KnowledgeBatch, plan, states []byte) (map[string]string, error) {
 	var saved struct {
 		Tenant  int
 		Library int64
@@ -233,18 +232,31 @@ func matchPlan(p Pending, config *execution.KnowledgeBatch, plan, states []byte,
 	if json.Unmarshal(plan, &saved) != nil || json.Unmarshal(states, &progress) != nil ||
 		saved.Tenant != p.Actor.Tenant || saved.Library != p.Library ||
 		len(saved.Entries) != len(config.Entries) || len(progress) != len(config.Entries) {
-		return ErrScope
+		return nil, ErrScope
 	}
-	found := false
 	for i, doc := range config.Entries {
 		entry := saved.Entries[i]
 		if entry.Item != doc.ItemID || entry.Path != doc.RelativePath || entry.Digest != doc.SourceDigest ||
 			entry.Key != fmt.Sprintf("%d:%s", doc.ItemID, doc.SourceDigest) {
-			return ErrScope
+			return nil, ErrScope
 		}
-		if progress[entry.Key] == required {
+		if progress[entry.Key] == "" {
+			return nil, ErrScope
+		}
+	}
+	return progress, nil
+}
+
+func matchPlan(p Pending, config *execution.KnowledgeBatch, plan, states []byte, required string, prior ...string) error {
+	progress, err := planProgress(p, config, plan, states)
+	if err != nil {
+		return err
+	}
+	found := false
+	for _, state := range progress {
+		if state == required {
 			found = true
-		} else if !slices.Contains(prior, progress[entry.Key]) {
+		} else if !slices.Contains(prior, state) {
 			return ErrScope
 		}
 	}
