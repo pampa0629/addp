@@ -47,11 +47,11 @@
       "kind": "test",
       "path": "transfer/backend/internal/api/delegated_task_test.go",
       "anchor": "func TestDelegatedCreatePersistsStoppedTaskWithoutExecution(",
-      "commit": "458b71a3e510cc8d026bdbcdceb04650ca755f5b",
-      "sha256": "e3cc6accc4ce24311ac4bd7b0722ecce23c815a6998a91ab39742a4b83eb9453",
+      "commit": "0bdc3b4c85bdf73d14f78a86e881909c8e0f1f6a",
+      "sha256": "3c1cdb3a576fcb799ee21eac61527f1730e160d7e0f0e7a3efec8d386d1735d4",
       "use": {
-        "zh-cn": "正式委托路由覆盖创建停止态与拒绝错误范围、执行、计划、扫描；新增角色选择请求必须 409，且零本人角色请求、不增加定义或执行。委托查询任务创建通过脱敏引擎描述校验。",
-        "en": "The formal delegated route covers stopped creation and rejects wrong scopes, execution, schedules and scanning; a role-choice request must return 409 with no current-user role lookup or additional definition/execution. Delegated query task creation validates against masked engine descriptors."
+        "zh-cn": "委托路由以脱敏引擎描述校验原生表查询，创建停止态任务，拒绝单文件 well_log_las 插件源、错误范围、执行、计划及扫描。角色选择返回 409。测试核对全程无本人角色查询、只新增一条定义且无执行。",
+        "en": "The delegated route validates native queries against masked engine descriptors, creates a stopped task, and rejects a single-file well_log_las plugin source, wrong scope, execution, schedules and scans. Role selection returns 409. The suite verifies no first-party role lookups, exactly one definition and no executions."
       }
     },
     {
@@ -177,11 +177,11 @@
       "kind": "implementation",
       "path": "transfer/backend/internal/planner/table_export.go",
       "anchor": "func validateTableTransferSpec(",
-      "commit": "64117265b422b4aa255dbc5c5b9650b96eb5c6d0",
-      "sha256": "bd28c66c48eb67c3882d235787c37a7ddff75c4253d121dba48e031a6efe8531",
+      "commit": "83397168defb444debae221b22a0078e032759d8",
+      "sha256": "a5502faece83a97dc7fbc0f66e722c498c2746f9a648e5e33e92787b80010a2a",
       "use": {
-        "zh-cn": "Planner 解析冻结的单对象范围。原生表 bounded/snapshot、replace/append、查询及字段校验沿原契约。",
-        "en": "The planner parses the frozen single-object scope. Native bounded snapshots, replace/append, query and field validation retain their contracts."
+        "zh-cn": "普通计划对带插件标识的编码源要求单文件表，可保留未在核心注册的格式。委托创建仍限原生表有界快照，目标仅 replace/append。单对象范围、查询和字段校验不变。",
+        "en": "The planner accepts custom format IDs outside the core registry for plugin-backed encoded sources only with a single-file table layout. Delegated creation remains limited to native bounded snapshots with replace/append. Single-object scope, query and field checks are unchanged."
       }
     },
     {
