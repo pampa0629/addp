@@ -70,11 +70,14 @@ class Delivery:
         return await self.index.task_status(uid, kind=kind, enqueued=stamp, correlation=str(self.generation))
 
 
-async def recover_writes(db, index, doc):
+async def recover_writes(db, index, doc, *, only_generation=None):
     """Best effort on the next authorized maintenance of this exact document."""
-    rows = await (await db.execute(
-        f"SELECT generation FROM pdf_generation WHERE {_SCOPE} AND {_UNKNOWN}", doc.key,
-    )).fetchall()
+    query = f"SELECT generation FROM pdf_generation WHERE {_SCOPE} AND {_UNKNOWN}"
+    params = doc.key
+    if only_generation is not None:
+        query += " AND generation=%s"
+        params = (*params, only_generation)
+    rows = await (await db.execute(query, params)).fetchall()
     try:
         async with asyncio.timeout(3):
             for (generation,) in rows:

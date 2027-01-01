@@ -65,7 +65,7 @@ func RecoverNextExpired(ctx context.Context, db *gorm.DB, tenant int) (string, e
 		if err != nil {
 			return err
 		}
-		if err := recoverBatch(tx, tenant, job, false); err != nil {
+		if err := recoverBatch(tx, tenant, job, nil); err != nil {
 			return err
 		}
 		id = job.ExecutionID
@@ -77,13 +77,54 @@ func RecoverNextExpired(ctx context.Context, db *gorm.DB, tenant int) (string, e
 	return id, nil
 }
 
-// ReconcileExpired is local only. A separate owner has to verify external
-// receipts and finish targeted cleanup before this can release a batch.
-func ReconcileExpired(ctx context.Context, db *gorm.DB, tenant int, id string) error {
+// CleanupTarget contains only the identity needed to check an index write.
+// The parent passes this value to the private child, never a source or a lease.
+type CleanupTarget struct {
+	Tenant     int       `json:"tenant_id"`
+	Library    int64     `json:"library_id"`
+	Engine     uint      `json:"engine_id"`
+	Item       int64     `json:"item_id"`
+	Generation uuid.UUID `json:"generation"`
+}
+
+// ReconcileExpired selects exact versions under lock, releases all locks
+// before external cleanup, then verifies the persisted outcome. Without a
+// cleanup function it can only settle previously confirmed writes.
+func ReconcileExpired(ctx context.Context, db *gorm.DB, tenant int, id string, clean func(context.Context, CleanupTarget) error) error {
 	if tenant <= 0 || id == "" {
 		return ErrScope
 	}
-	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested && clean != nil {
+		return ErrScope
+	}
+	targets, err := reconcileExpired(ctx, db, tenant, id)
+	if err != nil || len(targets) == 0 {
+		return err
+	}
+	if clean == nil {
+		return ErrScope
+	}
+	for _, target := range targets {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := clean(ctx, target); err != nil {
+			return err
+		}
+	}
+	remaining, err := reconcileExpired(ctx, db, tenant, id)
+	if err != nil {
+		return err
+	}
+	if len(remaining) != 0 {
+		return ErrScope
+	}
+	return nil
+}
+
+func reconcileExpired(ctx context.Context, db *gorm.DB, tenant int, id string) ([]CleanupTarget, error) {
+	var targets []CleanupTarget
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var job execution.TaskExecution
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("tenant_id=? AND execution_id=? AND module=? AND source=? AND task_type=? AND status=?",
@@ -94,11 +135,16 @@ func ReconcileExpired(ctx context.Context, db *gorm.DB, tenant int, id string) e
 		if job.ErrorDetails["code"] != expiredCode || job.CompletedAt == nil || job.LeaseToken != nil {
 			return ErrScope
 		}
-		return recoverBatch(tx, tenant, &job, true)
+		return recoverBatch(tx, tenant, &job, &targets)
 	})
+	if err != nil {
+		return nil, err
+	}
+	return targets, nil
 }
 
-func recoverBatch(tx *gorm.DB, tenant int, job *execution.TaskExecution, reconcile bool) error {
+func recoverBatch(tx *gorm.DB, tenant int, job *execution.TaskExecution, targets *[]CleanupTarget) error {
+	reconcile := targets != nil
 	p, config, err := describe(job)
 	if err != nil || job.TenantID != tenant || job.Attempt != 1 || job.ExecutionAuthorizationID == nil ||
 		*job.ExecutionAuthorizationID <= 0 || job.AuthorizationExpiresAt == nil {
@@ -164,6 +210,9 @@ func recoverBatch(tx *gorm.DB, tenant int, job *execution.TaskExecution, reconci
 					return err
 				}
 				if open {
+					if reconcile {
+						*targets = append(*targets, CleanupTarget{tenant, p.Library, entry.EngineID, entry.ItemID, generation})
+					}
 					unresolved = true
 					continue
 				}
@@ -181,7 +230,8 @@ func recoverBatch(tx *gorm.DB, tenant int, job *execution.TaskExecution, reconci
 		}
 	}
 	if reconcile && unresolved {
-		return ErrScope
+		// Keep the barrier and original progress until every version is confirmed.
+		return nil
 	}
 	// Initial expiry never clears a pre-existing unknown-write barrier.
 	unknown = unresolved || (unknown && !reconcile)

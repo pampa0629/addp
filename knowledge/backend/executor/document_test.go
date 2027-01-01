@@ -221,11 +221,33 @@ func runHandoff(t *testing.T, stage string) {
 				t.Fatal("did not recover the expired attempt")
 			}
 			expectInterrupted(t, db, "running", "building", "failed", "index_write_unknown", true, true)
-			if !errors.Is(ReconcileExpired(ctx, db, 7, expired), ErrScope) {
+			if !errors.Is(ReconcileExpired(ctx, db, 7, expired, nil), ErrScope) {
 				t.Fatal("unverified external write was released")
 			}
-			probe("recover", 0)
-			must(t, ReconcileExpired(ctx, db, 7, expired))
+			// A different attempt for the same item also needs cleanup.
+			// Its task must not even be polled while recovering this one.
+			other := uuid.New()
+			must(t, db.Exec(`INSERT INTO pdf_generation(tenant,library,engine,item,generation,digest,state,profile,failure_code)
+				VALUES(7,1,4,?,?,?,'failed','','index_write_unknown')`, item, other, digest).Error)
+			must(t, db.Exec(`INSERT INTO knowledge_index_delivery SELECT ?,'write',endpoint_hash,9,enqueued_at
+				FROM knowledge_index_delivery WHERE generation=? AND operation='write'`, other, reservation.Generation()).Error)
+			cleanup := func(ctx context.Context, target CleanupTarget) error {
+				childCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				data, err := json.Marshal(target)
+				must(t, err)
+				cmd := exec.CommandContext(childCtx, "venv/bin/python", "-m", "tests.batch_document_probe", schema, id, "expired-cleanup")
+				cmd.Dir, cmd.Stdin = "..", bytes.NewReader(data)
+				return cmd.Run()
+			}
+			must(t, ReconcileExpired(ctx, db, 7, expired, cleanup))
+			var untouched bool
+			must(t, db.Raw(`SELECT writer_open AND failure_code='index_write_unknown'
+				AND NOT EXISTS(SELECT FROM knowledge_index_delivery WHERE generation=? AND operation='cleanup')
+				FROM pdf_generation WHERE generation=?`, other, other).Row().Scan(&untouched))
+			if !untouched {
+				t.Fatal("recovery affected another version")
+			}
 			expectInterrupted(t, db, "failed", "failed", "failed", "index_write_reconciled", false, false)
 			expectExpired(t, db, *a)
 		} else if state != "failed" || code != "index_write_unknown" {
