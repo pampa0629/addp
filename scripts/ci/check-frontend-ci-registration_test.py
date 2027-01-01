@@ -1031,7 +1031,15 @@ class IndependentFrontendJobsTest(unittest.TestCase):
             return match.strip()
 
         selector = step(scope, "Select image-only CI scope")
-        self.assertEqual(selector, step(platform, "Select image-only CI scope"))
+        # Scope inherits the resolved base via GITHUB_ENV. The downstream job
+        # must receive that same value through the scope job's output.
+        self.assertIn("main_base: ${{ steps.main_base.outputs.base }}", scope)
+        forwarded = "          ADDP_CI_MAIN_BASE: ${{ needs.platform-build-scope.outputs.main_base }}"
+        downstream = step(platform, "Select image-only CI scope").splitlines()
+        self.assertNotIn("ADDP_CI_MAIN_BASE:", selector)
+        self.assertEqual(downstream.count(forwarded), 1)
+        downstream.remove(forwarded)
+        self.assertEqual(selector.splitlines(), downstream)
         self.assertIn("run: python3 scripts/ci/select-image-services.py --image-control-scope", selector)
         require = step(platform, "Require the selected platform checks")
         self.assertIn("IMAGE_ONLY: ${{ steps.image_control.outputs.only }}", require)
