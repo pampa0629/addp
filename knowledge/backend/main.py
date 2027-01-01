@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import httpx
 import psycopg
@@ -39,8 +39,9 @@ from search_cursor import (
     SearchCursorExpired,
 )
 from search_cursor_store import PostgresSearchCursorStateStore
-from batch_ingest import BatchPlan, BatchSource, aggregate_batch_state, build_batch_plan
-from batch_state import BatchRecord
+from batch_ingest import BatchPlan, BatchSource, build_batch_plan
+from batch_store import BatchStore
+from batch_worker import BatchWorkerConflict
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from reader import read_pdf
 from source import (
@@ -597,53 +598,6 @@ async def _require_visible_plan(access: RequestAccess, library: int, plan: Batch
     await _require_batch_access(access, library, write=write)
 
 
-def _batch_record_from_row(row, *, tenant: int, library: int) -> BatchRecord:
-    """Decode one database row through the durable batch contract."""
-
-    if not row or len(row) != 8:
-        raise PermissionError("batch is unavailable")
-    batch, state, plan, item_states, cancel_requested, unknown_remote_writes, created_at, updated_at = row
-    if isinstance(plan, str):
-        plan = json.loads(plan)
-    if isinstance(item_states, str):
-        item_states = json.loads(item_states)
-    payload = {
-        "batch": batch,
-        "tenant": tenant,
-        "library": library,
-        "state": state,
-        "plan": plan,
-        "item_states": item_states,
-        "cancel_requested": cancel_requested,
-        "unknown_remote_writes": unknown_remote_writes,
-    }
-    record = BatchRecord.from_payload(payload)
-    return BatchRecord(
-        batch=record.batch,
-        plan=record.plan,
-        item_states=record.item_states,
-        state=record.state,
-        cancel_requested=record.cancel_requested,
-        unknown_remote_writes=record.unknown_remote_writes,
-        created_at=created_at,
-        updated_at=updated_at,
-    )
-
-
-async def _get_batch(access, library: int, batch: UUID, *, for_update: bool = False) -> BatchRecord:
-    lock = " FOR UPDATE" if for_update else ""
-    row = await (
-        await access.db.execute(
-            """
-            SELECT batch,state,plan,item_states,cancel_requested,unknown_remote_writes,created_at,updated_at
-            FROM knowledge_batch
-            WHERE tenant=%s AND library=%s AND batch=%s""" + lock,
-            (access.user.tenant_id, library, batch),
-        )
-    ).fetchone()
-    return _batch_record_from_row(row, tenant=access.user.tenant_id, library=library)
-
-
 def policy(*permissions):
     return {"x-addp-auth-mode": "permission", "x-addp-required-permissions": list(permissions)}
 
@@ -923,26 +877,7 @@ async def create_batch(library: ID, body: BatchCreateInput, ctx: Current) -> dic
     sources = tuple(BatchSource.from_payload(entry.model_dump()) for entry in body.entries)
     plan = build_batch_plan(access.user.tenant_id, library, sources)
     await _require_visible_plan(access, library, plan, write=True)
-    batch = uuid4()
-    item_states = {entry.idempotency_key: "pending" for entry in plan.entries}
-    record = BatchRecord(batch=batch, plan=plan, item_states=item_states, state="planned")
-    async with access.db.transaction():
-        await access.db.execute(
-            """
-            INSERT INTO knowledge_batch(
-                batch,tenant,library,state,plan,item_states,cancel_requested,unknown_remote_writes
-            ) VALUES (%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s,%s)""",
-            (
-                batch,
-                access.user.tenant_id,
-                library,
-                record.state,
-                json.dumps(record.plan.to_payload(), ensure_ascii=False),
-                json.dumps(dict(record.item_states), ensure_ascii=False),
-                record.cancel_requested,
-                record.unknown_remote_writes,
-            ),
-        )
+    record = await BatchStore(access.db, access.user.tenant_id, library).create(plan)
     return record.to_payload()
 
 
@@ -959,17 +894,7 @@ async def list_batches(
 ) -> dict[str, object]:
     access = ctx.access
     await _require_batch_access(access, library, write=False)
-    rows = await (
-        await access.db.execute(
-            """
-            SELECT batch,state,plan,item_states,cancel_requested,unknown_remote_writes,created_at,updated_at
-            FROM knowledge_batch
-            WHERE tenant=%s AND library=%s
-            ORDER BY updated_at DESC,batch DESC LIMIT %s""",
-            (access.user.tenant_id, library, limit),
-        )
-    ).fetchall()
-    records = [_batch_record_from_row(row, tenant=access.user.tenant_id, library=library) for row in rows]
+    records = await BatchStore(access.db, access.user.tenant_id, library).recent(limit)
     visible = await _visible_batch_items(access, library, [record.plan for record in records])
     await _require_batch_access(access, library, write=False)
     # State keys and paths refer to the full plan. Never return a partial record.
@@ -991,7 +916,7 @@ async def list_batches(
 async def get_batch(library: ID, batch: UUID, ctx: Current) -> dict[str, object]:
     access = ctx.access
     await _require_batch_access(access, library, write=False)
-    record = await _get_batch(access, library, batch)
+    record = await BatchStore(access.db, access.user.tenant_id, library).get(batch)
     await _require_visible_plan(access, library, record.plan, write=False)
     return record.to_payload()
 
@@ -1008,50 +933,13 @@ async def get_batch(library: ID, batch: UUID, ctx: Current) -> dict[str, object]
 async def cancel_batch(library: ID, batch: UUID, ctx: Current) -> dict[str, object]:
     access = ctx.access
     await _require_batch_access(access, library, write=True)
-    plan = (await _get_batch(access, library, batch)).plan
-    await _require_visible_plan(access, library, plan, write=True)
-    async with access.db.transaction():
-        record = await _get_batch(access, library, batch, for_update=True)
-        if record.plan != plan:
-            raise PermissionError("batch plan changed")
-        if record.state in {"succeeded", "partial_failed", "failed", "canceled"}:
-            raise Conflict("batch is already terminal")
-        states = {
-            key: ("canceled" if value == "pending" else value)
-            for key, value in record.item_states.items()
-        }
-        unknown_remote_writes = record.unknown_remote_writes or any(value == "building" for value in states.values())
-        state = aggregate_batch_state(
-            tuple(states.values()),
-            started=True,
-            cancel_requested=True,
-            unknown_remote_writes=unknown_remote_writes,
-        )
-        updated = BatchRecord(
-            batch=record.batch,
-            plan=record.plan,
-            item_states=states,
-            state=state,
-            cancel_requested=True,
-            unknown_remote_writes=unknown_remote_writes,
-            created_at=record.created_at,
-            updated_at=record.updated_at,
-        )
-        await access.db.execute(
-            """
-            UPDATE knowledge_batch
-            SET state=%s,item_states=%s::jsonb,cancel_requested=%s,unknown_remote_writes=%s,updated_at=now()
-            WHERE tenant=%s AND library=%s AND batch=%s""",
-            (
-                updated.state,
-                json.dumps(dict(updated.item_states), ensure_ascii=False),
-                updated.cancel_requested,
-                updated.unknown_remote_writes,
-                access.user.tenant_id,
-                library,
-                batch,
-            ),
-        )
+    store = BatchStore(access.db, access.user.tenant_id, library)
+    record = await store.get(batch)
+    await _require_visible_plan(access, library, record.plan, write=True)
+    try:
+        updated = await store.cancel(record)
+    except BatchWorkerConflict as exc:
+        raise Conflict("batch is already terminal") from exc
     return updated.to_payload()
 
 
