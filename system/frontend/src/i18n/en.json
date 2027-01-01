@@ -1411,6 +1411,8 @@
         "failed": "The outcome is unconfirmed. Refresh to check; an issuance may be retried with its original command. Do not assume access was granted.",
         "retry": "Retry original command",
         "partialFailure": "Some Grants were not issued; review each outcome. Existing Grants are not duplicated. Only unconfirmed original commands can be retried. To change validity, explicitly withdraw the current relation and obtain approval again.",
+        "alreadyIssued": "This data item already has a valid Grant, so it was not issued again. Manage it under Current Grants; withdraw the existing relation before changing validity.",
+        "createdWithExisting": "Issued {issued} item(s); {existing} item(s) already had valid Grants and were not duplicated. Check Current Grants.",
         "confirmBody": "Grant {recipient} {action} access to {target}. Validity: {expiry}. This is not a management delegation and does not grant export or write access.",
         "confirmWhole": "{target}: access covers the DataItem and its current and future constituent members. Independent DataItems and external references require their own authorization.",
         "confirmComposition": "Complete file composition of {target}: {files}. Authorization covers the whole DataItem, not separate texture or directory permissions.",

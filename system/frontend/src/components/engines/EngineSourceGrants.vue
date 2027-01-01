@@ -45,7 +45,7 @@
       <el-table v-if="outcomes.length" :data="outcomes" data-testid="source-grant-outcomes">
         <el-table-column :label="t('system.engine.dataAuthorization.target')"><template #default="{ row }">{{ row.targetLabel }}</template></el-table-column>
         <el-table-column :label="t('system.engine.sourceGrants.action')"><template #default="{ row }">{{ actionLabel(row.action) }}</template></el-table-column>
-        <el-table-column :label="t('system.engine.sourceGrants.state')"><template #default="{ row }">{{ row.done ? t(row.recovered ? 'system.engine.sourceGrants.historyRecovered' : 'system.engine.sourceGrants.created') : row.error }}</template></el-table-column>
+        <el-table-column :label="t('system.engine.sourceGrants.state')"><template #default="{ row }">{{ row.done ? t(row.recovered ? 'system.engine.sourceGrants.historyRecovered' : 'system.engine.sourceGrants.created') : row.terminal ? t('system.engine.sourceGrants.alreadyIssued') : row.error }}</template></el-table-column>
         <el-table-column :label="t('system.engine.sourceGrants.command')" prop="requestID" show-overflow-tooltip />
       </el-table>
       <div><el-button :disabled="saving" @click="closeGrant">{{ t('common.cancel') }}</el-button><el-button type="primary" data-testid="source-grant-confirm" :loading="saving" :disabled="!canCreate || !canReadCandidates || (!attempt && (!targetReady || (tableForm && !choices.length)))" @click="create">{{ t(attempt ? 'system.engine.sourceGrants.retry' : 'system.engine.sourceGrants.create') }}</el-button></div>
@@ -402,8 +402,16 @@ async function create() {
       outcomes.value = [...outcomes.value.filter(row => row.requestID !== command.requestID), outcome]
       if (!canCreate.value || (tableBatch && !canApprove.value)) return
     }
-    if (outcomes.value.every(row => row.done)) {
-      success.value = t(recovering ? 'system.engine.sourceGrants.historyRecovered' : 'system.engine.sourceGrants.created')
+    const pending = outcomes.value.filter(row => !row.done && !row.terminal)
+    const terminal = outcomes.value.filter(row => row.terminal)
+    if (!pending.length) {
+      if (!terminal.length) {
+        success.value = t(recovering ? 'system.engine.sourceGrants.historyRecovered' : 'system.engine.sourceGrants.created')
+      } else if (!outcomes.value.some(row => row.done)) {
+        success.value = t('system.engine.sourceGrants.alreadyIssued')
+      } else {
+        success.value = t('system.engine.sourceGrants.createdWithExisting', { issued: outcomes.value.filter(row => row.done).length, existing: terminal.length })
+      }
       // Locate only this batch's recipient; keep list filtering server-side.
       filterDraft.recipientType = first.recipientType
       filterDraft.recipientID = first.recipientID
