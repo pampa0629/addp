@@ -18,6 +18,10 @@
 
 重启不是简写的 `stop + start`：标准入口必须保留 Swagger 预检、停止失败边界、锁和进程复核。脚本只操作当前工作区及其登记的项目，不接管其他会话或生产容器。
 
+本机单独重启运行中的 System 时，`restart.sh -system` 在停止前确认核心 Infra、端口、数据库配置与 Swagger。日志启动器和后端按启动入口的 Go 环境与指纹预构建，候选文件在停止成功后发布。启动仍复核指纹、按原流程准备数据库并等待 ready。
+
+只换载运行中的 System 或 Asset 后端时，使用 `bash scripts/dev/restart.sh --backend system` 或 `--backend asset`。此入口要求现有端口表完整，资产模块另需 System 已就绪。在同一生命周期锁内，先核对 PostgreSQL 归属、映射和库名，再以候选程序的 `check-database` 和运行账号只读检查模块及 Common 版本。System 同时校验迁移历史。预检失败保留旧服务，版本不符须另行完成正式迁移。通过后只向已核实的后端 PID 发送 TERM，复用端口表，保留前端、Worker 和其他服务。该入口不执行安装、授权或基础设施更新。停止到新实例 ready 之间仍可能短暂不可用，不适用于首次部署、迁移、共享依赖或多模块变更。
+
 ### 模块迁移与 Worker 顺序
 
 依赖迁移、Swagger 生成、Go 编译和服务启动分阶段进行。迁移失败时停在已落库阶段并保留恢复入口，不能用代码版本掩盖 schema 状态。Meta、Transfer、Quality Worker 只有在后端和依赖版本确认后才启动；Worker 日志和进程身份必须可回溯。

@@ -34,8 +34,18 @@ func main() {
 			log.Fatalf("Failed to load config: %v", err)
 		}
 
+		if len(os.Args) == 2 && os.Args[1] == "check-database" {
+			db, err := bootstrap.OpenPlatformRuntime(cfg.PlatformDatabase(), "asset", &gorm.Config{})
+			if err != nil {
+				log.Fatal(err)
+			}
+			if err := app.CheckDatabaseVersion(db); err != nil {
+				log.Fatal(err)
+			}
+			return
+		}
 		if len(os.Args) != 2 || os.Args[1] != "prepare-database" {
-			fmt.Fprintln(os.Stderr, "expected prepare-database")
+			fmt.Fprintln(os.Stderr, "expected prepare-database or check-database")
 			os.Exit(2)
 		}
 		db, err := bootstrap.OpenPlatformInstallation(cfg.PlatformDatabase(), "asset")
