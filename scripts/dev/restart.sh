@@ -250,7 +250,10 @@ fi
 if [[ "${ADDP_ONLINE_HOST:-0}" != 1 ]]; then
   source "${SCRIPT_DIR}/platform-database.sh"
   addp_dev_select_database || exit 1
-  addp_require_dev_database_runtime || exit 1
+  database_scope=scoped
+  if [[ "$RESTART_ALL" == true ]]; then database_scope=all; fi
+  if [[ "$backend_only" == true ]]; then database_scope=exact; fi
+  addp_require_dev_database_runtime "$database_scope" "${RESTART_MODULES[@]}" || exit 1
 fi
 
 echo "📦 构建计划: 同步 Swagger，按完整构建指纹复用或编译产物"
@@ -344,7 +347,11 @@ stop_with_backend_preflight() (
       return 1
     fi
     addp_dev_database_container >/dev/null || return 1
-    if ! python3 scripts/utils/run-with-timeout.py --timeout 30 -- "$binary" check-database; then
+    local verify=("$binary" check-database)
+    if [[ -n "${ADDP_DATABASE_RUNTIME_MODULES:-}" ]]; then
+      verify=(python3 scripts/infra/module-database.py verify "$ROOT_DIR" "$module" "$binary")
+    fi
+    if ! python3 scripts/utils/run-with-timeout.py --timeout 30 -- "${verify[@]}"; then
       echo "❌ $module 运行账号或数据库版本预检失败，尚未停止服务。请核对部署迁移。" >&2
       return 1
     fi

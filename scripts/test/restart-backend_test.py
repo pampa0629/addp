@@ -22,6 +22,7 @@ class BackendReloadTest(unittest.TestCase):
         for name in ("restart.sh", "stop.sh", "ports.sh", "lifecycle-lock.sh", "worker-units.sh",
                      "node-dependencies.sh", "build-identity.sh", "process-metrics-launch.py", "jupyter-env.sh"):
             shutil.copy2(ROOT / "scripts/dev" / name, dev / name)
+        shutil.copy2(ROOT / "scripts/infra/module-database.py", root / "scripts/infra")
         utils = root / "scripts/utils"
         shutil.copy2(ROOT / "scripts/utils/private-state.py", utils)
         shutil.copy2(ROOT / "scripts/utils/run-with-timeout.py", utils)
@@ -41,6 +42,10 @@ addp_infra_read_actual_ports() { [[ "$FAIL" != mapping ]]; }
             (root / f"scripts/swagger/{name}.sh").write_text('echo "$*" >> events\n')
         (root / "candidate").write_text("""#!/bin/bash
 echo "candidate $*" >> events
+if [[ "$FAIL" == private ]]; then
+  [[ "$ADDP_DATABASE_RUNTIME_USER" == addp_asset_runtime && "$ADDP_DATABASE_RUNTIME_PASSWORD" == fixture_private_database_password_123 ]] || exit 2
+  [[ -z "$POSTGRES_USER$ADDP_DATABASE_DEPLOY_PASSWORD$KNOWLEDGE_DSN$PGPASSWORD$ADDP_INFRA_PG_CONFIG_PASSWORD" ]] || exit 2
+fi
 [[ "$1" == check-database && "$FAIL" != database ]]
 """)
         (root / "candidate").chmod(0o755)
@@ -120,10 +125,14 @@ docker() { echo unexpected-docker >> events; return 1; }
         env = dict(PATH=os.environ["PATH"], BASH_ENV=str(root / "mocks"), TARGET=module,
                    MEILISEARCH_PORT="17700", SERVICE_HOST="localhost", EXPECTED=module.upper(),
                    ADDP_DATABASE_RUNTIME_USER="fixture", ADDP_DATABASE_RUNTIME_PASSWORD="fixture", FAIL=failure)
+        if failure in ("private", "private-invalid"):
+            env.update(ADDP_DATABASE_RUNTIME_MODULES="asset,transfer", POSTGRES_USER="bootstrap",
+                       ADDP_DATABASE_DEPLOY_PASSWORD="bootstrap-password", KNOWLEDGE_DSN="fixture-dsn",
+                       PGPASSWORD="bootstrap-password", ADDP_INFRA_PG_CONFIG_PASSWORD="system-only")
         args = [f"-{module}"] if ordinary else ["--backend", module]
         result = subprocess.run(["bash", "scripts/dev/restart.sh", *args], env=env,
                                 cwd=root, capture_output=True, text=True, timeout=15)
-        success = failure in ("", "cached")
+        success = failure in ("", "cached", "private")
         log = events.read_text().splitlines()
         self.assertEqual(result.returncode == 0, success, (result.stdout, result.stderr, log))
         if not ordinary:
@@ -132,7 +141,7 @@ docker() { echo unexpected-docker >> events; return 1; }
         self.assertFalse((root / ".dev-state/lifecycle.lock").exists())
         self.assertEqual(frontend.read_text(), "910002")
         if success:
-            expected = [] if failure else ["compile runtime-log", f"compile {module}"]
+            expected = [] if failure == "cached" else ["compile runtime-log", f"compile {module}"]
             self.assertEqual(log[2:], expected + ["candidate check-database", "signal -TERM 910001",
                                                  f"start {module}"])
         else:
@@ -150,6 +159,17 @@ docker() { echo unexpected-docker >> events; return 1; }
 
     def test_ordinary_system_compile_failure_preserves_service(self):
         self.run_case("system", "system", ordinary=True)
+
+    def test_private_login_checked_before_stop_and_in_candidate(self):
+        self.run_case("asset", "private-invalid")
+        directory = self.root / ".dev-state/database-runtime"
+        directory.mkdir(mode=0o700)
+        path = directory / "asset.env"
+        path.write_text("ADDP_DATABASE_RUNTIME_USER=addp_asset_runtime\nADDP_DATABASE_RUNTIME_PASSWORD=fixture_private_database_password_123\n")
+        path.chmod(0o644)
+        self.run_case("asset", "private-invalid")
+        path.chmod(0o600)
+        self.run_case("asset", "private")
 
     def test_asset(self):
         self.run_case("asset")

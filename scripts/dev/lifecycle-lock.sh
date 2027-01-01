@@ -3,6 +3,10 @@
 
 # 普通源码启动复用已经安装的平台库。先检查部署交付，尤其在 restart 停服务前。
 addp_require_dev_database_runtime() {
+  if [[ -n "${ADDP_DATABASE_RUNTIME_MODULES:-}" ]]; then
+    python3 "$ROOT_DIR/scripts/infra/module-database.py" check "$ROOT_DIR" "$@"
+    return $?
+  fi
   if [[ -z "${ADDP_DATABASE_RUNTIME_USER:-}" || -z "${ADDP_DATABASE_RUNTIME_PASSWORD:-}" ]]; then
     echo '缺少平台数据库运行凭据。请在根 .env 配置 ADDP_DATABASE_RUNTIME_USER 和 ADDP_DATABASE_RUNTIME_PASSWORD。' >&2
     echo '已有开发库须先核对运行账号与 System、Common、Meta、Gateway 版本。见 docs/guide/addp部署和开发步骤.md 的“开发模式”。' >&2
@@ -87,6 +91,9 @@ addp_clear_fixture_inputs() {
 # Only in the selected runtime subshell. Keep values as non-exported shell
 # variables until the service exec. Never pass them as command arguments.
 addp_prepare_python_environment() {
+  export -n POSTGRES_USER POSTGRES_PASSWORD ADDP_DATABASE_RUNTIME_USER ADDP_DATABASE_RUNTIME_PASSWORD \
+    ADDP_DATABASE_DEPLOY_USER ADDP_DATABASE_DEPLOY_PASSWORD KNOWLEDGE_DSN ADDP_INFRA_PG_CONFIG_PASSWORD \
+    ADDP_DATABASE_BOOTSTRAP_USER ADDP_DATABASE_BOOTSTRAP_PASSWORD PGUSER PGPASSWORD PGPASSFILE MYSQL_PWD MYSQL_ROOT_PASSWORD || return 1
   local key restore_case=0
   if ! shopt -q nocasematch; then
     shopt -s nocasematch
