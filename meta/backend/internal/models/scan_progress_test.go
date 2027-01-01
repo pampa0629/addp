@@ -50,3 +50,28 @@ func TestAttributeRangeProgressProjectionRejectsNegativeCounters(t *testing.T) {
 		raw[key] = previous
 	}
 }
+
+func TestGitChangeProjectionRequiresFinalProgress(t *testing.T) {
+	for _, progress := range []ScanProgress{
+		{Phase: "processing", GitChanges: &GitFileChanges{Added: 1}},
+		{Phase: "finalizing", ItemsCompleted: 1, ItemsFailed: 1, GitChanges: &GitFileChanges{Added: 1}},
+		{Phase: "finalizing", GitChanges: &GitFileChanges{Deleted: -1}},
+	} {
+		got := ObserveScanProgress(commonModels.JSONMap{"scan_progress": progress})
+		if got == nil || got.GitChanges != nil {
+			t.Fatalf("expected progress without Git summary: %+v", got)
+		}
+	}
+}
+
+func TestGitSummaryOnlyPublishedOnSuccessfulCompletion(t *testing.T) {
+	changes := GitFileChanges{Unchanged: 71}
+	metadata := commonModels.JSONMap{"scan_progress": ScanProgress{Phase: "finalizing", FilesTotalKnown: true, ItemsTotalKnown: true, GitChanges: &changes}}
+	for _, status := range []string{"running", "cancelled", "failed", "timeout", "success"} {
+		response := NewScanExecutionResponse(&commonExecution.TaskExecution{Status: status, Metadata: metadata})
+		p := response.ScanProgress
+		if p == nil || (p.GitChanges != nil) != (status == "success") || (p.GitChanges != nil && *p.GitChanges != changes) {
+			t.Fatalf("status=%s progress=%+v", status, p)
+		}
+	}
+}

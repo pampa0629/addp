@@ -47,10 +47,16 @@ func (g *gitSnapshot) unchanged(ctx context.Context, path plugin.EngineCatalogPa
 	if commonJSON.String(node.Attributes, "storage", "etag") != g.objects[catalogPathKey(path)] {
 		return false, nil
 	}
-	return g.verify(ctx, path, &node)
+	// Count only after every descendant and the parent digest have matched.
+	var count int64
+	match, err := g.verify(ctx, path, &node, &count)
+	if match {
+		g.changes.Unchanged += count
+	}
+	return match, err
 }
 
-func (g *gitSnapshot) verify(ctx context.Context, path plugin.EngineCatalogPath, node *models.MetaNode) (bool, error) {
+func (g *gitSnapshot) verify(ctx context.Context, path plugin.EngineCatalogPath, node *models.MetaNode, count *int64) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -82,10 +88,34 @@ func (g *gitSnapshot) verify(ctx context.Context, path plugin.EngineCatalogPath,
 		if !ok || !catalogPathIsPrefix(path, *p) || len(p.Segments) != len(path.Segments)+1 || p.Segments[len(path.Segments)].Name != dir.Name {
 			return false, nil
 		}
-		if match, err := g.verify(ctx, *p, dir); err != nil || !match {
+		if match, err := g.verify(ctx, *p, dir, count); err != nil || !match {
 			return false, err
 		}
 		children["dir:"+dir.Name] = commonJSON.String(dir.Attributes, "storage", "etag")
 	}
+	*count += int64(len(files))
 	return len(children) == len(files)+len(dirs) && commonJSON.String(node.Attributes, "storage", "git_listing") == gitListingDigest(children), nil
+}
+
+// Depth upgrades and forced reads are work, but need not be content changes.
+// A legacy or individually refreshed item may have a hash without a blob ID.
+func gitFileChange(previous, current *models.MetaItem, blob string) models.GitFileChanges {
+	if previous == nil {
+		return models.GitFileChanges{Added: 1}
+	}
+	before, after := commonJSON.String(previous.Attributes, "storage", "git_blob"), blob
+	if before == "" {
+		before = commonJSON.String(previous.Attributes, "storage", "content_hash")
+		if current == nil || before == "" {
+			return models.GitFileChanges{Uncompared: 1}
+		}
+		after = commonJSON.String(current.Attributes, "storage", "content_hash")
+		if after == "" {
+			return models.GitFileChanges{Uncompared: 1}
+		}
+	}
+	if before == after {
+		return models.GitFileChanges{Unchanged: 1}
+	}
+	return models.GitFileChanges{Modified: 1}
 }

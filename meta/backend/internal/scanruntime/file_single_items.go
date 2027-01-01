@@ -39,13 +39,15 @@ type fileSingleItemScanResult struct {
 	fullName   string
 	persisted  bool
 	extraction scanflow.ExtractionCounts
+	changes    models.GitFileChanges
 	err        error
 }
 
-func (s *FilesystemCatalogRuntime) scanSingleFileItem(input fileSingleItemScanInput) (string, bool, scanflow.ExtractionCounts, error) {
+func (s *FilesystemCatalogRuntime) scanSingleFileItem(input fileSingleItemScanInput) fileSingleItemScanResult {
 	itemName := input.file.Name
 	fullName := metapath.JoinFSPath(input.parentNode.FullName, itemName)
 
+	out := fileSingleItemScanResult{file: input.file, fullName: fullName}
 	existingItem, itemExists, findErr := s.repo.FindItemByFullName(input.tenantID, input.resource.ID, fullName)
 	if findErr != nil {
 		s.log.Warn("查询文件对象失败", "path", input.file.Path, "error", findErr)
@@ -55,13 +57,16 @@ func (s *FilesystemCatalogRuntime) scanSingleFileItem(input fileSingleItemScanIn
 		if ok && existingItem.NodeID == input.parentNode.ID && catalogPathKey(*path) == catalogPathKey(input.file.EngineCatalogPath) &&
 			input.file.GitBlobID != "" && commonJSON.String(existingItem.Attributes, "storage", "git_blob") == input.file.GitBlobID &&
 			(!input.isDeepScan || existingItem.ScannedDepth == models.ScannedDepthDeep) {
-			return fullName, true, scanflow.ExtractionCounts{}, nil
+			out.persisted = true
+			out.changes.Unchanged = 1
+			return out
 		}
 	} else if itemExists && !input.force && !fileItemNeedsScan(existingItem, input.file, input.isDeepScan) {
 		if s.indexer != nil {
 			s.indexer.IndexTechnicalMetadata(input.ctx, input.resource, input.tenantID, input.parentNode, existingItem)
 		}
-		return fullName, true, scanflow.ExtractionCounts{}, findErr
+		out.persisted, out.err = true, findErr
+		return out
 	}
 
 	// Keep authorization wrappers intact. Only a plain pinned Git reader can
@@ -88,9 +93,11 @@ func (s *FilesystemCatalogRuntime) scanSingleFileItem(input fileSingleItemScanIn
 		input.connInfo,
 		input.scanDepth,
 	))
+	out.extraction = result.Extraction
 	if err != nil {
 		s.log.Warn("保存 single 文件对象失败", "path", input.file.Path, "error", err)
-		return fullName, false, result.Extraction, errors.Join(findErr, err)
+		out.err = errors.Join(findErr, err)
+		return out
 	}
 
 	if detected.DataType == datatype.Table && result.Item != nil {
@@ -99,7 +106,11 @@ func (s *FilesystemCatalogRuntime) scanSingleFileItem(input fileSingleItemScanIn
 			s.log.Info("识别到 single 文件表", "path", input.file.Path, "name", itemName, "format", detected.Format, "field_count", len(tableInfo.Fields))
 		}
 	}
-	return fullName, true, result.Extraction, findErr
+	out.persisted, out.err = true, findErr
+	if input.file.GitBlobID != "" {
+		out.changes = gitFileChange(existingItem, result.Item, input.file.GitBlobID)
+	}
+	return out
 }
 
 func fileItemNeedsScan(existing *models.MetaItem, file metaitem.StorageFileRef, isDeepScan bool) bool {

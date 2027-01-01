@@ -78,6 +78,13 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 	failures := &scanflow.FailedTargetCollector{}
 
 	claimedPaths := plan.claimed
+	// Count only actual file removals, including descendants of deleted directories.
+	recordRemoved := func(count int64, err error) error {
+		if snapshot != nil && err == nil {
+			snapshot.changes.Deleted += count
+		}
+		return err
+	}
 	scannedFileFullNames := make(map[string]bool, len(files))
 	for _, file := range files {
 		scannedFileFullNames[metapath.JoinFSPath(parentNode.FullName, file.Name)] = true
@@ -91,13 +98,13 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 		failures.Add(dirPath, err)
 	}
 	if !scanresource.DirectDirectoryRefresh(ctx) {
-		if err := s.repo.SoftDeleteChildNodesByFullNames(ctx, parentNode, ignoredFullNames); err != nil {
+		if err := recordRemoved(s.repo.SoftDeleteChildNodesByFullNames(ctx, parentNode, ignoredFullNames)); err != nil {
 			s.log.Warn("清理系统噪声目录节点失败", "path", dirPath, "node_id", parentNode.ID, "error", err)
 			failures.Add(dirPath, err)
 		}
 	}
 	if !scanresource.DirectDirectoryRefresh(ctx) {
-		if err := s.repo.SoftDeleteChildNodesByFullNames(ctx, parentNode, scannedFileFullNames); err != nil {
+		if err := recordRemoved(s.repo.SoftDeleteChildNodesByFullNames(ctx, parentNode, scannedFileFullNames)); err != nil {
 			s.log.Warn("清理文件路径冲突节点失败", "path", dirPath, "node_id", parentNode.ID, "error", err)
 			failures.Add(dirPath, err)
 		}
@@ -108,7 +115,7 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 		if (!force && (snapshot == nil || gitRefIndex(catalogPath) < 0)) || failures.Err() != nil || ctx.Err() != nil {
 			return
 		}
-		if err := s.repo.SoftDeleteItemsByNodeExceptFullNames(parentNode.ID, scannedItemFullNames); err != nil {
+		if err := recordRemoved(s.repo.SoftDeleteItemsByNodeExceptFullNames(parentNode.ID, scannedItemFullNames)); err != nil {
 			s.log.Warn("标记已消失的文件数据项失败", "path", dirPath, "node_id", parentNode.ID, "error", err)
 			failures.Add(dirPath, err)
 		}
@@ -132,7 +139,7 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 					}
 				}
 			}
-			if err := s.repo.SoftDeleteChildNodesExceptFullNames(ctx, parentNode, scannedSubdirFullNames); err != nil {
+			if err := recordRemoved(s.repo.SoftDeleteChildNodesExceptFullNames(ctx, parentNode, scannedSubdirFullNames)); err != nil {
 				s.log.Warn("清理已消失的子目录节点失败", "path", dirPath, "node_id", parentNode.ID, "error", err)
 				failures.Add(dirPath, err)
 			}
@@ -201,7 +208,7 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 			file.GitBlobID = snapshot.objects[catalogPathKey(file.EngineCatalogPath)]
 		}
 		plan.progress.Operation("saving", file.Path)
-		fullName, persisted, fileExtractionStats, fileErr := s.scanSingleFileItem(fileSingleItemScanInput{
+		result := s.scanSingleFileItem(fileSingleItemScanInput{
 			ctx:           scanCtx,
 			contentReader: contentReader,
 			connInfo:      connInfo,
@@ -217,8 +224,8 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 		// Report completion from the worker so cancellation and progress
 		// observers react as soon as an item finishes. Aggregation below still
 		// follows inventory order for stable reconciliation and failure order.
-		plan.progress.ItemDone(persisted && fileErr == nil)
-		return fileSingleItemScanResult{file: file, fullName: fullName, persisted: persisted, extraction: fileExtractionStats, err: fileErr}
+		plan.progress.ItemDone(result.persisted && result.err == nil)
+		return result
 	})
 	for _, result := range fileResults {
 		if result.file.Path == "" && result.fullName == "" && result.err == nil {
@@ -228,6 +235,12 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 			scannedItemFullNames[result.fullName] = true
 		}
 		if result.persisted {
+			if snapshot != nil {
+				snapshot.changes.Added += result.changes.Added
+				snapshot.changes.Modified += result.changes.Modified
+				snapshot.changes.Unchanged += result.changes.Unchanged
+				snapshot.changes.Uncompared += result.changes.Uncompared
+			}
 			extractionStats = scanflow.MergeExtractionCounts(extractionStats, result.extraction)
 			totalItems++
 		}

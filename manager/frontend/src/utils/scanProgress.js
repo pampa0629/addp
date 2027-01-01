@@ -11,6 +11,18 @@ export function scanProgressView(run, t, now = Date.now()) {
   const indeterminate = !terminal && (!known || snapshot?.items_planned === 0 || ['discovering', 'identifying'].includes(snapshot?.phase))
   const lines = []
   const prefix = 'manager.explorer.scanProgress.'
+  // A verified subtree contributes files to the inventory but no processing work.
+  const changes = snapshot?.git_changes
+  if (success && changes) {
+    const { added, modified, unchanged, uncompared = 0 } = changes
+    const total = added + modified + unchanged + uncompared
+    lines.push(t(prefix + 'gitTotal', { total }), t(prefix + 'gitChanges', changes))
+    if (uncompared) lines.push(t(prefix + 'gitUncompared', { uncompared }))
+    const elapsed = run.execution_time_ms ?? (Date.parse(run.completed_at) - Date.parse(run.started_at))
+    const timing = Number.isFinite(elapsed) && elapsed >= 0
+      ? t(prefix + 'gitElapsed', { seconds: (elapsed / 1000).toFixed(2) }) : ''
+    return { percent, indeterminate, totalKnown: true, lines, timing, title: '', stale: false }
+  }
   if (snapshot) {
     lines.push(t(prefix + (snapshot.files_total_known ? 'filesKnown' : 'files'), {
       files: snapshot.files_discovered, directories: snapshot.directories_discovered

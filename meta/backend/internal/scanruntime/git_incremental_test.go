@@ -37,7 +37,7 @@ func TestGitIncremental(t *testing.T) {
 			t.Cleanup(func() { pool.Close() })
 			repo := metaRepo.NewScanRepository(db)
 			runtime := NewFilesystemCatalogRuntime(db, slog.Default(), repo, nil)
-			var tip, refs, trees, docs, reads atomic.Int32
+			var tip, repositories, refs, trees, docs, reads atomic.Int32
 			var fail, move atomic.Bool
 			oid := func(n int32) string { return strings.Repeat(string('a'+n), 40) }
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -45,6 +45,7 @@ func TestGitIncremental(t *testing.T) {
 				p := strings.TrimPrefix(r.URL.Path, "/api/v4")
 				switch p {
 				case "/user/repos", "/projects":
+					repositories.Add(1)
 					enc.Encode([]any{map[string]any{"id": 7, "full_name": "team/repo", "name": "repo", "owner": map[string]string{"login": "team"}, "path_with_namespace": "team/repo", "path": "repo", "namespace": map[string]string{"full_path": "team"}}})
 					return
 				case "/repos/team/repo/branches", "/projects/7/repository/branches":
@@ -95,6 +96,11 @@ func TestGitIncremental(t *testing.T) {
 					if n == 0 {
 						entries = append(entries, entry("delete.md", "file", oid(3)))
 					}
+					if n == 3 {
+						entries = []any{entry("new.md", "file", oid(2))}
+					} else if n == 4 {
+						entries = []any{}
+					}
 					enc.Encode(entries)
 					return
 				}
@@ -109,18 +115,36 @@ func TestGitIncremental(t *testing.T) {
 			defer srv.Close()
 			engine := &commonModels.Engine{ID: 91, EngineType: "git", Name: "demo", ConnectionInfo: commonModels.ConnectionInfo{"provider": provider, "base_url": srv.URL, "token": "fixture"}}
 			branch := gitplugin.RefPath(91, []string{"team"}, "repo", "branch", "main")
+			var summary *models.GitFileChanges
 			scan := func(depth string, force bool) error {
+				repositories.Store(0)
 				refs.Store(0)
 				trees.Store(0)
 				docs.Store(0)
 				reads.Store(0)
-				_, err := runtime.ScanCatalogPaths(t.Context(), engine, 1, []plugin.EngineCatalogPath{branch}, depth, force, nil)
+				reporter := &recursiveScanReporter{}
+				_, err := runtime.ScanCatalogPaths(t.Context(), engine, 1, []plugin.EngineCatalogPath{branch}, depth, force, reporter)
+				last := reporter.snapshots[len(reporter.snapshots)-1]
+				observed := models.ObserveScanProgress(commonModels.JSONMap{"scan_progress": last})
+				if observed == nil {
+					t.Fatal("missing progress")
+				}
+				summary = observed.GitChanges
+				if err != nil && summary != nil {
+					t.Fatal("published partial changes on failure")
+				}
 				return err
 			}
-			run := func(depth string, force bool) {
+			run := func(depth string, force bool, want models.GitFileChanges) {
 				t.Helper()
 				if err := scan(depth, force); err != nil {
 					t.Fatal(err)
+				}
+				if summary == nil || *summary != want {
+					t.Fatalf("depth=%s force=%t changes=%+v want %+v", depth, force, summary, want)
+				}
+				if repositories.Load() != 1 {
+					t.Errorf("repository list calls per scan = %d, want 1", repositories.Load())
 				}
 			}
 			item := func(name string, exists bool) *models.MetaItem {
@@ -131,12 +155,12 @@ func TestGitIncremental(t *testing.T) {
 				}
 				return v
 			}
-			run("basic", false)
+			run("basic", false, models.GitFileChanges{Added: 3})
 			if reads.Load() != 0 {
 				t.Fatal("basic read content")
 			}
 			move.Store(true)
-			run("deep", false)
+			run("deep", false, models.GitFileChanges{Unchanged: 3})
 			if reads.Load() != 3 {
 				t.Errorf("initial deep scan fetched %d file bodies for 3 files", reads.Load())
 			}
@@ -146,7 +170,7 @@ func TestGitIncremental(t *testing.T) {
 				t.Fatalf("initial deep scan hash=%s ref listings=%d", hash(first), refs.Load())
 			}
 			tip.Store(0)
-			run("deep", false)
+			run("deep", false, models.GitFileChanges{Unchanged: 3})
 			if trees.Load() != 0 || reads.Load() != 0 || refs.Load() != 1 {
 				t.Fatalf("unchanged: trees=%d reads=%d refs=%d", trees.Load(), reads.Load(), refs.Load())
 			}
@@ -157,7 +181,7 @@ func TestGitIncremental(t *testing.T) {
 			}
 			item("delete.md", true)
 			fail.Store(false)
-			run("deep", false)
+			run("deep", false, models.GitFileChanges{Modified: 1, Deleted: 1, Unchanged: 1})
 			changed := item("old.md", true)
 			if changed.ID != first.ID || hash(changed) == hash(first) || docs.Load() != 0 || reads.Load() != 1 {
 				t.Fatalf("same-size edit missed or untouched subtree fetched: docs=%d reads=%d", docs.Load(), reads.Load())
@@ -165,17 +189,17 @@ func TestGitIncremental(t *testing.T) {
 			item("delete.md", false)
 			// A basic scan must not attach the new blob ID to old deep facts.
 			tip.Store(0)
-			run("basic", false)
+			run("basic", false, models.GitFileChanges{Modified: 1, Added: 1, Unchanged: 1})
 			basic := item("old.md", true)
 			if basic.ScannedDepth != models.ScannedDepthBasic || hash(basic) != "" || reads.Load() != 0 {
 				t.Fatalf("stale deep facts after basic rediscovery: depth=%s hash=%s", basic.ScannedDepth, hash(basic))
 			}
-			run("deep", false)
+			run("deep", false, models.GitFileChanges{Unchanged: 3})
 			if hash(item("old.md", true)) != hash(first) || reads.Load() == 0 {
 				t.Fatal("deep upgrade skipped after branch reset")
 			}
 			tip.Store(2)
-			run("deep", false)
+			run("deep", false, models.GitFileChanges{Added: 1, Deleted: 2, Unchanged: 1})
 			item("old.md", false)
 			item("new.md", true)
 			item("doc/note.md", true)
@@ -183,14 +207,28 @@ func TestGitIncremental(t *testing.T) {
 			if err := db.Delete(item("doc/note.md", true)).Error; err != nil {
 				t.Fatal(err)
 			}
-			run("deep", false)
+			run("deep", false, models.GitFileChanges{Added: 1, Unchanged: 1})
 			item("doc/note.md", true)
 			if docs.Load() == 0 || reads.Load() == 0 {
 				t.Fatal("did not restore missing local member")
 			}
-			run("deep", true)
+			run("deep", true, models.GitFileChanges{Unchanged: 2})
 			if docs.Load() == 0 || reads.Load() == 0 {
 				t.Fatal("forced scan reused checkpoint")
+			}
+			tip.Store(3)
+			run("deep", false, models.GitFileChanges{Unchanged: 1, Deleted: 1})
+			item("doc/note.md", false)
+			tip.Store(4)
+			if provider == "github" {
+				// An empty Contents response is ambiguous, not a confirmed removal.
+				if scan("deep", false) == nil {
+					t.Fatal("accepted unavailable GitHub directory")
+				}
+				item("new.md", true)
+			} else {
+				run("deep", false, models.GitFileChanges{Deleted: 1})
+				run("deep", false, models.GitFileChanges{})
 			}
 		})
 	}
@@ -236,5 +274,24 @@ func TestGitFileReaderWindows(t *testing.T) {
 	}
 	if len(base.openedPaths) != 1 {
 		t.Fatalf("opens: %v", base.openedPaths)
+	}
+}
+
+func TestGitFileChangeAfterIndividualRefresh(t *testing.T) {
+	item := func(hash string) *models.MetaItem {
+		return &models.MetaItem{Attributes: models.JSONMap{"storage": map[string]any{"content_hash": hash}}}
+	}
+	for _, tc := range []struct {
+		before, after string
+		want          models.GitFileChanges
+	}{
+		{"a", "a", models.GitFileChanges{Unchanged: 1}},
+		{"a", "b", models.GitFileChanges{Modified: 1}},
+		{"", "b", models.GitFileChanges{Uncompared: 1}},
+		{"a", "", models.GitFileChanges{Uncompared: 1}},
+	} {
+		if got := gitFileChange(item(tc.before), item(tc.after), strings.Repeat("b", 40)); got != tc.want {
+			t.Errorf("before=%q after=%q got %+v want %+v", tc.before, tc.after, got, tc.want)
+		}
 	}
 }
