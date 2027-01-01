@@ -24,9 +24,9 @@ func (r ReservedDocument) Generation() uuid.UUID { return r.generation }
 // document, writing the index or granting authority to publish it.
 func (a Attempt) ReserveDocument(ctx context.Context, db *gorm.DB, item int64) (*ReservedDocument, error) {
 	p := a.Grant.Pending
-	r := ReservedDocument{attempt: a, item: item, generation: uuid.New()}
+	r := ReservedDocument{attempt: a, item: item, generation: reservationID(p, a.Lease.Attempt, item)}
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		_, entry, err := a.lockDocument(ctx, tx, item)
+		config, entry, err := a.lockDocument(ctx, tx, item)
 		if err != nil {
 			return err
 		}
@@ -46,7 +46,22 @@ func (a Attempt) ReserveDocument(ctx context.Context, db *gorm.DB, item int64) (
 		if err := a.checkGeneration(tx, entry, r.generation); err != nil {
 			return err
 		}
-		return execution.UpdateWithLease(ctx, tx, a.Lease, nil)
+		// Checkpoint the exact generation with the insert. An empty slot
+		// distinguishes a crash after item claim but before reservation.
+		job, err := execution.LockActiveLease(ctx, tx, a.Lease)
+		if err != nil {
+			return err
+		}
+		slots, err := reservations(job, p, config)
+		if err != nil {
+			return err
+		}
+		key := r.generation.String()
+		if _, exists := slots[key]; exists {
+			return ErrScope
+		}
+		slots[key] = true
+		return execution.UpdateWithLease(ctx, tx, a.Lease, map[string]any{"metadata": job.Metadata})
 	})
 	if err != nil {
 		return nil, err
