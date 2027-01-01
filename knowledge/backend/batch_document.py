@@ -13,7 +13,9 @@ from access import protect_document_parts
 from batch_authorization import BatchGrant, BatchLease, _manifest, _unique, access_batch_document
 from batch_worker import BatchClaim, BatchWorkerConflict
 from flow import Document, parse_index_parts
+from index_delivery import Delivery
 from protection import ProjectionStore
+from search import IndexTaskFailed, SearchIndex
 
 
 _INPUT_LIMIT = 512 * 1024 + 1024
@@ -30,17 +32,23 @@ class PreparedDocument:
     protection_binding: dict | None = field(repr=False)
 
 
-def _decode(raw: bytes, claim: BatchClaim):
+def _decode(raw: bytes, claim: BatchClaim, *, reserved: bool):
     # Only the executor supplies this pipe. It has already validated the complete
     # config with Common. Compare to the owner's claim before using credentials.
     try:
         if not 0 < len(raw) <= _INPUT_LIMIT:
             raise ValueError
         data = json.loads(raw.decode(), object_pairs_hook=_unique)
-        if not isinstance(data, dict) or set(data) != {
+        fields = {
             "execution_id", "attempt", "lease_token", "tenant_id", "membership_id", "authorization_id",
             "expires_at", "config_digest", "item_id", "config",
-        }:
+        }
+        if reserved:
+            fields.add("generation")
+        if not isinstance(data, dict) or set(data) != fields:
+            raise ValueError
+        generation = UUID(data["generation"]) if reserved else None
+        if reserved and (not generation.int or str(generation) != data["generation"]):
             raise ValueError
         if (type(data["attempt"]) is not int or data["attempt"] != 1
                 or type(data["item_id"]) is not int or type(data["tenant_id"]) is not int):
@@ -65,16 +73,17 @@ def _decode(raw: bytes, claim: BatchClaim):
             raise ValueError
     except (AttributeError, KeyError, TypeError, ValueError, StopIteration, RecursionError):
         raise PermissionError("invalid leased document input") from None
-    return grant, lease, config, entry
+    return grant, lease, config, entry, generation
 
 
 async def prepare_batch_document(
     raw: bytes, claim: BatchClaim, *, db, origin, tokens, require_current, parser, protection: ProjectionStore,
+    index: SearchIndex | None = None,
 ) -> PreparedDocument:
     """Read once through System. Check without opening bytes at parser boundaries,
     then verify the actual version again before returning protected parts.
     """
-    grant, lease, config, entry = _decode(raw, claim)
+    grant, lease, config, entry, generation = _decode(raw, claim, reserved=index is not None)
     doc = Document(grant.tenant, claim.record.library, entry["engine_id"], entry["item_id"])
     if protection is None or type(protection.enabled) is not bool or protection.db is not db:
         raise PermissionError("missing protection configuration")
@@ -115,16 +124,48 @@ async def prepare_batch_document(
     parts = await parse_index_parts(
         parser, doc, entry["format"], source, entry["source_digest"], check, protect if protection.enabled else None,
     )
-    if protection.enabled:
-        await protection.sync(doc.tenant)
-    await consume("verify")
-    if protection.enabled:
-        await protection.lock_current(doc.tenant, binding)
+
+    async def verify():
+        if protection.enabled:
+            await protection.sync(doc.tenant)
+        await consume("verify")
+        if protection.enabled:
+            await protection.lock_current(doc.tenant, binding)
+
+    await verify()
+    if index is not None:
+        # Only the generation inside the parent's authenticated pipe frame
+        # may be staged. The delivery PK prevents a second writer.
+        delivery = Delivery(db, index, generation, "write")
+        if not await delivery.reserve(doc):
+            raise BatchWorkerConflict("batch generation not writable")
+        dispatched = False
+        try:
+            # Registration may have waited on the unique key. Recheck after it.
+            await check()
+            if protection.enabled:
+                await protection.sync(doc.tenant)
+                await protection.lock_current(doc.tenant, binding)
+            await require_current(claim, lease, grant)
+            dispatched = True
+            try:
+                await index.write(doc, generation, parts, None, submitted=delivery.submitted)
+            except IndexTaskFailed:
+                dispatched = False
+                raise
+            # A successful write is still hidden until the owner commits.
+            await verify()
+        except BaseException:
+            # Even a successful task needs confirmed removal after a denied
+            # publication. Leave its receipt and writer fence for reconciliation.
+            await delivery.reject(doc, unresolved=dispatched)
+            raise
     return PreparedDocument(doc, entry["format"], entry["source_digest"], parts, binding)
 
 
 async def prepare_from_executor(
     reader: BinaryIO, writer: BinaryIO, claim: BatchClaim, *, db, origin, tokens, parser, protection: ProjectionStore,
+    index: SearchIndex | None = None,
 ) -> PreparedDocument:
     """Single-item child side of Attempt.GuardDocument. The parent owns the
     lifetime of the private pipes and closes them if the execution stops.
@@ -152,5 +193,5 @@ async def prepare_from_executor(
 
     return await prepare_batch_document(
         raw, claim, db=db, origin=origin, tokens=tokens, require_current=require_current,
-        parser=parser, protection=protection,
+        parser=parser, protection=protection, index=index,
     )

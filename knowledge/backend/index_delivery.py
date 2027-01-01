@@ -29,6 +29,15 @@ class Delivery:
         )
         return row.rowcount == 1
 
+    async def reject(self, doc, *, unresolved):
+        """Only the elected writer may abandon its own unpublished version."""
+        await self.db.execute(
+            "UPDATE pdf_generation SET state=CASE WHEN state='building' THEN 'failed' ELSE state END, "
+            "writer_open=%s,failure_code=%s "
+            f"WHERE {_SCOPE} AND generation=%s AND writer_open AND state IN ('building','retired','failed')",
+            (unresolved, "index_write_unknown" if unresolved else "publication_failed", *doc.key, self.generation),
+        )
+
     async def submitted(self, uid, stamp):
         row = await self.db.execute(
             "UPDATE knowledge_index_delivery SET task_uid=%s,enqueued_at=%s "

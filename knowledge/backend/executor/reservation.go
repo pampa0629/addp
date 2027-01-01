@@ -97,7 +97,7 @@ func (a Attempt) checkGeneration(tx *gorm.DB, entry *execution.KnowledgeDocument
 	var matches bool
 	err := tx.Raw(`WITH writers AS (
 		SELECT generation=? AND state='building' AND writer_open
-			AND digest=? AND source_format=? AND profile='' AND model_version IS NULL
+			AND digest=? AND source_format=? AND git_blob IS NULL AND profile='' AND model_version IS NULL
 			AND deployment IS NULL AND parts IS NULL AND failure_code IS NULL AS matched
 		FROM pdf_generation WHERE tenant=? AND library=? AND engine=? AND item=?
 		AND (writer_open OR state IN ('building','active')) FOR SHARE)

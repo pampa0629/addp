@@ -25,6 +25,7 @@ type documentInput struct {
 	ExpiresAt     time.Time                 `json:"expires_at"`
 	Digest        string                    `json:"config_digest"`
 	Item          int64                     `json:"item_id"`
+	Generation    string                    `json:"generation,omitempty"`
 	Config        *execution.KnowledgeBatch `json:"config"`
 }
 
@@ -56,6 +57,9 @@ func (a Attempt) documentScope(ctx context.Context, db *gorm.DB, item int64, res
 		input = documentInput{Execution: p.ID, Attempt: a.Lease.Attempt, Token: a.Lease.Token,
 			Tenant: p.Actor.Tenant, Membership: p.Actor.Membership, Authorization: a.Grant.AuthorizationID,
 			ExpiresAt: a.Grant.ExpiresAt.UTC(), Digest: p.Digest, Item: item, Config: config}
+		if reserved != uuid.Nil {
+			input.Generation = reserved.String()
+		}
 		return nil
 	})
 	if err != nil {

@@ -118,7 +118,7 @@ func TestReservedIdentity(t *testing.T) {
 	for _, mutation := range []string{
 		"generation='" + uuid.NewString() + "'", "state='retired'", "state='active'", "writer_open=false",
 		"source_format='markdown'", "digest='other'", "engine=5", "item=911", "profile='other'",
-		"model_version=1", "deployment='model'", "parts='[]'", "failure_code='failed'",
+		"git_blob=repeat('a',40)", "model_version=1", "deployment='model'", "parts='[]'", "failure_code='failed'",
 	} {
 		tx := db.Begin()
 		must(t, tx.Error)

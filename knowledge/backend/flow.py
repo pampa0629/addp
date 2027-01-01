@@ -439,11 +439,7 @@ class Knowledge:
             if write_pending:
                 # Neither a broken HTTP exchange nor cancellation proves the
                 # remote task has stopped. Keep its durable writer barrier.
-                await self.db.execute(
-                    "UPDATE pdf_generation SET state=CASE WHEN state='building' THEN 'failed' ELSE state END, "
-                    "failure_code='index_write_unknown' WHERE generation=%s AND writer_open",
-                    (generation,),
-                )
+                await delivery.reject(doc, unresolved=True)
             else:
                 await self.db.execute(
                     "UPDATE pdf_generation SET writer_open=false, "
