@@ -1,6 +1,7 @@
 <template>
   <el-button text :icon="List" @click="open">{{ t('knowledge.imports.title') }}</el-button>
-  <el-dialog v-model="visible" destroy-on-close :title="t('knowledge.imports.title')" width="min(780px, 94vw)"
+  <el-dialog v-model="visible" class="addp-dialog" destroy-on-close :title="t('knowledge.imports.title')"
+             width="min(780px, calc(100vw - 24px))"
              :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving" @close="reset">
     <div class="toolbar">
       <el-button v-if="detail" text :disabled="busy" @click="load()">{{ t('knowledge.imports.back') }}</el-button>
@@ -17,8 +18,16 @@
       </div>
       <el-alert v-if="detail.unknown_remote_writes" :title="t('knowledge.imports.unsettled')" type="warning" :closable="false" />
       <el-alert v-if="detail.cancel_requested && detail.state === 'running'" :title="t('knowledge.imports.stopping')" type="info" :closable="false" />
-      <ul>
-        <li v-for="entry in detail.plan.entries" :key="entry.idempotency_key">
+      <div class="filters" role="group" :aria-label="t('knowledge.imports.filter')">
+        <el-button v-for="filter in filters" :key="filter.status" size="small"
+                   :type="selected === filter.status ? 'primary' : 'default'"
+                   :aria-pressed="selected === filter.status" :disabled="confirming"
+                   @click="selected = filter.status">
+          {{ t('knowledge.imports.count', { status: t(filter.label), count: filter.count }) }}
+        </el-button>
+      </div>
+      <ul :key="selected">
+        <li v-for="entry in entries" :key="entry.idempotency_key">
           <span>{{ entry.relative_path }}</span>
           <el-tag :type="tone(detail.item_states[entry.idempotency_key])">
             {{ t('knowledge.imports.' + detail.item_states[entry.idempotency_key]) }}
@@ -31,7 +40,7 @@
           <el-button @click="confirming = false">{{ t('knowledge.imports.keep') }}</el-button>
           <el-button type="danger" @click="load(detail.batch, true)">{{ t('knowledge.imports.confirm') }}</el-button>
         </template>
-        <el-button v-else plain type="danger" @click="confirming = true">{{ t('knowledge.imports.cancel') }}</el-button>
+        <el-button v-else plain type="danger" @click="confirmCancel">{{ t('knowledge.imports.cancel') }}</el-button>
       </div>
     </template>
     <ul v-else-if="rows.length">
@@ -62,6 +71,21 @@ const auth = useAuthStore()
 const role = ref('')
 const visible = ref(false), busy = ref(false), confirming = ref(false), saving = ref(false)
 const rows = ref([]), detail = ref(null), error = ref('')
+const selected = ref('')
+const itemStatuses = ['failed', 'building', 'pending', 'succeeded', 'skipped', 'canceled']
+const filters = computed(() => {
+  const states = Object.values(detail.value.item_states)
+  return [
+    { status: '', label: 'knowledge.allStatuses', count: states.length },
+    ...itemStatuses.map(status => ({
+      status, label: 'knowledge.imports.' + status, count: states.filter(value => value === status).length
+    })).filter(option => option.count)
+  ]
+})
+const entries = computed(() => {
+  const { plan, item_states } = detail.value
+  return plan.entries.filter(entry => !selected.value || item_states[entry.idempotency_key] === selected.value)
+})
 const cancelable = record => !record.cancel_requested && ['planned', 'running'].includes(record.state)
 const canCancel = computed(() => props.canEdit && ['owner', 'editor'].includes(role.value) &&
   detail.value && cancelable(detail.value))
@@ -78,8 +102,15 @@ function progress(record) {
   return t('knowledge.batchProgress', { done, total: states.length })
 }
 
+function confirmCancel() {
+  // Cancellation always targets the whole batch, including hidden pending documents.
+  selected.value = ''
+  confirming.value = true
+}
+
 function reset() {
   const ticket = scope.invalidate()
+  selected.value = ''
   role.value = ''
   rows.value = []
   detail.value = null
@@ -95,6 +126,7 @@ function open() {
 
 async function load(id, cancel = false) {
   if (busy.value || (cancel && (!canCancel.value || !confirming.value || id !== detail.value.batch))) return
+  const previous = id && detail.value?.batch === id ? selected.value : ''
   const ticket = reset()
   busy.value = true
   saving.value = cancel
@@ -114,6 +146,7 @@ async function load(id, cancel = false) {
         role.value = currentLibraryRole(members, auth.authContext)
       }
       detail.value = result
+      if (previous && filters.value.some(option => option.status === previous)) selected.value = previous
     } else {
       if (!Array.isArray(result?.data)) throw new Error('invalid_batch_page')
       rows.value = result.data
@@ -132,9 +165,10 @@ onBeforeUnmount(() => scope.dispose())
 </script>
 
 <style scoped>
-.toolbar, .summary, li { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.toolbar, .summary, .filters, li { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .toolbar { justify-content: space-between; margin-bottom: 12px; }
-.summary { margin: 12px 0; }
+.summary, .filters { margin: 12px 0; }
+.filters .el-button { margin: 0; }
 small { overflow-wrap: anywhere; color: var(--addp-text-secondary); }
 ul { list-style: none; padding: 0; max-height: 48vh; overflow-y: auto; }
 li { padding: 10px 0; border-bottom: 1px solid var(--addp-border-color); }

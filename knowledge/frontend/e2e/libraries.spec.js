@@ -1046,18 +1046,49 @@ async function savedBatch(page, edit = false, membership = '23') {
   await expect(dialog.getByText('已处理 0 / 2')).toBeVisible()
   await button(dialog, '查看明细').click()
   await expect(dialog.getByText('目录/手册.pdf')).toBeVisible()
-  return { dialog, requests, state }
+  return { dialog, requests, state, record }
 }
+
+test('saved batch progress filters by state locally and reconciles a fresh snapshot', async ({ page }) => {
+  const { dialog, requests, state, record } = await savedBatch(page)
+  const filters = dialog.getByRole('group', { name: '按文档状态筛选' })
+  await button(filters, '索引构建中（1）').click()
+  await expect(dialog.getByText('目录/草案.md')).toHaveCount(0)
+  await expect(dialog.getByText('目录/手册.pdf')).toBeVisible()
+  expect(requests).toEqual(['GET ?limit=20', 'GET /' + revision])
+
+  record.item_states['8:version'] = 'failed'
+  await button(dialog, '刷新批次').click()
+  await expect(button(filters, '索引构建中（1）')).toHaveAttribute('aria-pressed', 'true')
+  await expect(dialog.getByText('已处理 1 / 2')).toBeVisible()
+  await button(filters, '失败（1）').click()
+  await expect(dialog.getByText('目录/草案.md')).toBeVisible()
+  await expect(dialog.getByText('目录/手册.pdf')).toHaveCount(0)
+  await button(filters, '索引构建中（1）').click()
+  record.item_states['7:version'] = 'succeeded'
+  record.state = 'partial_failed'
+  await button(dialog, '刷新批次').click()
+  await expect(button(filters, '全部状态（2）')).toHaveAttribute('aria-pressed', 'true')
+  await expect(dialog.getByText('部分失败')).toBeVisible()
+  await expect(dialog.getByRole('listitem')).toHaveCount(2)
+  await expect(dialog.getByText('已处理 2 / 2')).toBeVisible()
+  expect(requests).toEqual(['GET ?limit=20', ...Array(3).fill('GET /' + revision)])
+  expect(state.unexpected).toEqual([])
+})
 
 test('saved batch cancellation confirms once and keeps unresolved writes visible', async ({ page }) => {
   const { dialog, requests, state } = await savedBatch(page, true)
+  await button(dialog, '索引构建中（1）').click()
+  await expect(dialog.getByText('目录/草案.md')).toHaveCount(0)
   await button(dialog, '取消批次').click()
+  await expect(dialog.getByText('目录/草案.md')).toBeVisible()
+  await expect(button(dialog, '索引构建中（1）')).toBeDisabled()
   await button(dialog, '保留批次').click()
   expect(requests).toEqual(['GET ?limit=20', 'GET /' + revision])
   await button(dialog, '取消批次').click()
   await button(dialog, '确认取消批次').click()
   await expect(dialog.getByText('已处理 1 / 2')).toBeVisible()
-  await expect(dialog.getByText('索引构建中')).toBeVisible()
+  await expect(dialog.getByText('索引构建中', { exact: true })).toBeVisible()
   await expect(dialog.getByText('已取消', { exact: true })).toBeVisible()
   await expect(dialog.getByText(/已请求取消/)).toBeVisible()
   await expect(dialog.getByText(/索引写入结果尚未核实/)).toBeVisible()
@@ -1069,11 +1100,13 @@ test('saved batch cancellation confirms once and keeps unresolved writes visible
 test('saved batch viewer cannot cancel and permission loss clears all paths', async ({ page }) => {
   const { dialog, state } = await savedBatch(page)
   await expect(button(dialog, '取消批次')).toHaveCount(0)
+  await button(dialog, '待处理（1）').click()
   await page.route('**/batches/' + revision, route => route.fulfill({ status: 403, json: {} }))
   await button(dialog, '刷新批次').click()
   await expect(dialog.getByText(/操作未获授权/)).toBeVisible()
   await expect(dialog.getByText(/目录\//)).toHaveCount(0)
   await expect(dialog.getByText(revision)).toHaveCount(0)
+  await expect(dialog.getByRole('group', { name: '按文档状态筛选' })).toHaveCount(0)
   expect(state.unexpected).toEqual([])
 })
 
