@@ -129,6 +129,11 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
     repository_name = environment.get("GITHUB_REPOSITORY", "")
     head = environment.get("ADDP_CI_HEAD", "")
     before = environment.get("ADDP_CI_BEFORE", "")
+    if environment.get("ADDP_CI_MAIN_BASE") and environment["ADDP_CI_MAIN_BASE"] != before:
+        # Only product-build has its own cumulative plan and checks its exact input set.
+        gates = {name: spec for name, spec in gates.items() if spec[0] == "product-build"}
+        if not gates:
+            return
     if not repository_name or not head or not before:
         return
     parents = subprocess.check_output(["git", "show", "-s", "--format=%P", head], cwd=repository, text=True).split()
@@ -883,6 +888,54 @@ def record_push_coverage(repository: Path, environment: dict[str, str], workflow
                 print(f"ADDP_CI_PUSH_{key.replace('-', '_')}={url}", file=output)
 
 
+def resolve_main_push_base(repository: Path, environment: dict[str, str], workflow: str) -> None:
+    """Carry unfinished main pushes into the next selector, independently per workflow."""
+    if environment.get("GITHUB_EVENT_NAME") != "push" or environment.get("GITHUB_REF") != "refs/heads/main":
+        return
+    before = environment.get("ADDP_CI_BEFORE", "")
+    head = required_environment(environment, "ADDP_CI_HEAD")
+    repo = required_environment(environment, "GITHUB_REPOSITORY")
+    current = required_environment(environment, "GITHUB_RUN_ID")
+    base, source = "0" * 40, "full"
+    reason = "invalid or forced push"
+    if (environment.get("ADDP_CI_FORCED") == "false" and re.fullmatch("[a-f0-9]{40}", before)
+            and before != base and before != head):
+        history = subprocess.check_output(
+            ["git", "rev-list", "--first-parent", head], cwd=repository, text=True,
+        ).splitlines()
+        reason = "before is outside the first-parent chain"
+        if before in history:
+            endpoint = (f"repos/{repo}/actions/workflows/{workflow}/runs"
+                        "?branch=main&event=push&status=success&per_page=100")
+            try:
+                response = subprocess.check_output(["gh", "api", endpoint], text=True, timeout=15)
+                runs = json.loads(response)["workflow_runs"]
+                successes = {
+                    run["head_sha"]: str(int(run["id"])) for run in runs
+                    if run["event"] == "push" and run["head_branch"] == "main"
+                    and run["path"] == f".github/workflows/{workflow}"
+                    and run["head_repository"]["full_name"] == repo
+                    and run["status"] == "completed" and run["conclusion"] == "success"
+                    and str(run["id"]) != current
+                }
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+                reason = f"push history unavailable ({type(error).__name__})"
+            else:
+                reason = "no successful main push ancestor in history"
+                for sha in history[history.index(before):]:
+                    if sha in successes:
+                        base, source = sha, successes[sha]
+                        break
+    if source == "full":
+        print(f"::warning::{workflow}: {reason}. Selecting all gates.")
+    print(f"{workflow}: before={before} base={base} head={head} source_run={source}")
+    with Path(environment["GITHUB_ENV"]).open("a") as output:
+        print(f"ADDP_CI_MAIN_BASE={base}", file=output)
+    with Path(environment["GITHUB_OUTPUT"]).open("a") as output:
+        print(f"base={base}", file=output)
+        print(f"source_run={source}", file=output)
+
+
 def release_schedule_base(
     repository: Path, environment: dict[str, str], workflow: str = "release-and-t2-gates.yml",
 ) -> str:
@@ -1382,9 +1435,9 @@ def frontend_workflow_unchanged(repository: Path, base: str, head: str, *, skip_
     old, new = before.pop("jobs", {}), after.pop("jobs", {})
     scope = "platform-build-scope"
     # A cumulative diff may also contain unrelated selector edits. Only the
-    # two upstream outputs used by the registration guards must stay stable.
+    # upstream outputs used by the registration guards and diff must stay stable.
     changed = changed_platform_outputs(old.get(scope, {}), new.get(scope, {}))
-    if (before != after or changed is None or changed & {"frontend_scope", "image_control"}
+    if (before != after or changed is None or changed & {"frontend_scope", "image_control", "main_base"}
             or old.get("frontend-deterministic") != new.get("frontend-deterministic")
             or old.get("frontend-deterministic", {}).get("needs") != "frontend-ci-registration"):
         return False
@@ -1398,7 +1451,7 @@ def frontend_workflow_unchanged(repository: Path, base: str, head: str, *, skip_
         return False
     if changed and re.search(r"\bneeds\b", json.dumps({
         key: value for key, value in previous.items() if key not in {"if", "needs"}
-    })):
+    }).replace("${{ needs.platform-build-scope.outputs.main_base }}", "")):
         return False
     # Moving the same image-only predicate upstream leaves ordinary PRs
     # and pushes with the exact original event and comparison base.
@@ -2626,7 +2679,7 @@ def runtime_selector_changes(repository: Path, base: str, head: str) -> set[str]
 def release_identity(repository: Path, environment: dict[str, str]) -> list[str]:
     return [str(repository.resolve()), *(environment.get(key, "") for key in (
         "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_REF", "ADDP_CI_EVENT", "ADDP_CI_HEAD",
-        "ADDP_CI_BEFORE", "ADDP_CI_PR_BASE", "ADDP_CI_SCHEDULE_BASE",
+        "ADDP_CI_BEFORE", "ADDP_CI_MAIN_BASE", "ADDP_CI_PR_BASE", "ADDP_CI_SCHEDULE_BASE",
     ))]
 
 
@@ -3579,6 +3632,10 @@ def selection_range(changed_gate, repository: Path, environment: dict[str, str])
             base = changed_gate.pull_request_base(repository, head, environment)
         except changed_gate.MODULE_GATE.ModuleGateError as error:
             raise SelectionError(str(error)) from error
+    elif event == "push" and environment.get("GITHUB_REF") == "refs/heads/main" and environment.get("ADDP_CI_MAIN_BASE"):
+        base = changed_gate.ci_change_base(repository, environment)
+        if not base:
+            return None, "no reliable main push base"
     else:
         base = push_or_parent_base(repository, event, head, environment)
     if base is None:
@@ -4119,6 +4176,7 @@ def parse_args() -> argparse.Namespace:
     operation.add_argument("--module")
     operation.add_argument("--prepare-release-inputs", action="store_true")
     operation.add_argument("--mysql-cases", action="store_true")
+    operation.add_argument("--main-push-base", choices=("platform-ci.yml", "release-and-t2-gates.yml"))
     operation.add_argument("--release-schedule-base", action="store_true")
     operation.add_argument("--platform-schedule-base", action="store_true")
     operation.add_argument("--owner-go-runners", action="store_true")
@@ -4143,6 +4201,9 @@ def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
     try:
+        if args.main_push_base:
+            resolve_main_push_base(repository, dict(os.environ), args.main_push_base)
+            return 0
         if args.prepare_release_inputs:
             prepare_release_inputs(repository, dict(os.environ))
             return 0

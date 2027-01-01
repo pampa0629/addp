@@ -422,7 +422,7 @@ def image_control_only(repository: Path, head: str) -> bool:
             text=True,
         ).strip()
     elif event == "push" and os.environ.get("GITHUB_REF") == "refs/heads/main":
-        base = os.environ.get("ADDP_CI_BEFORE", "")
+        base = os.environ.get("ADDP_CI_MAIN_BASE") or os.environ.get("ADDP_CI_BEFORE", "")
         if not base or base == "0" * 40 or subprocess.run(
             ["git", "merge-base", "--is-ancestor", base, head], cwd=repository, capture_output=True,
         ).returncode:
@@ -1072,7 +1072,8 @@ def platform_pr_gates(workflow: dict, services: list[str]) -> dict[str, tuple[st
             expected_scope = {
                 "id": "geo-scope", "name": "Select GeoPython regression scope",
                 "if": "github.event_name == 'pull_request' || github.event_name == 'push'",
-                "env": IMAGE_CONTROL_STEP["env"],
+                "env": {**IMAGE_CONTROL_STEP["env"],
+                        "ADDP_CI_MAIN_BASE": "${{ needs.platform-build-scope.outputs.main_base }}"},
                 "run": "python3 scripts/test/changed-gate.py --platform-ci",
             }
             if (scope != expected_scope or "github." in json.dumps(dict(job, steps=steps[:1] + steps[2:]))

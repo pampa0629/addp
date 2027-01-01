@@ -35,6 +35,14 @@ if [[ "$event_name" == "pull_request" ]]; then
   diff_base=$(python3 "$(dirname "${BASH_SOURCE[0]}")/../test/changed-gate.py" --ci-pr-base)
 elif [[ "$event_name" == "schedule" ]]; then
   diff_base=$ADDP_CI_SCHEDULE_BASE
+elif [[ "$event_name" == push && "${GITHUB_REF:-}" == refs/heads/main && -n "${ADDP_CI_MAIN_BASE:-}" ]]; then
+  if [[ "$ADDP_CI_MAIN_BASE" == 0000000000000000000000000000000000000000 ]]; then
+    select_gate "no reliable main push base"
+  fi
+  diff_base=$ADDP_CI_MAIN_BASE
+  if [[ "${ADDP_CI_BEFORE:-}" == "$head_revision" ]]; then
+    diff_base=$head_revision  # Image-only selection
+  fi
 elif [[ "$event_name" == "push" && -n "${ADDP_CI_BEFORE:-}" && "$ADDP_CI_BEFORE" != "0000000000000000000000000000000000000000" ]]; then
   diff_base=$ADDP_CI_BEFORE
 elif git rev-parse --verify "$head_revision^" >/dev/null 2>&1; then

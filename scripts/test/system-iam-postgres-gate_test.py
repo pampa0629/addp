@@ -17,6 +17,33 @@ import unittest
 PROCESS_TIMEOUT_SECONDS = 30
 
 
+class DevDatabaseFixtureTest(unittest.TestCase):
+    def test_isolated_workspace_runs_bounded_inventory_and_propagates_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # Exercise the real gate through discovery without starting a database.
+            docker = Path(directory) / "docker"
+            docker.write_text("""#!/bin/bash
+case "$1" in
+  run)
+    while [[ $# -gt 1 && "$1" != --cidfile ]]; do shift; done
+    [[ "$1" == --cidfile ]] || exit 91
+    echo fixture > "$2" ;;
+  exec) echo addp_test ;;
+  ps) echo inventory-error >&2; exit 73 ;;
+  rm) exit 0 ;;
+  *) exit 91 ;;
+esac
+""")
+            docker.chmod(0o755)
+            result = subprocess.run(
+                ["bash", str(Path(__file__).with_name("dev-platform-database-gate.sh"))],
+                env={"PATH": directory + os.pathsep + os.environ["PATH"], "DOCKER_HOST": "unix:///fixture"},
+                capture_output=True, text=True, timeout=PROCESS_TIMEOUT_SECONDS,
+            )
+            self.assertEqual(result.returncode, 73, result.stderr)
+            self.assertIn("inventory-error", result.stderr)
+
+
 class SystemIAMGateLockTest(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
