@@ -65,6 +65,12 @@ type fileEntry struct {
 	Encoding string
 }
 
+type gitBlobResponse struct {
+	Content  string `json:"content"`
+	Encoding string `json:"encoding"`
+	Size     int64  `json:"size"`
+}
+
 func parseConfig(info plugin.ConnectionInfo) (gitConfig, error) {
 	allowed := map[string]struct{}{
 		"provider": {}, "base_url": {}, "token": {}, "account_scope": {}, "repository_allowlist": {},
@@ -444,6 +450,20 @@ func (a *apiClient) getFile(ctx context.Context, repo repository, revision, rela
 		if row.Type != "file" {
 			return fileEntry{}, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorInvalidPath, fmt.Errorf("git target is not a file"))
 		}
+		if strings.EqualFold(strings.TrimSpace(row.Encoding), "none") {
+			if row.SHA == "" {
+				return fileEntry{}, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorUnsupported, fmt.Errorf("git file has no blob SHA for encoding %q", row.Encoding))
+			}
+			blob, err := a.getGitHubBlob(ctx, repo, row.SHA)
+			if err != nil {
+				return fileEntry{}, err
+			}
+			if blob.Size > 0 || row.Size == 0 {
+				row.Size = blob.Size
+			}
+			row.Encoding = blob.Encoding
+			row.Content = blob.Content
+		}
 		return fileEntry{treeEntry: treeEntry{Name: row.Name, Path: row.Path, Type: "file", SHA: row.SHA, Size: row.Size}, Content: row.Content, Encoding: row.Encoding}, nil
 	}
 	response, err := a.request(ctx, http.MethodGet, "/projects/"+url.PathEscape(repo.ID)+"/repository/files/"+escapedFilePath(relative), query, nil)
@@ -462,6 +482,18 @@ func (a *apiClient) getFile(ctx context.Context, repo repository, revision, rela
 		return fileEntry{}, err
 	}
 	return fileEntry{treeEntry: treeEntry{Name: row.FileName, Path: row.FilePath, Type: "file", SHA: row.BlobID, Size: row.Size}, Content: row.Content, Encoding: row.Encoding}, nil
+}
+
+func (a *apiClient) getGitHubBlob(ctx context.Context, repo repository, sha string) (gitBlobResponse, error) {
+	response, err := a.request(ctx, http.MethodGet, "/repos/"+escapedRepository(repo.FullPath)+"/git/blobs/"+url.PathEscape(sha), nil, nil)
+	if err != nil {
+		return gitBlobResponse{}, err
+	}
+	var row gitBlobResponse
+	if err := decodeJSON(response, &row); err != nil {
+		return gitBlobResponse{}, err
+	}
+	return row, nil
 }
 
 func (a *apiClient) listRevisions(ctx context.Context, repo repository, revision, relative string, options plugin.ContentRevisionListOptions) ([]plugin.ContentRevision, error) {
