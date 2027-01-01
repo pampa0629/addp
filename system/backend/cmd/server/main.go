@@ -25,6 +25,13 @@ import (
 // @name Authorization
 // @description Type "Bearer" followed by a space and an ADDP opaque access token.
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "check-database" {
+		if err := app.CheckDatabase(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "prepare-database" {
 		strictHistory := len(os.Args) == 4 && os.Args[2] == "system" && os.Args[3] == "--require-complete-history"
 		if len(os.Args) != 3 && !strictHistory {

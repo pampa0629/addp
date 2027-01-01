@@ -8,6 +8,12 @@ source "${SCRIPT_DIR}/../utils/colors.sh"
 cd "${ROOT_DIR}"
 source "${SCRIPT_DIR}/lifecycle-lock.sh"
 source "${SCRIPT_DIR}/ports.sh"
+backend_only=false
+if [[ "${1:-}" == --backend-only ]]; then
+  addp_validate_backend_reload "$@" || exit 2
+  backend_only=true
+  shift
+fi
 STOP_ALL=true
 STOP_MODULES=()
 for arg in "$@"; do
@@ -54,6 +60,10 @@ if [ "$STOP_ALL" = false ]; then intent_args=(--modules "${STOP_MODULES[@]}"); f
 ) || { echo '无法发布计划停用，尚未停止服务；请修复部署意图目录后重试' >&2; exit 1; }
 
 stop_process_selected() {
+  if [[ "$backend_only" == true ]]; then
+    [[ "$1" == "${STOP_MODULES[0]}" ]]
+    return
+  fi
   [ "$STOP_ALL" = true ] && return 0
   local module
   module=$(addp_dev_process_module "$1")
@@ -266,6 +276,24 @@ stop_services_concurrent() {
     done
   fi
   echo -e "${YELLOW}检查工作区残留监听者...${NC}"
+  if [[ "$backend_only" == true ]]; then
+    # Only the prechecked process may be targeted, never another same-worktree
+    # listener that races to claim its port or a launchd wrapper.
+    local backend="${STOP_MODULES[0]}"
+    pid=$(cat ".dev-pids/$backend.pid") || return 1
+    [[ "$(addp_lifecycle_process_command "$pid")" == "$ROOT_DIR/.dev-bins/addp-$backend" &&
+       " ${all_pids[*]} ${system_pids[*]} " == *" $pid "* ]] || return 1
+    [[ "$pid" == "${ADDP_RELOAD_PID:-}" && -n "${ADDP_RELOAD_START:-}" &&
+       "$(addp_lifecycle_process_start_token "$pid")" == "$ADDP_RELOAD_START" ]] || return 1
+    kill -TERM "$pid" || return 1
+    local count=0
+    while kill -0 "$pid" 2>/dev/null; do
+      (( count < 50 )) || { echo "旧后端未退出，拒绝强制停止" >&2; return 1; }
+      sleep 0.2
+      count=$((count+1))
+    done
+    return 0
+  fi
   collect_workspace_listeners || return 1
   collect_selected_descendants || return 1
 

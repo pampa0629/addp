@@ -9,6 +9,7 @@ show_usage() {
   echo ""
   echo "选项:"
   echo "  --retire-frontend <key> <旧端口> <旧PID> <旧PGID>  仅退出已核实归属的空闲旧 Vite"
+  echo "  --backend <system|asset>  仅换载已运行、库版本一致的单个后端"
   echo "  --frontend <key>  仅重载一个清单前端，例如 --frontend manager，不与其他参数混用"
   echo "  无参数        等同 -all，同步文档并按完整构建指纹增量编译"
   echo "  -all         重启所有模块，按构建输入变化增量编译 Go 和容器运行时"
@@ -55,7 +56,7 @@ show_usage() {
   echo ""
   echo "注意:"
   echo "  - GeoPython Workflow、Math Workflow Engine、Spark 工作流 Engine、PointCloud Workflow Engine、SuperMap Workflow Engine、Jupyter Engine、Copilot 和 Agent 支持局部重启"
-  echo "  - 所有模块统一先停止，再由 start.sh 准备依赖、按需构建并启动"
+  echo "  - 本机单独重启运行中的 System 时，先检查核心 Infra 并预构建，再停止换载"
   echo ""
   echo "示例:"
   echo "  $0                    # 同步文档 + 增量编译 + 重启"
@@ -78,6 +79,12 @@ cd "${ROOT_DIR}"
 source "${SCRIPT_DIR}/lifecycle-lock.sh"
 # Validate before serialization: keepalive stores one argument per line.
 for arg in "$@"; do
+  if [[ "$arg" == --backend* ]]; then
+    if [[ $# != 2 || "$1" != --backend || ( "$2" != system && "$2" != asset ) ]]; then
+      echo "用法: $0 --backend <system|asset>" >&2
+      exit 2
+    fi
+  fi
   if [[ "$arg" == --frontend* || "$arg" == --retire-frontend* ]]; then
     if [[ "$1" == --retire-frontend ]]; then
       if [[ $# != 5 || ! "$2" =~ ^[a-z][a-z0-9-]*$ || ! "$3" =~ ^[1-9][0-9]{0,4}$ ||
@@ -125,11 +132,15 @@ source "${SCRIPT_DIR}/worker-units.sh"
 addp_check_native_cdc_secret_source || exit 1
 addp_clear_fixture_inputs || exit 1
 source "${ROOT_DIR}/scripts/infra/ports.sh"
+core_ports_ready=false
 if addp_infra_ready core; then
-    ADDP_INFRA_PORT_SCOPE=core addp_infra_read_actual_ports
+    ADDP_INFRA_PORT_SCOPE=core addp_infra_read_actual_ports || exit 1
+    core_ports_ready=true
 fi
 source "${SCRIPT_DIR}/ports.sh"
-if [ "${ADDP_ONLINE_HOST:-0}" != 1 ]; then
+if [[ "${1:-}" == --backend ]]; then
+    addp_dev_restore_port_map || exit 1
+elif [ "${ADDP_ONLINE_HOST:-0}" != 1 ]; then
     addp_dev_load_saved_ports
 fi
 export MODEL3D_WORKFLOW_PORT="${MODEL3D_WORKFLOW_PORT:-8101}"
@@ -184,6 +195,17 @@ run_swagger_coverage_check() {
   run_python_preparation bash "${SCRIPT_DIR}/../swagger/check-route-coverage.sh" "$@"
 }
 
+# 保留队列中的原始选择，以下仅复用对应模块的 Swagger 和环境预检。
+backend_only=false
+if [[ "${1:-}" == --backend ]]; then
+  if [[ "${ADDP_ONLINE_HOST:-0}" == 1 || "${ADDP_ONLINE_HOSTED:-0}" == 1 ]]; then
+    echo "--backend 仅用于本机开发环境" >&2
+    exit 2
+  fi
+  backend_only=true
+  set -- "-$2"
+fi
+
 # 解析参数
 RESTART_ALL=false
 RESTART_MODULES=()
@@ -213,7 +235,9 @@ if [ "$RESTART_ALL" = true ] && [ ${#RESTART_MODULES[@]} -gt 0 ]; then
   exit 1
 fi
 
-addp_dev_check_restart_frontends "$RESTART_ALL" "${RESTART_MODULES[@]}" || exit 1
+if [[ "$backend_only" == false ]]; then
+  addp_dev_check_restart_frontends "$RESTART_ALL" "${RESTART_MODULES[@]}" || exit 1
+fi
 
 # 停止任何服务之前核对可选运行时的身份配置。
 addp_select_knowledge_backend "$RESTART_ALL" "${RESTART_MODULES[@]}" >/dev/null || exit 1
@@ -271,10 +295,93 @@ elif [ ${#RESTART_MODULES[@]} -gt 0 ]; then
     run_swagger_coverage_check "${SWAGGER_TARGETS[@]}"
   fi
 fi
-if [ "$RESTART_ALL" = false ]; then
+stop_selected_modules() {
   if ! "${SCRIPT_DIR}/stop.sh" "${STOP_ARGS[@]}"; then
     echo "❌ 停止所选模块失败，已中断重启" >&2
+    return 1
+  fi
+}
+
+# 在生命周期锁内准备候选文件。子 shell 的退出清理不覆盖外层锁的 trap。
+stop_with_backend_preflight() (
+  local module="$1" pid="$2" port_var port token name src target binary stage
+  export PROJECT_ROOT="$ROOT_DIR"
+  source "${SCRIPT_DIR}/build-identity.sh"
+  addp_dev_go_environment
+  port_var="$(echo "$module" | tr '[:lower:]' '[:upper:]')_BACKEND_PORT"
+  port=$(addp_dev_saved_port "$port_var")
+  token=$(addp_lifecycle_process_start_token "$pid")
+  if [[ "$core_ports_ready" != true || -z "$token" || ! "$port" =~ ^[1-9][0-9]{0,4}$ ||
+        "$port" != "${!port_var:-}" ]] || ! addp_dev_owned_listener "$module" "$port"; then
+    echo "❌ 核心 Infra 或 $module 监听归属未确认，尚未停止服务" >&2
+    return 1
+  fi
+
+  mkdir -p .dev-bins/.tmp
+  stage=$(mktemp -d .dev-bins/.tmp/backend-restart.XXXXXX)
+  trap 'rm -rf "$stage"' EXIT
+  for name in runtime-log "$module"; do
+    case "$name" in
+      runtime-log) src=common; target=./cmd/runtime-log ;;
+      *) src="$module/backend"; target=./cmd/server ;;
+    esac
+    binary=".dev-bins/addp-$name"
+    if addp_go_build_is_current "$src" "$binary" "$target"; then
+      continue
+    fi
+    echo "停服前编译 addp-$name"
+    binary="$stage/addp-$name"
+    if ! addp_atomic_go_build "$name" "$src" "$binary" "$target" ||
+       [[ ! -x "$binary" || ! -s "$binary" || ! -s "$binary.fingerprint" ]]; then
+      echo "❌ addp-$name 预构建失败，保留运行中的 $module" >&2
+      return 1
+    fi
+  done
+
+  if [[ "$backend_only" == true ]]; then
+    if [[ "$module" == asset ]] && ! curl -fsS --max-time 3 "http://127.0.0.1:${SYSTEM_BACKEND_PORT:?}/health/ready" >/dev/null; then
+      echo "❌ System 未就绪，保留 Asset" >&2
+      return 1
+    fi
+    addp_dev_database_container >/dev/null || return 1
+    if ! python3 scripts/utils/run-with-timeout.py --timeout 30 -- "$binary" check-database; then
+      echo "❌ $module 运行账号或数据库版本预检失败，尚未停止服务。请核对部署迁移。" >&2
+      return 1
+    fi
+  fi
+  if ! addp_infra_ready core || [[ "$(cat ".dev-pids/$module.pid")" != "$pid" ||
+        "$(addp_lifecycle_process_command "$pid")" != "$ROOT_DIR/.dev-bins/addp-$module" ||
+        "$(addp_lifecycle_process_start_token "$pid")" != "$token" ]] ||
+     ! addp_dev_owned_listener "$module" "$port"; then
+    echo "❌ $module 监听归属或核心 Infra 变化，尚未停止服务" >&2
+    return 1
+  fi
+  ADDP_RELOAD_PID="$pid" ADDP_RELOAD_START="$token" stop_selected_modules || return 1
+  if kill -0 "$pid" 2>/dev/null || addp_dev_port_busy "$port"; then
+    echo "❌ 旧进程或端口仍在使用，拒绝覆盖 $module" >&2
+    return 1
+  fi
+  for binary in "$stage"/addp-*; do
+    [ -f "$binary" ] || continue
+    mv -f "$binary" .dev-bins/
+  done
+)
+
+if [ "$RESTART_ALL" = false ]; then
+  module="${RESTART_MODULES[0]}"
+  if [[ "$backend_only" == true ]]; then
+    STOP_ARGS=(--backend-only "-$module")
+  fi
+  if [[ ( "$backend_only" == true || "${STOP_ARGS[*]}" == -system ) &&
+        "${ADDP_ONLINE_HOST:-0}" != 1 && "${ADDP_ONLINE_HOSTED:-0}" != 1 ]] &&
+     pid=$(cat ".dev-pids/$module.pid" 2>/dev/null) && [[ "$pid" =~ ^[1-9][0-9]*$ ]] &&
+     kill -0 "$pid" 2>/dev/null; then
+    stop_with_backend_preflight "$module" "$pid"
+  elif [[ "$backend_only" == true ]]; then
+    echo "❌ $module 缺少运行中的受管 PID，拒绝单后端换载" >&2
     exit 1
+  else
+    stop_selected_modules
   fi
 fi
 # Python Backend 的文档必须在依赖同步之后导入；局部不触碰未选环境。
@@ -302,6 +409,7 @@ START_ARGS=()
 if [ "$RESTART_ALL" = false ]; then
   START_ARGS=("${STOP_ARGS[@]}")
 fi
+if [[ "$backend_only" == true ]]; then export ADDP_BACKEND_HANDOFF="$module"; fi
 export ADDP_DEV_RESTART_STARTED_AT="$restart_started_at"
 export KNOWLEDGE_DSN KNOWLEDGE_SEARCH_KEY KNOWLEDGE_SERVICE_CLIENT_SECRET
 export ADDP_ONLINE_ENV_FILE ADDP_ONLINE_SECRET_DIR || exit 1

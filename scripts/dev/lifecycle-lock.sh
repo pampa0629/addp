@@ -572,7 +572,7 @@ addp_process_keepalive_requests() {
         [[ "$arg" == "${request_args[1]}" ]] || remaining="$remaining $arg"
       done
       ADDP_STOPPED_FRONTENDS="$remaining"
-    elif [[ "${request_args[0]:-}" != --retire-frontend ]]; then
+    elif [[ "${request_args[0]:-}" != --retire-frontend && "${request_args[0]:-}" != --backend ]]; then
       # Normal start/restart enables the full Console manifest.
       ADDP_STOPPED_FRONTENDS=''
     fi
@@ -702,4 +702,14 @@ addp_release_lifecycle_lock() {
     rm -rf "$ADDP_LIFECYCLE_LOCK_DIR"
   fi
   return "$exit_code"
+}
+
+# Internal stop/start argument. The parent restart has already acquired the
+# lifecycle lock and checked the candidate against the running database.
+addp_validate_backend_reload() {
+  [[ $# == 2 && "$1" == --backend-only && ( "$2" == -system || "$2" == -asset ) &&
+     "${ADDP_ONLINE_HOST:-0}" != 1 && "${ADDP_ONLINE_HOSTED:-0}" != 1 &&
+     -n "${ADDP_LIFECYCLE_OWNER_PID:-}" &&
+     "$(addp_read_lifecycle_lock_field pid "$ROOT_DIR/.dev-state/lifecycle.lock/owner")" == "$ADDP_LIFECYCLE_OWNER_PID" ]] &&
+    addp_process_is_descendant_of "$$" "$ADDP_LIFECYCLE_OWNER_PID"
 }

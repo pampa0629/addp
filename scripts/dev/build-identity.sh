@@ -54,6 +54,13 @@ PY
   export ADDP_BUILD_ID ADDP_GIT_COMMIT ADDP_SOURCE_FINGERPRINT ADDP_BUILT_AT
 }
 
+addp_dev_go_environment() {
+  # 本地 Go 构建缓存，避免写入系统 GOPATH，并优先使用本机 Go 工具链
+  export GOMODCACHE="${PROJECT_ROOT}/.gomodcache"
+  export GOPATH="${PROJECT_ROOT}/.gopath"
+  export GOTOOLCHAIN="local"
+}
+
 addp_hash_files() {
   if command -v shasum >/dev/null 2>&1; then
     shasum -a 256
