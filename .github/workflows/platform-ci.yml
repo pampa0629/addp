@@ -1734,6 +1734,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Set up Go for Knowledge batch transactions
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: knowledge/backend/executor/go.mod
+          cache-dependency-path: |
+            knowledge/backend/executor/go.sum
+            common/go.sum
+
       - name: Prepare Knowledge test environment
         uses: ./.github/actions/prepare-python-gate
         with:
