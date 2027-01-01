@@ -23,6 +23,13 @@ for (const context of [{ type: 'platform' }, { type: 'tenant', tenant_id: '7', t
     const endpoint = platform ? 'platform/format-releases' : 'tenant/format-activations'
     await backend(page, { identity: identity(keys, context) })
     await page.route(`**/api/v1/system/${endpoint}?*`, route => route.fulfill({ json: { data: [], total: 0 } }))
+    await page.route(`**/api/v1/system/${endpoint}/capabilities`, route => {
+      if (route.request().method() !== 'GET') return route.fallback()
+      return route.fulfill({ json: [{
+        format_id: 'csv', management_kind: 'builtin',
+        descriptor: { id: 'builtin-csv', data_type: 'table', layouts: ['single'], identification: { extensions: ['.csv'] } }
+      }] })
+    })
     await page.goto('/system/format-plugins')
 
     const sidebar = page.locator('.sidebar')
@@ -37,6 +44,7 @@ for (const context of [{ type: 'platform' }, { type: 'tenant', tenant_id: '7', t
     }
     const frame = page.frameLocator('iframe[data-testid="module-iframe"]')
     await expect(frame.getByRole('heading', { name: '格式插件', exact: true })).toBeVisible()
+    await expect(frame.getByRole('region', { name: '内置格式', exact: true }).getByText('csv', { exact: true })).toBeVisible()
     await expect(frame.getByRole('button', { name: '核准发布', exact: true })).toHaveCount(platform ? 1 : 0)
   })
 }
