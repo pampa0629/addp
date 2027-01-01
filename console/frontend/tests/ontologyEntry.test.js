@@ -6,9 +6,15 @@ const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 describe('Ontology Console entry', () => {
   it('registers one independent governance entry with a tenant read boundary', () => {
     const config = read('../src/config/portalConfig.js')
+    const manifest = JSON.parse(read('../src/config/module-manifest.json'))
     expect(config).toContain("modules: ['standard', 'modeling', 'quality', 'ontology']")
     expect(config).toContain("ontology: '/ontology/ontologies'")
-    expect(config).toContain("_url('ontology')")
+    expect(config).toContain(".map(entry => [entry.console_key, _url(entry.url_segment)])")
+    expect(manifest.frontends).toContainEqual(expect.objectContaining({
+      key: 'ontology',
+      console_key: 'ontology',
+      url_segment: 'ontology',
+    }))
     const menu = config.match(/ontology: \{\s+label: 'console.menus.ontology.label'[\s\S]*?\n  \},/)[0]
     expect(menu).toContain("contexts: ['tenant']")
     expect(menu).toContain("permissions: ['ontology.revision.read']")
