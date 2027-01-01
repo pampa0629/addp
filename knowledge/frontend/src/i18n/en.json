@@ -107,6 +107,8 @@
     "folderIncomplete": "Could not verify the entire folder. Check metadata access and select the folder again. Nothing was linked.",
     "imports": {
       "title": "Import batches",
+      "filter": "Filter by document status",
+      "count": "{status} ({count})",
       "recent": "Visible records from the 20 most recent saved batches. Links submitted individually on this page are excluded.",
       "refresh": "Refresh batches",
       "back": "Back to batches",

@@ -495,6 +495,77 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             "SELECT protection_revision FROM knowledge_generation_protection"
         )).fetchall(), [("r1",)])
 
+    async def test_index_timeout_keeps_writer_isolated_until_remote_outcome_is_known(self):
+        store, calls = await self.projection_feed([self.protection_page("active", self.projection_change())])
+        remote = self.remote
+        deletes = []
+
+        def timeout(request):
+            if request.url.host == "search.invalid":
+                if request.url.path == "/tasks/1":
+                    raise httpx.ReadTimeout("lost task response")
+                if request.url.path.endswith("/documents/delete"):
+                    deletes.append(request)
+            return remote(request)
+
+        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
+                          new=httpx.MockTransport(timeout).handle_async_request):
+            await self.call(1, "POST", self.path, 503)
+
+        self.assertEqual(len(deletes), 0)
+        self.assertTrue(self.index)
+        self.assertEqual(await (await self.db.execute(
+            "SELECT state,parts,writer_open,failure_code FROM pdf_generation"
+        )).fetchall(), [("failed", None, True, "index_write_unknown")])
+        await store.sync(1)
+        self.assertEqual(calls, [("get", None)])
+        # Late external hits are not a published generation.
+        response = await self.call(1, "POST", self.library + "/search", 200, json={"query": "Friday"})
+        self.assertEqual(response.json(), [])
+
+    async def test_index_failure_and_unknown_receipts_are_distinct(self):
+        cases = (
+            ({"uid": True}, True), ({"uid": 2}, True), ({"indexUid": "other"}, True),
+            ({"type": "documentDeletion"}, True), ({"customMetadata": str(uuid4())}, True),
+            ({"enqueuedAt": "2026-01-01T12:00:00.123456788Z"}, True), ({"status": "unexpected"}, True),
+            ({"status": "failed", "uid": 2}, True),
+            ({"status": "failed"}, False), ({"status": "canceled"}, False),
+        )
+        for changes, unknown in cases:
+            with self.subTest(changes=changes):
+                def receipt(request):
+                    response = self.remote(request)
+                    if (request.url.host == "search.invalid" and request.url.path == "/tasks/1"
+                            and self.search_task["type"] == "documentAdditionOrUpdate"):
+                        return httpx.Response(200, json=response.json() | changes)
+                    return response
+
+                with patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
+                                  new=httpx.MockTransport(receipt).handle_async_request):
+                    await self.call(1, "POST", self.path, 503)
+
+                generation = UUID(self.search_task["customMetadata"])
+                row = await (await self.db.execute(
+                    "SELECT state,parts,writer_open FROM pdf_generation WHERE generation=%s", (generation,)
+                )).fetchone()
+                self.assertEqual(row, ("failed", None, unknown))
+                self.assertEqual(generation.hex + "_0" in self.index, unknown)
+
+    async def test_connect_failure_only_closes_writer_before_dispatch(self):
+        for path, unknown in (("/indexes/knowledge_pdf/documents", False), ("/tasks/1", True)):
+            with self.subTest(path=path):
+                def disconnected(request):
+                    if request.url.host == "search.invalid" and request.url.path == path:
+                        raise httpx.ConnectError("synthetic connection refused")
+                    return self.remote(request)
+
+                with patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
+                                  new=httpx.MockTransport(disconnected).handle_async_request):
+                    await self.call(1, "POST", self.path, 503)
+                self.assertEqual(await (await self.db.execute(
+                    "SELECT count(*) FROM pdf_generation WHERE writer_open"
+                )).fetchone(), (int(unknown),))
+
     async def test_failed_generation_is_recorded_and_can_retry(self):
         self.fail_parse = True
         response = await self.call(1, "POST", self.path, 503)
@@ -580,7 +651,7 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         if host == "search.invalid":
             self.assertEqual(auth, "Bearer " + os.environ["KNOWLEDGE_SEARCH_KEY"])
             if path == "/tasks/1":
-                return httpx.Response(200, json={"status": "succeeded"})
+                return httpx.Response(200, json={"uid": 1, "status": "succeeded", **self.search_task})
             data = json.loads(request.content)
             if path == "/indexes/knowledge_pdf/search":
                 self.queries.append(data)
@@ -609,7 +680,15 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                 self.index = {k: v for k, v in self.index.items() if v["generation"] not in data["filter"]}
             else:
                 self.fail(path)
-            return httpx.Response(202, json={"taskUid": 1})
+            generation = data[0]["generation"] if isinstance(data, list) else data["filter"].split('"')[1]
+            correlation = request.url.params.get("customMetadata")
+            self.assertEqual(correlation, str(UUID(generation)))
+            self.search_task = {
+                "indexUid": "knowledge_pdf", "enqueuedAt": "2026-01-01T12:00:00.123456789Z",
+                "type": "documentAdditionOrUpdate" if isinstance(data, list) else "documentDeletion",
+                "customMetadata": correlation,
+            }
+            return httpx.Response(202, json={"taskUid": 1, **self.search_task})
         member = self.tokens[auth]
         if (host, path) == ("system.invalid", "/api/v1/system/auth/context"):
             return httpx.Response(
