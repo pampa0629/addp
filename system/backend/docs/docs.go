@@ -10913,14 +10913,14 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "返回需要受控 Workflow Runtime 的内置格式及当前 GeoPython 宿主可用性。该清单不代表外部发布或租户启用。 | Returns built-in formats that require a controlled Workflow Runtime and current GeoPython host availability. This inventory is not an external release or tenant activation.",
+                "description": "返回核心内置格式和依赖可独立管理 Runtime 的系统格式插件。内置格式不需要 Runtime，系统格式插件附带当前 GeoPython 宿主可用性。该清单不代表外部发布或租户启用。 | Returns core built-in formats and system format plugins that require an independently managed runtime. Built-ins do not require a runtime. System plugins include current GeoPython host availability. This inventory is not an external release or tenant activation.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "格式插件 | Format plugins"
                 ],
-                "summary": "查询 Runtime-bound 内置格式能力 | List built-in Runtime-bound format capabilities",
+                "summary": "查询格式能力目录 | List format capability inventory",
                 "responses": {
                     "200": {
                         "description": "OK",
@@ -19692,14 +19692,14 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Runtime 可用性是平台级信号，租户启用仍然只作用于外部格式发布。 | Runtime availability is a platform signal. Tenant activation remains limited to external releases.",
+                "description": "返回核心内置格式和系统格式插件。Runtime 可用性是平台级信号，租户启用仍然只作用于外部格式发布。 | Returns core built-in formats and system format plugins. Runtime availability is a platform signal. Tenant activation remains limited to external releases.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "格式插件 | Format plugins"
                 ],
-                "summary": "查询租户可见的 Runtime-bound 内置格式能力 | List tenant-visible built-in Runtime-bound format capabilities",
+                "summary": "查询租户可见的格式能力目录 | List tenant-visible format capabilities",
                 "responses": {
                     "200": {
                         "description": "OK",
@@ -29540,10 +29540,19 @@ const docTemplatesystem = `{
                 "format_id": {
                     "type": "string"
                 },
+                "management_kind": {
+                    "type": "string"
+                },
                 "manifest_digest": {
                     "type": "string"
                 },
+                "origin": {
+                    "type": "string"
+                },
                 "plugin_id": {
+                    "type": "string"
+                },
+                "registration_scope": {
                     "type": "string"
                 },
                 "release_version": {
@@ -29557,6 +29566,9 @@ const docTemplatesystem = `{
                     "items": {
                         "$ref": "#/definitions/github_com_addp_system_internal_repository.FormatRuntimeHost"
                     }
+                },
+                "runtime_required": {
+                    "type": "boolean"
                 },
                 "runtime_status": {
                     "type": "string"
@@ -29598,6 +29610,15 @@ const docTemplatesystem = `{
                 "format_id": {
                     "type": "string"
                 },
+                "management_kind": {
+                    "type": "string"
+                },
+                "origin": {
+                    "type": "string"
+                },
+                "registration_scope": {
+                    "type": "string"
+                },
                 "runtime_available": {
                     "type": "boolean"
                 },
@@ -29615,6 +29636,9 @@ const docTemplatesystem = `{
                     "items": {
                         "$ref": "#/definitions/github_com_addp_system_internal_repository.FormatRuntimeHost"
                     }
+                },
+                "runtime_required": {
+                    "type": "boolean"
                 },
                 "runtime_status": {
                     "type": "string"

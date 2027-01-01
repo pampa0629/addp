@@ -81,7 +81,7 @@ func TestListFormatPluginHostsKeepsOnlyActiveBuiltinGeopythonRuntimes(t *testing
 	}
 }
 
-func TestListRuntimeFormatCapabilitiesReportsBuiltinRuntimeInventory(t *testing.T) {
+func TestListFormatCapabilitiesReportsBuiltinAndSystemPluginInventory(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -100,20 +100,22 @@ func TestListRuntimeFormatCapabilitiesReportsBuiltinRuntimeInventory(t *testing.
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
-	rows, err := repository.ListRuntimeFormatCapabilities(t.Context(), db)
+	rows, err := repository.ListFormatCapabilities(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(rows) == 0 {
-		t.Fatal("runtime-bound inventory is empty")
+		t.Fatal("format capability inventory is empty")
 	}
-	var feather, netcdf *repository.RuntimeFormatCapability
+	var feather, netcdf, csv *repository.RuntimeFormatCapability
 	for i := range rows {
 		switch rows[i].FormatID {
 		case "feather":
 			feather = &rows[i]
 		case "netcdf":
 			netcdf = &rows[i]
+		case "csv":
+			csv = &rows[i]
 		}
 	}
 	if feather == nil || !feather.RuntimeAvailable || !feather.ExternalTableOverride || len(feather.RuntimeHosts) != 1 {
@@ -121,6 +123,12 @@ func TestListRuntimeFormatCapabilitiesReportsBuiltinRuntimeInventory(t *testing.
 	}
 	if netcdf == nil || netcdf.ExternalTableOverride || netcdf.RuntimeCapabilities == nil {
 		t.Fatalf("netcdf capability = %#v", netcdf)
+	}
+	if feather.ManagementKind != "format_plugin" || feather.Origin != "system" || !feather.RuntimeRequired || feather.RegistrationScope != "system" {
+		t.Fatalf("feather classification = %#v", feather)
+	}
+	if csv == nil || csv.ManagementKind != "builtin" || csv.Origin != "system" || csv.RuntimeRequired || csv.RuntimeStatus != "not_required" || !csv.RuntimeAvailable || csv.RegistrationScope != "core" {
+		t.Fatalf("csv classification = %#v", csv)
 	}
 }
 

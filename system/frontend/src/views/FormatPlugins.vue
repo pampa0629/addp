@@ -37,7 +37,7 @@
     <section class="format-plugins__overview" :aria-label="t('system.formatPlugins.overview')">
       <article class="format-plugins__stat-card format-plugins__stat-card--blue">
         <span class="format-plugins__stat-label">{{ t('system.formatPlugins.runtimeHealth') }}</span>
-        <strong>{{ runtimeAvailableCount }}/{{ capabilityRows.length || 0 }}</strong>
+        <strong>{{ runtimeAvailableCount }}/{{ systemCapabilityRows.length || 0 }}</strong>
         <small>{{ t('system.formatPlugins.runtimeHealthHint') }}</small>
       </article>
       <article class="format-plugins__stat-card format-plugins__stat-card--green">
@@ -57,13 +57,45 @@
       </article>
     </section>
 
-    <section class="format-plugins__panel" aria-labelledby="runtime-bound-formats-title">
+    <section class="format-plugins__panel format-plugins__builtins" aria-labelledby="builtin-formats-title">
       <div class="format-plugins__section-header">
         <div>
-          <h3 id="runtime-bound-formats-title">{{ t('system.formatPlugins.runtimeBoundTitle') }}</h3>
-          <p>{{ t('system.formatPlugins.runtimeBoundHint') }}</p>
+          <h3 id="builtin-formats-title">{{ t('system.formatPlugins.builtinTitle') }}</h3>
+          <p>{{ t('system.formatPlugins.builtinHint') }}</p>
         </div>
-        <el-tag type="success" effect="plain">{{ t('system.formatPlugins.runtimeOnline') }}</el-tag>
+        <el-tag type="info" effect="plain">{{ builtinRows.length }}</el-tag>
+      </div>
+      <el-table v-loading="loading" :data="builtinRows" border stripe class="format-plugins__builtin-table">
+        <el-table-column prop="format_id" :label="t('system.formatPlugins.format')" min-width="150" show-overflow-tooltip />
+        <el-table-column :label="t('system.formatPlugins.dataType')" min-width="120">
+          <template #default="{ row }">{{ row.descriptor?.data_type || '—' }}</template>
+        </el-table-column>
+        <el-table-column :label="t('system.formatPlugins.layouts')" min-width="130">
+          <template #default="{ row }">{{ Array.isArray(row.descriptor?.layouts) && row.descriptor.layouts.length ? row.descriptor.layouts.join(', ') : '—' }}</template>
+        </el-table-column>
+        <el-table-column :label="t('system.formatPlugins.capabilityScope')" min-width="250">
+          <template #default="{ row }">
+            <div class="format-plugins__capability-tags">
+              <el-tag v-for="capability in row.runtime_capabilities || []" :key="`${row.format_id}-${capability}`" size="small" effect="plain">
+                {{ runtimeCapabilityLabel(capability) }}
+              </el-tag>
+              <span v-if="!row.runtime_capabilities || !row.runtime_capabilities.length" class="format-plugins__muted">{{ t('system.formatPlugins.coreCapability') }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('system.formatPlugins.runtime')" width="150">
+          <template #default="{ row }"><el-tag type="info" size="small">{{ t('system.formatPlugins.notRequired') }}</el-tag></template>
+        </el-table-column>
+      </el-table>
+    </section>
+
+    <section class="format-plugins__panel" aria-labelledby="system-format-plugins-title">
+      <div class="format-plugins__section-header">
+        <div>
+          <h3 id="system-format-plugins-title">{{ t('system.formatPlugins.systemPluginTitle') }}</h3>
+          <p>{{ t('system.formatPlugins.systemPluginHint') }}</p>
+        </div>
+        <el-tag :type="runtimeAvailableCount ? 'success' : 'warning'" effect="plain">{{ runtimeAvailableCount ? t('system.formatPlugins.runtimeOnline') : t('system.formatPlugins.runtimeUnavailable') }}</el-tag>
       </div>
       <div class="format-plugins__capability-toolbar" role="group" :aria-label="t('system.formatPlugins.capabilityFilters')">
         <el-select v-model="capabilityFilter" size="small" clearable :placeholder="t('system.formatPlugins.capabilityFilter')" class="format-plugins__capability-filter">
@@ -78,7 +110,7 @@
           {{ t('common.reset') }}
         </el-button>
         <span class="format-plugins__capability-count" role="status" aria-live="polite">
-          {{ t('system.formatPlugins.capabilitySummary', { visible: filteredCapabilityRows.length, total: capabilityRows.length }) }}
+          {{ t('system.formatPlugins.capabilitySummary', { visible: filteredCapabilityRows.length, total: systemCapabilityRows.length }) }}
         </span>
       </div>
       <div v-loading="loading" class="format-plugins__capability-grid">
@@ -111,15 +143,15 @@
             {{ t('system.formatPlugins.details') }}
           </el-button>
         </article>
-        <el-empty v-if="!loading && !filteredCapabilityRows.length" :description="capabilityRows.length ? t('system.formatPlugins.runtimeBoundFilteredEmpty') : t('system.formatPlugins.runtimeBoundEmpty')" :image-size="56" />
+        <el-empty v-if="!loading && !filteredCapabilityRows.length" :description="systemCapabilityRows.length ? t('system.formatPlugins.runtimeBoundFilteredEmpty') : t('system.formatPlugins.systemPluginEmpty')" :image-size="56" />
       </div>
     </section>
 
-    <section class="format-plugins__panel format-plugins__releases" aria-labelledby="published-formats-title">
+    <section class="format-plugins__panel format-plugins__releases" aria-labelledby="external-formats-title">
       <div class="format-plugins__section-header">
         <div>
-          <h3 id="published-formats-title">{{ t('system.formatPlugins.publishedTitle') }}</h3>
-          <p>{{ t('system.formatPlugins.publishedHint') }}</p>
+          <h3 id="external-formats-title">{{ t('system.formatPlugins.externalTitle') }}</h3>
+          <p>{{ t('system.formatPlugins.externalHint') }}</p>
         </div>
       </div>
       <el-table v-loading="loading" :data="rows" border stripe :row-key="rowKey" class="format-plugins__release-table">
@@ -362,11 +394,14 @@ const manifestExtensions = computed(() => {
 })
 const approvalReady = computed(() => approval.value.verified && Number.isSafeInteger(approval.value.engineID) &&
   approval.value.engineID > 0 && /^sha256:[0-9a-f]{64}$/.test(approval.value.digest) && !!approval.value.manifest.trim())
-const runtimeAvailableCount = computed(() => capabilityRows.value.filter(row => row.runtime_available).length)
-const availableFormatCount = computed(() => capabilityRows.value.filter(row => row.runtime_available).length)
+const capabilityKind = row => row?.management_kind || (row?.runtime_bound ? 'format_plugin' : 'builtin')
+const builtinRows = computed(() => capabilityRows.value.filter(row => capabilityKind(row) === 'builtin'))
+const systemCapabilityRows = computed(() => capabilityRows.value.filter(row => capabilityKind(row) === 'format_plugin' && (row?.origin || 'system') === 'system'))
+const runtimeAvailableCount = computed(() => systemCapabilityRows.value.filter(row => row.runtime_available).length)
+const availableFormatCount = computed(() => builtinRows.value.length + runtimeAvailableCount.value)
 const enabledCount = computed(() => rows.value.filter(row => row.selected && row.available).length)
-const capabilityFilterOptions = computed(() => [...new Set(capabilityRows.value.flatMap(row => Array.isArray(row.runtime_capabilities) ? row.runtime_capabilities : []))].sort())
-const filteredCapabilityRows = computed(() => capabilityRows.value.filter(row => {
+const capabilityFilterOptions = computed(() => [...new Set(systemCapabilityRows.value.flatMap(row => Array.isArray(row.runtime_capabilities) ? row.runtime_capabilities : []))].sort())
+const filteredCapabilityRows = computed(() => systemCapabilityRows.value.filter(row => {
   const matchesCapability = !capabilityFilter.value || (Array.isArray(row.runtime_capabilities) && row.runtime_capabilities.includes(capabilityFilter.value))
   const matchesRuntime = runtimeFilter.value === 'all' || (runtimeFilter.value === 'available' ? row.runtime_available : !row.runtime_available)
   return matchesCapability && matchesRuntime
@@ -688,6 +723,12 @@ async function submitApproval() {
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 12px;
   background: var(--el-bg-color-overlay);
+}
+.format-plugins__builtin-table :deep(.el-table__cell) {
+  padding: 9px 0;
+}
+.format-plugins__builtin-table :deep(.el-table__header-wrapper th) {
+  background: var(--el-fill-color-light);
 }
 .format-plugins__section-header {
   display: flex;

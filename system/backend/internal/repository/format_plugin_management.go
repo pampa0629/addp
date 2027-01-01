@@ -11,15 +11,19 @@ import (
 )
 
 type FormatReleaseSummary struct {
-	PluginID         string              `json:"plugin_id"`
-	FormatID         string              `json:"format_id"`
-	ReleaseVersion   string              `json:"release_version"`
-	ManifestDigest   string              `json:"manifest_digest"`
-	Approved         bool                `json:"approved"`
-	Extensions       []string            `json:"extensions"`
-	RuntimeHosts     []FormatRuntimeHost `json:"runtime_hosts"`
-	RuntimeStatus    string              `json:"runtime_status"`
-	RuntimeAvailable bool                `json:"runtime_available"`
+	PluginID          string              `json:"plugin_id"`
+	FormatID          string              `json:"format_id"`
+	Origin            string              `json:"origin"`
+	ManagementKind    string              `json:"management_kind"`
+	RuntimeRequired   bool                `json:"runtime_required"`
+	RegistrationScope string              `json:"registration_scope"`
+	ReleaseVersion    string              `json:"release_version"`
+	ManifestDigest    string              `json:"manifest_digest"`
+	Approved          bool                `json:"approved"`
+	Extensions        []string            `json:"extensions"`
+	RuntimeHosts      []FormatRuntimeHost `json:"runtime_hosts"`
+	RuntimeStatus     string              `json:"runtime_status"`
+	RuntimeAvailable  bool                `json:"runtime_available"`
 }
 
 type FormatRuntimeHost struct {
@@ -53,12 +57,18 @@ type FormatPluginHost struct {
 	ConnectionStatus string `json:"connection_status"`
 }
 
-// RuntimeFormatCapability is the read-only inventory of built-in formats that
-// require a controlled workflow runtime. It deliberately does not represent a
-// publishable external release or a tenant activation.
+// RuntimeFormatCapability is the read-only inventory of registered format
+// capabilities. A capability is either a core built-in format or a system
+// format plugin whose executable implementation requires a separately managed
+// runtime. It deliberately does not represent an external release or tenant
+// activation.
 type RuntimeFormatCapability struct {
 	FormatID              string                  `json:"format_id"`
 	Descriptor            format.FormatDescriptor `json:"descriptor"`
+	Origin                string                  `json:"origin"`
+	ManagementKind        string                  `json:"management_kind"`
+	RuntimeRequired       bool                    `json:"runtime_required"`
+	RegistrationScope     string                  `json:"registration_scope"`
 	RuntimeBound          bool                    `json:"runtime_bound"`
 	RuntimeCapabilities   []string                `json:"runtime_capabilities"`
 	RuntimeStatus         string                  `json:"runtime_status"`
@@ -67,11 +77,13 @@ type RuntimeFormatCapability struct {
 	ExternalTableOverride bool                    `json:"external_table_override"`
 }
 
-// ListRuntimeFormatCapabilities returns the built-in Runtime-bound inventory
-// together with the currently registered GeoPython host status. Host online
-// status is an availability signal only. It does not prove that every
-// format-specific operator is installed on every host.
-func ListRuntimeFormatCapabilities(ctx context.Context, db *gorm.DB) ([]RuntimeFormatCapability, error) {
+// ListFormatCapabilities returns the complete registered format
+// capability inventory together with the currently registered GeoPython host
+// status for system format plugins. Built-in formats do not require a runtime
+// and are therefore returned as available without a host. Host online status
+// is an availability signal only. It does not prove that every format-specific
+// operator is installed on every host.
+func ListFormatCapabilities(ctx context.Context, db *gorm.DB) ([]RuntimeFormatCapability, error) {
 	hosts, err := ListFormatPluginHosts(ctx, db)
 	if err != nil {
 		return nil, err
@@ -98,14 +110,29 @@ func ListRuntimeFormatCapabilities(ctx context.Context, db *gorm.DB) ([]RuntimeF
 		status = "available"
 	}
 	result := make([]RuntimeFormatCapability, 0)
-	for _, snapshot := range format.ListRuntimeBoundFormatCapabilitySnapshots() {
+	for _, snapshot := range format.ListFormatCapabilitySnapshots() {
+		runtimeRequired := snapshot.RuntimeBound
+		capabilityStatus := "not_required"
+		capabilityAvailable := true
+		managementKind := "builtin"
+		registrationScope := "core"
+		if runtimeRequired {
+			capabilityStatus = status
+			capabilityAvailable = runtimeAvailable
+			managementKind = "format_plugin"
+			registrationScope = "system"
+		}
 		result = append(result, RuntimeFormatCapability{
 			FormatID:              string(snapshot.Descriptor.Format),
 			Descriptor:            snapshot.Descriptor,
-			RuntimeBound:          snapshot.RuntimeBound,
+			Origin:                "system",
+			ManagementKind:        managementKind,
+			RuntimeRequired:       runtimeRequired,
+			RegistrationScope:     registrationScope,
+			RuntimeBound:          runtimeRequired,
 			RuntimeCapabilities:   runtimeCapabilityNames(snapshot.Implementations),
-			RuntimeStatus:         status,
-			RuntimeAvailable:      runtimeAvailable,
+			RuntimeStatus:         capabilityStatus,
+			RuntimeAvailable:      capabilityAvailable,
 			RuntimeHosts:          runtimeHosts,
 			ExternalTableOverride: format.AllowsExternalTableRuntimeOverride(snapshot.Descriptor.Format),
 		})
@@ -242,7 +269,9 @@ func ListFormatReleases(ctx context.Context, db *gorm.DB, page, size int, search
 		}
 		result = append(result, FormatReleaseSummary{
 			PluginID: row.PluginID, FormatID: row.FormatID, ReleaseVersion: row.ReleaseVersion,
-			ManifestDigest: row.ManifestDigest, Approved: row.Approved, Extensions: extensions,
+			Origin: "external", ManagementKind: "format_plugin", RuntimeRequired: true,
+			RegistrationScope: "platform_approved",
+			ManifestDigest:    row.ManifestDigest, Approved: row.Approved, Extensions: extensions,
 			RuntimeHosts: hosts, RuntimeStatus: status, RuntimeAvailable: available,
 		})
 	}
