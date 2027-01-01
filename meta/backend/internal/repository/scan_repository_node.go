@@ -3,13 +3,17 @@ package repository
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
 	platformmysql "github.com/addp/common/infra/database/mysql"
+	"github.com/addp/common/resourcetree"
 	"github.com/addp/meta/internal/models"
 	"gorm.io/gorm"
 )
+
+var ErrConflictingGitRef = errors.New("distinct Git refs share a Meta catalog path")
 
 var (
 	nodeUpsertLocksMu sync.Mutex
@@ -151,6 +155,16 @@ func (r *ScanRepository) UpsertNode(
 	}
 	if err != nil {
 		return nil, err
+	}
+
+	// A precise refresh can reach an existing ref without listing its siblings.
+	// Never rebind the existing node and its children to another kind of ref.
+	if nodeType == "ref" && !node.DeletedAt.Valid {
+		current, hasCurrent := resourcetree.CatalogPathFromAttributes(node.Attributes)
+		next, hasNext := resourcetree.CatalogPathFromAttributes(attrs)
+		if hasCurrent && (!hasNext || current.EngineID != next.EngineID || !slices.Equal(current.Segments, next.Segments)) {
+			return nil, ErrConflictingGitRef
+		}
 	}
 
 	// 更新现有节点

@@ -94,6 +94,9 @@ with open(os.environ["TEST_GO_CWD"], "a") as trace:
 with open(os.environ["TEST_GO_TRACE"], "a") as trace:
     marker = " owned-crash-recovery-enabled" if os.environ.get("ADDP_SYSTEM_DATABASE_CRASH_RECOVERY_INTEGRATION") == "1" else ""
     trace.write(" ".join(sys.argv[1:]) + marker + "\\n")
+if "./internal/engineaccess" in sys.argv and os.environ.get("ADDP_GIT_SCOPE_TEST_DIR"):
+    if not os.environ.get("TEST_GIT_UNEXECUTED"):
+        print("    --- PASS: TestFulfillmentArbitrationAgainstPostgres/production_first_acceptance_and_historical_retry/independent_grant_formal_commands/Git_repository_grant_covers_only_its_live_files/scan_and_preview (0.01s)")
 if os.environ.get("TEST_GO_HOLD") == "1" and "./internal/testsupport" in sys.argv:
     Path(os.environ["TEST_STARTED"]).touch()
     deadline = time.monotonic() + {2 * PROCESS_TIMEOUT_SECONDS}
@@ -496,6 +499,22 @@ elif args[:2] != ["volume", "ls"]:
         self.assertIn("meta-collection requires --package engineaccess or migration", rejected.stderr)
         self.assertEqual(trace.read_text(), before_rejection +
                          "test ./internal/testsupport -run ^TestResetDisposablePostgresForGate$ -count=1 -timeout=20m -v\n")
+
+    def test_git_scope_requires_both_peers_and_actual_preview(self):
+        arguments = ("--package", "engineaccess", "--test", "git-scope")
+        result = self.run_gate(arguments=arguments)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        trace = (self.root / "trace-1").read_text()
+        self.assertIn("/meta/backend test -tags git_scope_integration -c", trace)
+        self.assertIn("/manager/backend test -tags git_scope_integration -c", trace)
+        self.assertIn("/^Git_repository_grant_covers_only_its_live_files$/^scan_and_preview$", trace)
+        for selection in (arguments, ("--package", "")):
+            result = self.run_gate(arguments=selection, TEST_GIT_UNEXECUTED="1")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Git scope gate did not execute", result.stderr)
+        result = self.run_gate(arguments=("--package", "iam", "--test", "git-scope"))
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("git-scope requires --package engineaccess", result.stderr)
 
     def test_manager_source_filter_covers_both_purposes_and_no_other_package(self):
         result = self.run_gate(arguments=("--package", "engineaccess", "--test", "manager-source"))

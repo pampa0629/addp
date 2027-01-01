@@ -31,6 +31,10 @@ System 在签发与实读时核当前权限、源规则和冻结版本。PG 用 
 
 `000374` 补齐 PostgreSQL 的 Git 节点身份和文件覆盖判断。服务根要求递归，命名空间可多级，仓库之下按 ref 的类型和名称区分分支、标签与提交。只有 ref 和目录能直接包含文件，仓库需递归才能覆盖文件。资源树按 Meta 已核验的结构化路径匹配 Git 文件，保留多级命名空间和 ref 类型。Git 文件实读要求原生目标与实际路径一致。单文件授权仍校验精确 DataItem，同时恢复 000372 遗漏的 FileGDB 整库精确身份校验。升级不写入或修改授权记录。用 `test-system-iam-postgres` 的 `--package migration --test source-grant-relations` 核对迁移与边界，`--package engineaccess` 验证签发、撤权和自然到期。
 
+Git 节点签发时，Meta 按已扫描的 `storage.catalog_path` 核对 ref 类型及完整路径。当前目录索引以显示路径唯一标识节点，同仓库的同名分支和标签不能同时入库。一次扫描发现冲突时在写入子树前报错，精确刷新也拒绝替换已有活跃 ref。已有分支不能证明同名标签存在，标签也不能借用分支的文件 ID 读取内容。
+
+用 `make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package engineaccess --test git-scope"` 验证这条链路。测试使用临时 Git 仓库、本机回环的 GitHub 兼容接口、内存 Meta 目录和一次性 IAM PostgreSQL。普通账号具有 `manager.data_item.read` 和 `manager.content.read`。测试在目录递归授权后提交新文件并重扫，核对 Manager 预览正文、同级目录和跨目录移动后的拒读、同名 ref 隔离、撤权和自然到期。完整 IAM 门禁也执行此用例。
+
 FileGDB 精确源表授权（实施中）：沿用 `execution_authorizations.source_read_scope`，新增只用于 Manager 发起、Transfer 执行的 `filegdb_source`。范围冻结完整执行配置摘要、PostGIS／MySQL 原生单表的身份及边界摘要、引擎版本。签发要求同一用户的精确待执行任务、现有两项 Manager 功能权限和当前源 Grant。消费只允许固定 Transfer Runtime 的当前租约，重新读取 Meta 和源规则后返回同版本的受控源引擎连接。既有通用引擎访问接口拒绝消费此授权。数据库迁移不改写已有授权、角色或 Grant。实际 Manager 派发、下载和 Hosted 验收分别登记。
 
 **持久模型**　`engine_access_grants` 同表保存精确项和持续节点，不建目录 ACL。`000266` 首期仅 PG 根／schema，后续按上文逐引擎扩展。Deny 退役、并发去重与升级校验见[源读取规则与退役迁移](#源读取规则与退役迁移)。

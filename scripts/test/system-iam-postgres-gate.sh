@@ -2,6 +2,9 @@
 # ADDP_T2_SERVICES=postgres
 # ADDP_T2_REQUIRED_ENV=ADDP_SYSTEM_POSTGRES_TEST_DSN
 # ADDP_T2_INPUT_FILES=common/repository/session_lock.go scripts/test/develop-notebook-identity.patch scripts/test/develop-notebook-storage-online_test.py scripts/test/develop-notebook-storage-online.py scripts/test/standard-document-storage-online.py scripts/utils/online-api.py .github/actions/prepare-python-gate/ common-python/ engines/geopython-workflow/private_file_api.py engines/geopython-workflow/private_files.py engines/geopython-workflow/private_execution.py scripts/test/workflow-private-files-auth-probe.py scripts/test/workflow-private-files-auth-requirements.txt .node-version .github/actions/prepare-frontend-gate/ scripts/utils/node-runtime.sh scripts/test/system-iam-postgres-gate_test.py scripts/test/system-iam-browser-login.mjs console/frontend/e2e/online/local-identity-support.mjs workbench/frontend/src/ workbench/frontend/public/ workbench/frontend/index.html workbench/frontend/vite.config.js workbench/frontend/package.json workbench/frontend/package-lock.json workbench/frontend/e2e/fixtures/metricApplication.js portal/frontend/src/ portal/frontend/public/ portal/frontend/index.html portal/frontend/vite.config.js portal/frontend/package.json portal/frontend/package-lock.json common-frontend/basic/src/ common-frontend/chart/src/ common-frontend/map/src/ scripts/utils/deployment-inventory.py scripts/utils/metrics-project.py scripts/dev/platform-database.sh scripts/infra/platform-database.sh scripts/utils/run-with-timeout.py scripts/test/dev-platform-database-gate.sh scripts/test/module-platform-startup.py
+# ADDP_T2_EXECUTION_INPUT_FILES=meta/backend/go.mod meta/backend/go.sum meta/backend/internal/service/git_scope_integration_test.go meta/backend/internal/service/scan_test_helpers_test.go meta/backend/internal/service/metadata_query_node_identity.go meta/backend/internal/service/metadata_query_items.go meta/backend/internal/service/metadata_query_authorization_facts.go meta/backend/internal/service/metadata_query_authorization_facts_batch.go
+# ADDP_T2_EXECUTION_INPUT_FILES=meta/backend/internal/scanruntime/filesystem_catalog_runtime.go meta/backend/internal/scanruntime/file_path_scanner.go meta/backend/internal/scanruntime/file_roots.go meta/backend/internal/scanruntime/file_listing.go meta/backend/internal/scanruntime/file_scan_plan.go meta/backend/internal/scanruntime/file_directory_scan.go meta/backend/internal/scanruntime/file_single_items.go meta/backend/internal/scanresource/node_attributes.go meta/backend/internal/repository/scan_repository_node.go meta/backend/internal/repository/scan_repository_item.go
+# ADDP_T2_EXECUTION_INPUT_FILES=manager/backend/go.mod manager/backend/go.sum manager/backend/internal/api/git_scope_integration_test.go manager/backend/internal/api/storage_download_test.go manager/backend/internal/api/explorer_handler.go manager/backend/internal/api/object_preview_visibility.go manager/backend/internal/engineaccess/git_file.go manager/backend/internal/preview/preview_resolver.go manager/backend/internal/preview/preview_provider_file_catalog.go manager/backend/internal/preview/content_reader_engine_catalog.go manager/backend/internal/objectcontent/object_content_plugin.go manager/backend/internal/objectcontent/object_content_plugin_loader.go manager/backend/plugins/content.json
 # system-iam-postgres-gate.sh - Run destructive System IAM tests against a disposable PostgreSQL database.
 
 set -euo pipefail
@@ -46,6 +49,7 @@ while [ "$#" -gt 0 ]; do
             echo "PG production source observation: --package engineaccess --test production-sources" >&2
             echo "Meta PG basic centralized scanning: --package engineaccess|migration --test meta-collection" >&2
             echo "Iceberg exact table Grant and Manager/Develop delegation: --package engineaccess --test iceberg-read" >&2
+            echo "Git node Grant, Meta scan and Manager preview: --package engineaccess --test git-scope" >&2
             echo "FTP/NFS file composition Grant/current read: --package engineaccess --test file-composition" >&2
             echo "TIFF mask upgrade from applied 285: --package migration --test tiff-mask" >&2
             echo "Unified human data authorizer: --package migration --test unified-data-authorizer" >&2
@@ -432,6 +436,10 @@ case "$TEST_FILTER" in
         [ "$PACKAGE_FILTER" = migration ] || { echo "manager-grib-cog requires --package migration" >&2; exit 2; }
         test_pattern='^TestManagerGRIBCOGForwardMigrationAgainstPostgres$'
         ;;
+    git-scope)
+        [ "$PACKAGE_FILTER" = engineaccess ] || { echo "git-scope requires --package engineaccess" >&2; exit 2; }
+        test_pattern='^TestFulfillmentArbitrationAgainstPostgres$/^production_first_acceptance_and_historical_retry$/^independent_grant_formal_commands$/^Git_repository_grant_covers_only_its_live_files$/^scan_and_preview$'
+        ;;
     manager-search)
         [ "$PACKAGE_FILTER" = engineaccess ] || { echo "manager-search requires --package engineaccess" >&2; exit 2; }
         test_pattern='^TestFulfillmentArbitrationAgainstPostgres$/^production_first_acceptance_and_historical_retry$/^current_complete_source_read_rules$/^trusted_current_User_credential_and_precise_rules$/^Manager_search_uses_current_source_rules_and_exact_delegation$'
@@ -805,7 +813,18 @@ if { [ -z "$TEST_FILTER" ] || [ "$TEST_FILTER" = workflow-private-files ]; } && 
 fi
 
 for package in "${packages[@]}"; do
-    run_without_skips "$package" "$test_pattern"
+    if [ "$package" = ./internal/engineaccess ] && { [ -z "$TEST_FILTER" ] || [ "$TEST_FILTER" = git-scope ]; }; then
+        # Build before issuing short-lived credentials. Each peer owns its module's internal APIs.
+        go -C "$SOURCE_ROOT/meta/backend" test -tags git_scope_integration -c -o "$WORK_DIR/meta" ./internal/service
+        go -C "$SOURCE_ROOT/manager/backend" test -tags git_scope_integration -c -o "$WORK_DIR/manager" ./internal/api
+        ADDP_GIT_SCOPE_TEST_DIR="$WORK_DIR" run_without_skips "$package" "$test_pattern"
+        grep -Eq -- '--- PASS: .*/Git_repository_grant_covers_only_its_live_files/scan_and_preview ' "$WORK_DIR/__internal_engineaccess.log" || {
+            echo "Git scope gate did not execute the Meta scan and Manager preview" >&2
+            exit 1
+        }
+    else
+        run_without_skips "$package" "$test_pattern"
+    fi
     if [ "$package" = ./internal/engineaccess ] && [ -z "$TEST_FILTER" ]; then
         run_without_skips ./internal/service '^TestTableWriteNativeIdentityAgainstPostgres$'
     fi

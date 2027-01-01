@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -55,6 +56,38 @@ func TestGitStructuredDirectoryListingAndMetaNodesRetainCatalogPath(t *testing.T
 	got, ok := resourcetree.CatalogPathFromAttributes(node.Attributes)
 	if !ok || got.StringPath() != directory.StringPath() {
 		t.Fatalf("node catalog_path = %#v, want %s", node.Attributes, directory.StringPath())
+	}
+}
+
+func TestGitRefCollisionPreservesScannedIdentity(t *testing.T) {
+	db := openObjectCatalogScanTestDB(t)
+	runtime := NewFilesystemCatalogRuntime(db, slog.Default(), metaRepo.NewScanRepository(db), nil)
+	resource := &commonModels.Engine{ID: 91, Name: "Git demo", EngineType: gitplugin.Type}
+	provider := gitplugin.NewWithHTTPClient(nil)
+	branch := gitplugin.RefPath(91, []string{"team"}, "repo", gitplugin.KindBranch, "main")
+	tag := gitplugin.RefPath(91, []string{"team"}, "repo", gitplugin.KindTag, "main")
+	ctx, _ := scanflow.WithFileProgress(t.Context(), nil)
+	fixture := filesystemScanTestProvider{}
+	for _, pair := range [][]plugin.EngineCatalogPath{{branch, tag}, {tag, branch}} {
+		roots := []string{pair[0].StringPath(), pair[1].StringPath()}
+		if _, err := runtime.prepareFileScanWithCatalogPaths(ctx, fixture, fixture, nil, resource, roots, pair, "basic"); !errors.Is(err, metaRepo.ErrConflictingGitRef) {
+			t.Fatalf("expected conflict before scan, got %v", err)
+		}
+	}
+	_, node, err := runtime.ensureFilesystemScanRootWithCatalogPath(1, resource, provider, branch.StringPath(), branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runtime.ensureFilesystemScanRootWithCatalogPath(1, resource, provider, tag.StringPath(), tag); !errors.Is(err, metaRepo.ErrConflictingGitRef) {
+		t.Fatalf("precise tag scan: %v", err)
+	}
+	saved, err := metaRepo.NewScanRepository(db).GetNodeByIDForTenant(1, node.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := resourcetree.CatalogPathFromAttributes(saved.Attributes)
+	if !ok || catalogPathKey(*got) != catalogPathKey(branch) {
+		t.Fatal("lost original ref")
 	}
 }
 
