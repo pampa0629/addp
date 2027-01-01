@@ -87,8 +87,8 @@ func TestLineageLifecycleMigrationAgainstPostgres(t *testing.T) {
 		t.Fatalf("insert trigger dependency: %v", err)
 	}
 	keptNames := map[string]bool{"public.source": true, "public.current_target": true}
-	if err := NewScanRepository(tx).SoftDeleteItemsByNodeExceptFullNames(1, keptNames); err != nil {
-		t.Fatalf("reconcile missing items: %v", err)
+	if removed, err := NewScanRepository(tx).SoftDeleteItemsByNodeExceptFullNames(1, keptNames); err != nil || removed != 1 {
+		t.Fatalf("reconcile missing items: removed=%d err=%v", removed, err)
 	}
 	assertLineageRelationStatus(t, tx, 4, "stale")
 	assertLineageDependencyStatus(t, tx, 102, "stale")

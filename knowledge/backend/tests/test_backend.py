@@ -8,7 +8,7 @@ import sys
 import unittest
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from hashlib import sha256
+from hashlib import sha1, sha256
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from urllib.parse import quote
@@ -24,6 +24,7 @@ from batch_store import BatchStore
 from batch_worker import BatchWorkerConflict
 from flow import Document, Knowledge, PARSER_VERSION, NORMALIZATION_PROFILE
 from protection import ProjectionStore, snapshot_hash
+from index_delivery import Delivery, recover_writes
 from main import app
 from source import InternalSourceReader
 from migrations import migrate_database
@@ -34,6 +35,7 @@ BASE = "/api/v1/knowledge/libraries"
 PATH = "水利/库区 #1.pdf"
 PATH_2 = "水利/库区 #2.pdf"
 TEXT_PATH = "水利/库区 #3.md"
+GIT_PATH = "org/repo/main/README.md"
 TEXT_DATA = b"# Markdown\nSaturday from NFS"
 
 
@@ -140,6 +142,8 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.db.execute, sql.SQL("DROP SCHEMA {} CASCADE").format(ident))
         await self.db.execute(sql.SQL("SET search_path TO {}").format(ident))
         await self.db.execute(Path("schema.sql").read_text())
+        with psycopg.connect(os.environ["KNOWLEDGE_POSTGRES_TEST_DSN"]) as owner:
+            migrate_database(owner, schema=schema)
         self.permissions = {
             1: set(PERMISSION_KEYS) | {"iam.tenant_membership.read", "meta.catalog.read"},
             2: set(PERMISSION_KEYS) | {"meta.catalog.read"},
@@ -148,6 +152,7 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.tenant = 1
         self.allowed = {1}
         self.denied_refs = set()
+        self.git_data = None
         self.data = b"%PDF-1.4\nFriday"
         self.sent = []
         self.manager_requests = 0
@@ -258,7 +263,6 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await (await self.db.execute("SELECT state FROM pdf_generation")).fetchone(), ("active",))
 
     async def projection_feed(self, pages):
-        await self.db.execute(Path("migrations/000003_security_protection_projection.sql").read_text())
         calls = []
         tokens = AsyncMock()
         tokens.token.return_value = "synthetic"
@@ -424,7 +428,6 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         )).fetchall(), [("failed", None, False)])
 
     async def seed_pdf_projection(self):
-        await self.db.execute(Path("migrations/000003_security_protection_projection.sql").read_text())
         snapshot = snapshot_hash("Friday", False, PARSER_VERSION, NORMALIZATION_PROFILE)
         payload = {
             "projection_id": "p", "revision": "r1", "source_snapshot_hash": snapshot, "state": "active",
@@ -522,6 +525,121 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         # Late external hits are not a published generation.
         response = await self.call(1, "POST", self.library + "/search", 200, json={"query": "Friday"})
         self.assertEqual(response.json(), [])
+
+    async def test_recover_lost_submission_and_lost_cleanup_without_resending(self):
+        doc = Document(1, 1, 4, 7)
+        sent = []
+        tasks = {}
+        pending = True
+
+        def meili(request):
+            if request.url.host != "search.invalid":
+                return self.remote(request)
+            if request.method == "POST":
+                self.remote(request)
+                sent.append(request.url.path)
+                uid = len(sent) - 1
+                tasks[uid] = {"uid": uid, "status": "succeeded", **self.search_task}
+                raise httpx.ReadTimeout("lost acknowledgement")
+            if request.url.path == "/tasks":
+                self.assertEqual(request.url.params["indexUids"], "knowledge_pdf")
+                rows = [t for t in tasks.values() if t["type"] == request.url.params["types"]]
+                return httpx.Response(200, json={"total": len(rows), "results": rows, "next": None})
+            uid = int(request.url.path.rsplit("/", 1)[1])
+            return httpx.Response(200, json={**tasks[uid], "status": "processing" if pending else "succeeded"})
+
+        async def check(open_writer, receipts):
+            self.assertEqual(await (await self.db.execute(
+                "SELECT writer_open,state,parts FROM pdf_generation"
+            )).fetchall(), [(open_writer, "failed", None)])
+            self.assertEqual(await (await self.db.execute(
+                "SELECT operation,task_uid FROM knowledge_index_delivery ORDER BY operation DESC"
+            )).fetchall(), receipts)
+
+        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
+                          new=httpx.MockTransport(meili).handle_async_request):
+            await self.call(1, "POST", self.path, 503)
+            await check(True, [("write", None)])
+            await recover_writes(self.db, app.state.index, replace(doc, tenant=2))
+            with patch.object(app.state.index, "endpoint_hash", "0" * 64):
+                await recover_writes(self.db, app.state.index, doc)
+            await check(True, [("write", None)])
+            await recover_writes(self.db, app.state.index, doc)
+            await check(True, [("write", 0)])
+            self.assertEqual(len(sent), 1)
+            pending = False
+            await recover_writes(self.db, app.state.index, doc)
+            await check(True, [("write", 0), ("cleanup", None)])
+            await recover_writes(self.db, app.state.index, doc)
+            await check(False, [("write", 0), ("cleanup", 1)])
+            await recover_writes(self.db, app.state.index, doc)
+            await Knowledge(self.db, None, None, "", app.state.index).collect(doc)
+            self.assertEqual(sent, ["/indexes/knowledge_pdf/documents", "/indexes/knowledge_pdf/documents/delete"])
+            self.assertFalse(self.index)
+
+    async def test_concurrent_recovery_elects_one_sender_and_rechecks_cleanup_identity(self):
+        doc = Document(1, 1, 4, 7)
+        index = app.state.index
+        async with self.db.transaction():
+            with self.assertRaisesRegex(RuntimeError, "independent commit"):
+                await Delivery(self.db, index, uuid4(), "write").reserve(doc)
+        with patch.object(index, "wait", side_effect=httpx.ReadTimeout("lost poll")):
+            await self.call(1, "POST", self.path, 503)
+        generation = UUID(self.search_task["customMetadata"])
+        cleanup_sent = asyncio.Event()
+        release = asyncio.Event()
+
+        async def remove(target, *, submitted):
+            self.assertEqual(target, generation)
+            await submitted(2, self.search_task["enqueuedAt"])
+            cleanup_sent.set()
+            await release.wait()
+            raise httpx.ReadTimeout("lost cleanup poll")
+
+        def receipt(request):
+            if request.url.path == "/tasks/2":
+                return httpx.Response(200, json={**self.search_task, "type": "documentDeletion",
+                    "customMetadata": str(uuid4()), "uid": 2, "status": "succeeded"})
+            return self.remote(request)
+
+        async with await psycopg.AsyncConnection.connect(os.environ["KNOWLEDGE_DSN"], autocommit=True) as peer:
+            with patch.object(index, "remove", side_effect=remove) as delete, patch.object(
+                httpx.AsyncHTTPTransport, "handle_async_request", new=httpx.MockTransport(receipt).handle_async_request
+            ):
+                first = asyncio.create_task(recover_writes(self.db, index, doc))
+                try:
+                    await asyncio.wait_for(cleanup_sent.wait(), timeout=2)
+                    await recover_writes(peer, index, doc)
+                    delete.assert_awaited_once()
+                finally:
+                    release.set()
+                    await first
+        self.assertEqual(await (await self.db.execute(
+            "SELECT state,writer_open,failure_code FROM pdf_generation"
+        )).fetchall(), [("failed", True, "index_write_unknown")])
+
+    async def test_next_link_recovers_only_confirmed_original_without_history_scan(self):
+        dispatches = []
+        failed = False
+        def transport(request):
+            nonlocal failed
+            if request.url.host == "search.invalid":
+                self.assertNotEqual(request.url.path, "/tasks")
+                if request.method == "POST":
+                    dispatches.append(request.url.path)
+                if request.url.path == "/tasks/1" and not failed:
+                    failed = True
+                    raise httpx.ReadTimeout("lost poll")
+            return self.remote(request)
+        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
+                          new=httpx.MockTransport(transport).handle_async_request):
+            await self.call(1, "POST", self.path, 503)
+            await self.call(1, "POST", self.path, 201)
+        self.assertEqual(dispatches, ["/indexes/knowledge_pdf/documents", "/indexes/knowledge_pdf/documents/delete",
+                                       "/indexes/knowledge_pdf/documents"])
+        self.assertEqual(await (await self.db.execute(
+            "SELECT writer_open,state,failure_code FROM pdf_generation ORDER BY state"
+        )).fetchall(), [(False, "active", None), (False, "failed", "index_write_reconciled")])
 
     async def test_index_failure_and_unknown_receipts_are_distinct(self):
         cases = (
@@ -724,12 +842,15 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                 PATH_2: (8, "file", b"%PDF-1.4\nSaturday"),
                 TEXT_PATH: (9, "file", TEXT_DATA),
             }
+            if self.git_data is not None:
+                sources[GIT_PATH] = (9, "file", self.git_data)
             self.assertIn(ref, sources)
             item_id, kind, data = sources[ref]
-            self.assertEqual(
-                request.url.params["locator"],
-                f"addp://engine/4/path/{quote(ref)}?type={kind}&item_id={item_id}",
-            )
+            locator = f"addp://engine/4/path/{quote(ref)}?type={kind}&item_id={item_id}"
+            if ref == GIT_PATH:
+                self.assertTrue(request.url.params["locator"].startswith(locator + "&catalog_path="))
+            else:
+                self.assertEqual(request.url.params["locator"], locator)
             if self.unavailable:
                 return httpx.Response(503)
             if member not in self.allowed or ref in self.denied_refs:
@@ -737,6 +858,11 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                     return httpx.Response(403, headers={"X-ADDP-Error-Code": "source_authorization_required"})
                 return httpx.Response(403)
             if request.method == "HEAD":
+                if ref == GIT_PATH:
+                    self.assertEqual(request.headers.get("X-ADDP-Git-Blob"), "check")
+                    blob = sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
+                    return httpx.Response(204, headers={"X-ADDP-Git-Blob": blob})
+                self.assertNotIn("X-ADDP-Git-Blob", request.headers)
                 return httpx.Response(204)
             if system_stream:
                 self.source_requests += 1
@@ -1414,9 +1540,6 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.reads, reads)
 
     async def test_paged_search_rechecks_source_after_cursor_issuance(self):
-        schema = (await (await self.db.execute("SELECT current_schema()")).fetchone())[0]
-        with psycopg.connect(os.environ["KNOWLEDGE_POSTGRES_TEST_DSN"]) as owner:
-            migrate_database(owner, schema=schema)
         await self.call(1, "POST", self.path, 201)
         await self.call(1, "POST", self.library + "/engines/4/items/8", 201)
         await self.call(1, "PUT", self.library + "/readers/2", 204)
@@ -1464,6 +1587,54 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
 
         self.allowed.remove(2)
         await self.call(2, "GET", generation + "/citations/0", 403)
+
+    async def test_git_search_and_citation_recheck_version_and_current_grant(self):
+        metadata = markdown_file_item()
+        metadata.update(name="README.md", full_name=GIT_PATH)
+        metadata["attributes"]["storage"] = {"catalog_path": {
+            "version": "catalog.path/v1", "engine_id": 4, "segments": [
+                {"term": "service", "kind": "service", "name": ""},
+                {"term": "namespace", "kind": "namespace", "name": "org"},
+                {"term": "repository", "kind": "repository", "name": "repo"},
+                {"term": "ref", "kind": "branch", "name": "main"},
+                {"term": "file", "kind": "file", "name": "README.md"},
+            ],
+        }}
+        with patch(__name__ + ".markdown_file_item", return_value=metadata):
+            self.git_data = b"# Markdown old"
+            path = self.library + "/engines/4/items/9"
+            link = await self.call(1, "POST", path + "/text-link", 201)
+            generation = path + "/text-generations/" + link.json()["generation"]
+            cite = generation + "/citations/0"
+            await self.call(1, "PUT", self.library + "/readers/2", 204)
+            self.allowed.add(2)
+            query = {"query": "Markdown"}
+            search = self.library + "/search"
+            before = (await self.call(2, "POST", search + "/page", 200, json=query)).json()
+            self.assertEqual(before["data"][0]["text"], "# Markdown old")
+            self.assertFalse(before["page"]["stale_index"])
+            await self.call(2, "GET", cite, 200)
+            self.git_data = b"# Markdown new"
+            reads = self.reads
+            for url in (search, BASE + "/search"):
+                page = (await self.call(2, "POST", url + "/page", 200, json=query)).json()
+                self.assertEqual(page["data"], [])
+                self.assertTrue(page["page"]["stale_index"])
+                self.assertEqual((await self.call(2, "POST", url, 200, json=query)).json(), [])
+            self.assertEqual(self.reads, reads)
+            changed = await self.call(2, "GET", cite, 409)
+            self.assertEqual(changed.json()["error_code"], "source_version_changed")
+            self.allowed.remove(2)
+            await self.call(2, "GET", cite, 403)
+            await self.call(2, "POST", search, 403, json=query)
+            refresh = await self.call(1, "POST", generation + "/refresh", 200)
+            await self.call(2, "GET", cite, 403)
+            self.allowed.add(2)
+            await self.call(2, "GET", cite, 409)
+            current = path + "/text-generations/" + refresh.json()["generation"] + "/citations/0"
+            self.assertEqual((await self.call(2, "GET", current, 200)).json()["text"], "# Markdown new")
+            refreshed = (await self.call(2, "POST", search, 200, json=query)).json()
+            self.assertEqual([hit["text"] for hit in refreshed], ["# Markdown new"])
 
     async def test_file_storage_markdown_uses_library_search_and_source_permissions(self):
         text_source = self.library + "/engines/4/items/9/text-link"
@@ -1594,7 +1765,8 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         await self.call(1, "GET", old + "/citations/0", 503)
         self.unavailable = False
         self.data = b"%PDF-1.4\nMonday"
-        await self.call(1, "GET", old + "/citations/0", 403)
+        changed = await self.call(1, "GET", old + "/citations/0", 409)
+        self.assertEqual(changed.json()["error_code"], "source_version_changed")
         new = await self.call(1, "POST", old + "/refresh", 200)
         await self.call(1, "DELETE", old, 204)
         current = self.path + "/generations/" + new.json()["generation"]

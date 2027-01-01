@@ -82,14 +82,14 @@ function sourceLabel(hit) {
   return `${name} · ${t('knowledge.engineNumber', { id: hit.engine_id })} · ${t('knowledge.itemNumber', { id: hit.item_id })}`
 }
 
-function showFailure(error) {
+function showFailure(error, citation = false) {
   if (invalidatesSearchResults(error)) {
     hits.value = []
     searchCursor.value = ''
     closeCitation()
   }
   failed.value = true
-  message.value = searchErrorMessage(error)
+  message.value = searchErrorMessage(error, citation)
 }
 
 async function search() {
@@ -110,7 +110,8 @@ async function search() {
     if (!scope.current(ticket)) return
     hits.value = Array.isArray(result?.data) ? result.data : []
     searchCursor.value = result?.page?.next_cursor || ''
-    if (!hits.value.length) message.value = 'tenantSearchNoHits'
+    if (result?.page?.stale_index) message.value = 'staleIndex'
+    else if (!hits.value.length) message.value = 'tenantSearchNoHits'
   } catch (error) {
     if (!scope.current(ticket)) return
     showFailure(error)
@@ -134,6 +135,7 @@ async function loadMore() {
     if (!scope.current(ticket)) return
     hits.value = hits.value.concat(Array.isArray(result?.data) ? result.data : [])
     searchCursor.value = result?.page?.next_cursor || ''
+    if (result?.page?.stale_index) message.value = 'staleIndex'
   } catch (error) {
     if (!scope.current(ticket)) return
     showFailure(error)
@@ -168,7 +170,7 @@ async function open(hit) {
     }
   } catch (error) {
     if (!scope.current(ticket)) return
-    showFailure(error)
+    showFailure(error, true)
   } finally {
     if (scope.current(ticket)) busy.value = false
   }

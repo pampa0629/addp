@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/addp/common/execution"
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
@@ -24,49 +25,42 @@ type documentInput struct {
 	ExpiresAt     time.Time                 `json:"expires_at"`
 	Digest        string                    `json:"config_digest"`
 	Item          int64                     `json:"item_id"`
+	Generation    string                    `json:"generation,omitempty"`
 	Config        *execution.KnowledgeBatch `json:"config"`
 }
 
 // DocumentInput uses the persisted configuration of a live attempt. A
 // successful return never replaces System's per-operation authorization.
 func (a Attempt) DocumentInput(ctx context.Context, db *gorm.DB, item int64) ([]byte, error) {
-	input, err := a.documentScope(ctx, db, item)
+	return a.documentInput(ctx, db, item, uuid.Nil)
+}
+
+func (a Attempt) documentInput(ctx context.Context, db *gorm.DB, item int64, reserved uuid.UUID) ([]byte, error) {
+	input, err := a.documentScope(ctx, db, item, reserved)
 	if err != nil {
 		return nil, err
 	}
 	return json.Marshal(input)
 }
 
-func (a Attempt) documentScope(ctx context.Context, db *gorm.DB, item int64) (*documentInput, error) {
+func (a Attempt) documentScope(ctx context.Context, db *gorm.DB, item int64, reserved uuid.UUID) (*documentInput, error) {
 	var input documentInput
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		config, err := a.lockRunning(ctx, tx)
+		config, entry, err := a.lockDocument(ctx, tx, item)
 		if err != nil {
 			return err
 		}
-		p := a.Grant.Pending
-		for _, entry := range config.Entries {
-			if entry.ItemID != item {
-				continue
-			}
-			key := fmt.Sprintf("%d:%s", item, entry.SourceDigest)
-			var ok bool
-			if err := tx.Raw(`SELECT ((item_states->>?)='building') IS TRUE AND NOT EXISTS (
-				SELECT FROM pdf_generation g WHERE g.tenant=b.tenant AND g.library=b.library
-				AND g.engine=? AND g.item=? AND g.state IN ('building','active'))
-				FROM knowledge_batch b WHERE tenant=? AND library=? AND batch=?`,
-				key, entry.EngineID, item, p.Actor.Tenant, p.Library, p.Batch).Row().Scan(&ok); err != nil {
-				return err
-			}
-			if !ok {
-				return ErrScope
-			}
-			input = documentInput{Execution: p.ID, Attempt: a.Lease.Attempt, Token: a.Lease.Token,
-				Tenant: p.Actor.Tenant, Membership: p.Actor.Membership, Authorization: a.Grant.AuthorizationID,
-				ExpiresAt: a.Grant.ExpiresAt.UTC(), Digest: p.Digest, Item: item, Config: config}
-			return nil
+		if err := a.checkGeneration(tx, entry, reserved); err != nil {
+			return err
 		}
-		return ErrScope
+		p := a.Grant.Pending
+		input = documentInput{Execution: p.ID, Attempt: a.Lease.Attempt, Token: a.Lease.Token,
+			Tenant: p.Actor.Tenant, Membership: p.Actor.Membership, Authorization: a.Grant.AuthorizationID,
+			ExpiresAt: a.Grant.ExpiresAt.UTC(), Digest: p.Digest, Item: item, Config: config}
+		if reserved != uuid.Nil {
+			input.Generation = reserved.String()
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -78,7 +72,11 @@ func (a Attempt) documentScope(ctx context.Context, db *gorm.DB, item int64) (*d
 // caller owns both ends and must close them on return or cancellation. EOF
 // ends the conversation, never confirming publication or successful parsing.
 func (a Attempt) GuardDocument(ctx context.Context, db *gorm.DB, item int64, requests io.Reader, replies io.Writer) error {
-	raw, err := a.DocumentInput(ctx, db, item)
+	return a.guardDocument(ctx, db, item, uuid.Nil, requests, replies)
+}
+
+func (a Attempt) guardDocument(ctx context.Context, db *gorm.DB, item int64, reserved uuid.UUID, requests io.Reader, replies io.Writer) error {
+	raw, err := a.documentInput(ctx, db, item, reserved)
 	if err != nil {
 		return err
 	}
@@ -98,7 +96,7 @@ func (a Attempt) GuardDocument(ctx context.Context, db *gorm.DB, item int64, req
 		if string(request[:]) != expected {
 			return ErrScope
 		}
-		if _, err := a.documentScope(ctx, db, item); err != nil {
+		if _, err := a.documentScope(ctx, db, item, reserved); err != nil {
 			return err
 		}
 		if _, err := io.WriteString(replies, "true\n"); err != nil {

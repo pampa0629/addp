@@ -55,6 +55,27 @@ test('requests incremental deep scanning for Git nodes only', async ({ page }) =
   await expect.poll(() => backend.deepScanRequests).toEqual([{
     engine_id: engine.id, targets: [locator], scan_depth: 'deep', force: false, source: 'manager'
   }])
+  backend.scanProgress = {
+    phase: 'finalizing', files_total_known: true, files_discovered: 0, directories_discovered: 1,
+    items_total_known: true, items_planned: 0, items_completed: 0, items_succeeded: 0, items_failed: 0,
+    git_changes: { added: 0, modified: 0, deleted: 0, unchanged: 71 }
+  }
+  backend.executionTimeMs = 2788
+  backend.executionStatus = 'success'
+  const status = page.locator('.scan-status')
+  await expect(status.locator('.el-progress')).toHaveClass(/is-success/)
+  await expect(status).toContainText('共 71 个文件')
+  await expect(status).toContainText('新增 0，变更 0，删除 0，未变化 71')
+  await expect(status).toContainText('耗时 2.79 秒')
+  await expect(status).not.toContainText('0/0')
+  await expect(status).toHaveCount(0)
+  const details = page.locator('.node-panel .el-descriptions')
+  await expect(details).toContainText('未变化 71')
+  await expect(details).toContainText('耗时 2.79 秒')
+  await treeNodeContent(page, engine.name).click()
+  await expect(details).not.toContainText('未变化 71')
+  await treeNodeContent(page, 'doc').click()
+  await expect(details).toContainText('未变化 71')
 })
 
 test('keeps the new selection when a node deep scan finishes', async ({ page }) => {
@@ -299,6 +320,7 @@ async function installMockBackend(page, options = {}) {
       return fulfillJSON(route, {
         execution_id: 'node-deep-scan-1', status: state.executionStatus,
         started_at: new Date(Date.now() - 120000).toISOString(),
+        execution_time_ms: state.executionTimeMs,
         scan_progress: state.scanProgress,
         progress: state.executionStatus === 'success' ? 100 : state.progress,
         error_details: state.executionStatus === 'failed' ? {
@@ -351,7 +373,10 @@ async function installMockBackend(page, options = {}) {
       return fulfillJSON(route, node)
     }
     if (path === `/api/v1/meta/resource-tree/${TIDB_ENGINE.id}/ancestors`) {
-      return fulfillJSON(route, { ancestors: [{ ...shallowTree(), children: [] }], target_locator: ROOT_LOCATOR })
+      const root = options.tree || shallowTree()
+      const ancestors = [{ ...root, children: [] }]
+      if (options.node && url.searchParams.get('locator') === options.node.locator) ancestors.push(options.node)
+      return fulfillJSON(route, { ancestors, target_locator: ancestors.at(-1).locator })
     }
 
     return fulfillJSON(route, {})

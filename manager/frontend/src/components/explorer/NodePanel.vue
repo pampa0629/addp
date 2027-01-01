@@ -63,7 +63,13 @@
         <el-descriptions-item :label="t('meta.itemType')">{{ typeLabel }}</el-descriptions-item>
         <el-descriptions-item :label="t('meta.fullName')">{{ fullName }}</el-descriptions-item>
         <el-descriptions-item :label="t('meta.itemCount')">{{ metadataItemCount }}</el-descriptions-item>
-        <el-descriptions-item v-if="currentScanStatus" :label="t('manager.explorer.nodeScan.currentStatusLabel')">{{ currentScanStatus }}</el-descriptions-item>
+        <el-descriptions-item v-if="currentScanStatus" :label="t('manager.explorer.nodeScan.currentStatusLabel')">
+          {{ currentScanStatus }}
+          <template v-if="gitScanResult">
+            <div v-for="line in gitScanResult.lines" :key="line">{{ line }}</div>
+            <div v-if="gitScanResult.timing">{{ gitScanResult.timing }}</div>
+          </template>
+        </el-descriptions-item>
         <el-descriptions-item :label="t('manager.explorer.nodeScan.statusLabel')">{{ scanSummary.status }}</el-descriptions-item>
         <el-descriptions-item :label="t('manager.explorer.nodeScan.depthLabel')">{{ scanSummary.depth }}</el-descriptions-item>
         <el-descriptions-item :label="t('manager.explorer.nodeScan.successTimeLabel')">{{ scanSummary.scannedAt }}</el-descriptions-item>
@@ -147,6 +153,7 @@ import UploadDialog from '@/components/explorer/UploadDialog.vue'
 import { useExplorerStore } from '@/stores/explorer'
 import { useAuthStore } from '@/store/auth'
 import { isVectorizableRangeNode } from '@/utils/vectorization'
+import { scanProgressView } from '@/utils/scanProgress'
 import { buildNodeScanSummary } from '@/utils/nodeScanSummary'
 import { resourceTreeRefreshKind } from '@/utils/dataExplorerSelection'
 import { uploadedLocatorsVisible } from '@/utils/uploadVisibility'
@@ -237,8 +244,13 @@ const metadataItemCount = computed(() => {
   return props.selectedNode?.metadata?.item_count ?? 0
 })
 
+const currentExecution = computed(() => store.scanExecutions[props.selectedNode?.locator])
+const gitScanResult = computed(() => {
+  const run = currentExecution.value
+  return run?.status === 'success' && run.scan_progress?.git_changes ? scanProgressView(run, t) : null
+})
 const currentScanStatus = computed(() => {
-  const execution = store.scanExecutions[props.selectedNode?.locator]
+  const execution = currentExecution.value
   if (!execution) return ''
   const status = ['pending', 'running', 'success', 'failed', 'timeout', 'cancelled'].includes(execution.status) ? execution.status : 'unknown'
   return t(`common.executionSteps.states.${status}`)

@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime
+from hashlib import sha256
 
 import httpx
 
@@ -13,15 +14,21 @@ class IndexTaskFailed(RuntimeError):
     """Submission did not start, or a matching task reached failed or canceled."""
 
 
+def _stamp(task):
+    stamp = task.get("enqueuedAt")
+    if not isinstance(stamp, str) or datetime.fromisoformat(stamp).tzinfo is None:
+        raise ValueError("invalid index enqueue time")
+    return stamp
+
+
 def _task(response, key, *, kind=None, enqueued=None, correlation=None):
     try:
         task = response.raise_for_status().json()
         if not isinstance(task, dict) or type(task.get(key)) is not int or task[key] < 0:
             raise ValueError
         if kind is not None:
-            stamp = task.get("enqueuedAt")
+            stamp = _stamp(task)
             if (task.get("indexUid") != INDEX or task.get("type") != kind
-                    or not isinstance(stamp, str) or datetime.fromisoformat(stamp).tzinfo is None
                     or (enqueued is not None and stamp != enqueued)
                     or (correlation is not None and task.get("customMetadata") != correlation)):
                 raise ValueError
@@ -37,8 +44,9 @@ class SearchIndex:
         )
         self.dimensions = dimensions
         self.path = "/indexes/" + INDEX
+        self.endpoint_hash = sha256(str(self.client.build_request("GET", self.path).url).encode()).hexdigest()
 
-    async def submit(self, method, suffix, body, *, kind=None, correlation=None):
+    async def submit(self, method, suffix, body, *, kind=None, correlation=None, submitted=None):
         params = {"customMetadata": correlation} if correlation is not None else None
         try:
             response = await self.client.request(method, self.path + suffix, params=params, json=body)
@@ -47,27 +55,69 @@ class SearchIndex:
             # during polling must keep the original write unresolved.
             raise IndexTaskFailed("index connection unavailable") from exc
         task = _task(response, "taskUid", kind=kind)
+        if submitted is not None:
+            await submitted(task["taskUid"], task["enqueuedAt"])
         await self.wait(task["taskUid"], kind=kind, enqueued=task.get("enqueuedAt"), correlation=correlation)
 
-    async def wait(self, uid, *, kind=None, enqueued=None, correlation=None):
+    async def find_task(self, kind, correlation):
+        """Resolve a lost submission from a bounded, complete index history."""
+        match = None
+        previous = cursor = total = None
+        seen = 0
+        params = {"indexUids": INDEX, "types": kind, "limit": 100}
+        while True:
+            if cursor is not None:
+                params["from"] = cursor  # UID 0 is a valid cursor.
+            page = (await self.client.get("/tasks", params=params)).raise_for_status().json()
+            if not isinstance(page, dict):
+                raise RuntimeError("invalid index task history")
+            rows = page.get("results")
+            count = page.get("total")
+            if (type(count) is not int or not 0 <= count <= 10000 or (total is not None and total != count)
+                    or not isinstance(rows, list) or len(rows) > 100 or "next" not in page):
+                raise RuntimeError("incomplete index task history")
+            total = count
+            for row in rows:
+                uid = row.get("uid") if isinstance(row, dict) else None
+                if (type(uid) is not int or uid < 0 or (previous is not None and uid >= previous)
+                        or (cursor is not None and uid != cursor)
+                        or row.get("indexUid") != INDEX or row.get("type") != kind):
+                    raise RuntimeError("invalid index task order or scope")
+                cursor, previous = None, uid
+                seen += 1
+                if row.get("customMetadata") == correlation:
+                    if match is not None:
+                        raise RuntimeError("ambiguous index task")
+                    match = uid, _stamp(row)
+            cursor = page["next"]
+            if seen == total and cursor is None:
+                return match
+            if (not rows or seen >= total or type(cursor) is not int or not 0 <= cursor < previous):
+                raise RuntimeError("incomplete index task history")
+
+    async def task_status(self, uid, *, kind=None, enqueued=None, correlation=None):
         if type(uid) is not int or uid < 0:
             raise RuntimeError("invalid index task id")
+        response = await self.client.get(f"/tasks/{uid}")
+        receipt = _task(response, "uid", kind=kind, enqueued=enqueued, correlation=correlation)
+        if receipt["uid"] != uid:
+            raise RuntimeError("index task id mismatch")
+        status = receipt.get("status")
+        if status not in ("succeeded", "failed", "canceled", "enqueued", "processing"):
+            raise RuntimeError("unknown index task status")
+        return status
+
+    async def wait(self, uid, *, kind=None, enqueued=None, correlation=None):
         async with asyncio.timeout(30):
             while True:
-                response = await self.client.get(f"/tasks/{uid}")
-                receipt = _task(response, "uid", kind=kind, enqueued=enqueued, correlation=correlation)
-                if receipt["uid"] != uid:
-                    raise RuntimeError("index task id mismatch")
-                status = receipt.get("status")
+                status = await self.task_status(uid, kind=kind, enqueued=enqueued, correlation=correlation)
                 if status == "succeeded":
                     return
                 if status in ("failed", "canceled"):
                     raise IndexTaskFailed("index task did not succeed")
-                if status not in ("enqueued", "processing"):
-                    raise RuntimeError("unknown index task status")
                 await asyncio.sleep(0.05)
 
-    async def write(self, doc, generation, parts, vectors):
+    async def write(self, doc, generation, parts, vectors, *, submitted):
         if vectors is not None and len(vectors) != len(parts):
             raise IndexTaskFailed("missing document vectors")
         await self.submit(
@@ -89,7 +139,7 @@ class SearchIndex:
                 for i, part in enumerate(parts)
             ],
             kind="documentAdditionOrUpdate",
-            correlation=str(generation),
+            correlation=str(generation), submitted=submitted,
         )
 
     async def search(self, doc, generation, query, vector):
@@ -149,6 +199,6 @@ class SearchIndex:
         response = await self.client.post(self.path + "/search", json=body)
         return [row["id"] for row in response.raise_for_status().json()["hits"]]
 
-    async def remove(self, generation):
+    async def remove(self, generation, *, submitted=None):
         await self.submit("POST", "/documents/delete", {"filter": f'generation = "{generation.hex}"'},
-                          kind="documentDeletion", correlation=str(generation))
+                          kind="documentDeletion", correlation=str(generation), submitted=submitted)

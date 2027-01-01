@@ -11,12 +11,17 @@ from addp_common.client.inference import EmbeddingInput, InferenceClient
 from document_ingest import parse_document_text
 from format_facts import FormatFacts
 from psycopg.types.json import Jsonb
+from index_delivery import Delivery, recover_writes
 from search import IndexTaskFailed
 from search_revision import search_revision as build_search_revision
 
 PARSER_VERSION = "knowledge-pdf-reader/v1"
 TEXT_PARSER_VERSION = "knowledge-text-parser/v1"
 NORMALIZATION_PROFILE = "weknora-canonical-text/v1"
+
+
+class SourceVersionChanged(Exception):
+    """An authorized source no longer matches its indexed snapshot."""
 
 
 @dataclass(frozen=True)
@@ -55,6 +60,7 @@ class SearchScopePage:
     hits: list[Hit]
     next_offset: int
     exhausted: bool
+    stale_index: bool = False
 
 
 class Active(NamedTuple):
@@ -77,7 +83,11 @@ class Access(Protocol):
         """Recheck Meta catalog visibility without reading source bytes."""
         ...
 
-    async def check_source_read(self, doc: Document, source_format: str) -> None:
+    async def index_snapshot(self, doc: Document, source_format: str) -> tuple[bytes, str | None]:
+        """Bind Git files to the blob of the exact bytes being published."""
+        ...
+
+    async def check_source_read(self, doc: Document, source_format: str) -> str | None:
         """Observe current source read authorization without opening bytes."""
         ...
 
@@ -306,7 +316,7 @@ class Knowledge:
     async def _require(self, access, doc, generation, digest, state, source_format="pdf"):
         action = "index" if state == "building" else "read"
         if await self._current_digest(access, doc, action, source_format) != digest:
-            raise PermissionError("source changed")
+            raise SourceVersionChanged
         if not await (
             await self.db.execute(
                 f"SELECT 1 FROM pdf_generation WHERE {MATCH} AND generation=%s AND state=%s",
@@ -343,11 +353,8 @@ class Knowledge:
         # parser may request the payload repeatedly, but those requests must
         # reuse the same bytes.  Boundary checks below still revalidate the
         # current source digest and generation before publication.
-        source_data = (
-            await access.read(doc, "index")
-            if source_format == "pdf"
-            else await access.read_for(doc, "index", (source_format,))
-        )
+        source_data, git_blob = await access.index_snapshot(doc, source_format)
+        await recover_writes(self.db, self.index, doc)
         digest = sha256(source_data).hexdigest()
         generation = uuid4()
         async with self.db.transaction():
@@ -360,9 +367,9 @@ class Knowledge:
                 if old.rowcount != 1:
                     raise PermissionError("stale replacement")
             await self.db.execute(
-                "INSERT INTO pdf_generation (tenant,library,engine,item,generation,digest,source_format,state,profile) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,'building',%s)",
-                (*doc.key, generation, digest, source_format, self.profile if source_format == "pdf" else ""),
+                "INSERT INTO pdf_generation (tenant,library,engine,item,generation,digest,source_format,state,profile,git_blob) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,'building',%s,%s)",
+                (*doc.key, generation, digest, source_format, self.profile if source_format == "pdf" else "", git_blob),
             )
 
         async def check():
@@ -378,9 +385,13 @@ class Knowledge:
                 await check()
                 model = await self._vectors(doc, [p["text"] for p in parts], check)
             await check()
+            delivery = Delivery(self.db, self.index, generation, "write")
+            if not await delivery.reserve(doc):
+                raise PermissionError("generation is not writable")
             write_pending = True
             try:
-                await self.index.write(doc, generation, parts, model.vectors if model else None)
+                await self.index.write(doc, generation, parts, model.vectors if model else None,
+                                       submitted=delivery.submitted)
             except IndexTaskFailed:
                 write_pending = False
                 raise
@@ -428,11 +439,7 @@ class Knowledge:
             if write_pending:
                 # Neither a broken HTTP exchange nor cancellation proves the
                 # remote task has stopped. Keep its durable writer barrier.
-                await self.db.execute(
-                    "UPDATE pdf_generation SET state=CASE WHEN state='building' THEN 'failed' ELSE state END, "
-                    "failure_code='index_write_unknown' WHERE generation=%s AND writer_open",
-                    (generation,),
-                )
+                await delivery.reject(doc, unresolved=True)
             else:
                 await self.db.execute(
                     "UPDATE pdf_generation SET writer_open=false, "
@@ -509,6 +516,15 @@ class Knowledge:
             await self._require_protection(access, doc, generation)
         return hits
 
+    async def _verify_search_source(self, access, doc, generation, source_format, git_blob):
+        # The same checks guard both plaintext loading and result delivery.
+        if await access.authorize_document(doc, (source_format,)) != source_format:
+            raise PermissionError("source format changed")
+        await self._require_protection(access, doc, generation)
+        if await access.check_source_read(doc, source_format) != git_blob:
+            # Includes pre-migration Git generations with no trusted blob.
+            raise SourceVersionChanged
+
     async def _search_scope(
         self,
         access: Access,
@@ -551,12 +567,13 @@ class Knowledge:
         # library is unnecessary.  Candidate generations are fetched in small
         # batches as pages arrive, then source and membership checks happen
         # before indexed parts are loaded.
-        active: dict[str, tuple[Document, str, UUID, str]] = {}
+        active: dict[str, tuple[Document, str | None, UUID, str]] = {}
         looked_up: set[UUID] = set()
         hits = []
-        loaded: dict[UUID, tuple[Document, str, object, str]] = {}
+        loaded: dict[UUID, tuple[Document, str | None, object, str]] = {}
         denied: set[UUID] = set()
         source_denied = False
+        stale_index = False
         seen: set[str] = set()
         page_size = limit
         exhausted = False
@@ -589,7 +606,7 @@ class Knowledge:
                 placeholders = ",".join(["%s"] * len(candidate_generations))
                 if library is None:
                     statement = (
-                        "SELECT generation,library,engine,item,digest,source_format FROM pdf_generation "
+                        "SELECT generation,library,engine,item,git_blob,source_format FROM pdf_generation "
                         "WHERE tenant=%s AND state='active' "
                         f"AND generation IN ({placeholders})"
                     )
@@ -607,16 +624,16 @@ class Knowledge:
                         {
                             generation.hex: (
                                 Document(tenant, current_library, engine, item),
-                                digest,
+                                git_blob,
                                 generation,
                                 source_format,
                             )
-                            for generation, current_library, engine, item, digest, source_format in rows
+                            for generation, current_library, engine, item, git_blob, source_format in rows
                         }
                     )
                 else:
                     statement = (
-                        "SELECT generation,engine,item,digest,source_format FROM pdf_generation "
+                        "SELECT generation,engine,item,git_blob,source_format FROM pdf_generation "
                         "WHERE tenant=%s AND library=%s AND state='active' "
                         f"AND generation IN ({placeholders})"
                     )
@@ -644,32 +661,27 @@ class Knowledge:
                         {
                             generation.hex: (
                                 Document(tenant, library, engine, item),
-                                digest,
+                                git_blob,
                                 generation,
                                 source_format,
                             )
-                            for generation, engine, item, digest, source_format in rows
+                            for generation, engine, item, git_blob, source_format in rows
                         }
                     )
             for candidate in ids:
                 generation_hex, separator, part_text = candidate.rpartition("_")
                 if not separator or not part_text.isdigit() or generation_hex not in active:
                     continue
-                doc, digest, generation, source_format = active[generation_hex]
+                doc, git_blob, generation, source_format = active[generation_hex]
                 if generation in denied:
                     continue
                 if generation not in loaded:
                     try:
-                        # Meta rechecks the current catalog grant and canonical
-                        # format. Search must not reopen every original document.
-                        if await access.authorize_document(doc, (source_format,)) != source_format:
-                            raise PermissionError("source format changed")
-                        # System observes the current source Grant without
-                        # opening Business bytes. This keeps library search
-                        # permission-equivalent to citation delivery while
-                        # avoiding repeated original reads per candidate.
-                        await access.check_source_read(doc, source_format)
-                        await self._require_protection(access, doc, generation)
+                        await self._verify_search_source(access, doc, generation, source_format, git_blob)
+                    except SourceVersionChanged:
+                        stale_index = True
+                        denied.add(generation)
+                        continue
                     except PermissionError as exc:
                         if getattr(exc, "error_code", "") == "source_authorization_required":
                             source_denied = True
@@ -692,7 +704,7 @@ class Knowledge:
                     except ValueError:
                         denied.add(generation)
                         continue
-                    loaded[generation] = (doc, digest, parts, source_format)
+                    loaded[generation] = (doc, git_blob, parts, source_format)
                 _, _, parts, source_format = loaded[generation]
                 part = int(part_text)
                 if part < 0 or part >= len(parts):
@@ -717,16 +729,9 @@ class Knowledge:
         # source of current catalog visibility, while source bytes are not read
         # again for every candidate.
         valid = set()
-        for generation, (doc, digest, _, source_format) in loaded.items():
+        for generation, (doc, git_blob, _, source_format) in loaded.items():
             try:
-                if await access.authorize_document(doc, (source_format,)) != source_format:
-                    raise PermissionError("source format changed")
-                # Reobserve the source Grant at the delivery boundary too.
-                # A grant can be revoked after candidate loading, and the
-                # indexed passage must not remain visible until the next
-                # request merely because the original was not reopened.
-                await access.check_source_read(doc, source_format)
-                await self._require_protection(access, doc, generation)
+                await self._verify_search_source(access, doc, generation, source_format, git_blob)
                 # A library search may span several requests to Meilisearch.
                 # Recheck the generation state immediately before delivery so
                 # an unlink or replacement that retires a generation after its
@@ -738,6 +743,9 @@ class Knowledge:
                     )
                 ).fetchone():
                     raise PermissionError("inactive generation")
+            except SourceVersionChanged:
+                stale_index = True
+                continue
             except PermissionError as exc:
                 if getattr(exc, "error_code", "") == "source_authorization_required":
                     source_denied = True
@@ -754,7 +762,7 @@ class Knowledge:
 
             raise SourceAuthorizationRequired
         if return_state:
-            return SearchScopePage(result, offset, exhausted)
+            return SearchScopePage(result, offset, exhausted, stale_index)
         return result
 
     async def search_revision(
@@ -869,18 +877,28 @@ class Knowledge:
             access, tenant, None, query, limit, offset, source_format, directory, status
         )
 
-    async def open(self, access: Access, citation: Citation):
+    async def _citation_generation(self, access, citation, formats):
         doc = citation.document
         require_user(access, doc)
         await access.require_library(doc, "read")
         row = await self._active(doc)
-        if not row or row.generation != citation.generation or row.source_format != "pdf":
+        if not row or row.source_format not in formats:
             raise PermissionError("inactive citation")
+        if row.generation != citation.generation:
+            # Do not disclose a replacement to someone who lost source access.
+            await access.check_source_read(doc, row.source_format)
+            await self._require_protection(access, doc, row.generation)
+            raise SourceVersionChanged
+        return row
+
+    async def open(self, access: Access, citation: Citation):
+        doc = citation.document
+        row = await self._citation_generation(access, citation, ("pdf",))
         # One authorized source snapshot serves the citation lookup, parser and
         # protection projection.  The digest binds it to the active generation.
         data = await access.read(doc)
         if sha256(data).hexdigest() != row.digest:
-            raise PermissionError("source changed")
+            raise SourceVersionChanged
         parts = await self._parts(access, doc, row, source_verified=True)
         if type(citation.part) is not int or not 0 <= citation.part < len(parts):
             raise PermissionError("unknown part")
@@ -924,11 +942,7 @@ class Knowledge:
 
     async def open_text(self, access: Access, citation: Citation):
         doc = citation.document
-        require_user(access, doc)
-        await access.require_library(doc, "read")
-        row = await self._active(doc)
-        if not row or row.generation != citation.generation or row.source_format not in ("text", "markdown"):
-            raise PermissionError("inactive citation")
+        row = await self._citation_generation(access, citation, ("text", "markdown"))
         parts = await self._parts(access, doc, row)
         if type(citation.part) is not int or not 0 <= citation.part < len(parts):
             raise PermissionError("unknown part")
@@ -940,7 +954,7 @@ class Knowledge:
             # text after a source/projection revision.
             data = await access.read_for(doc, "read", (row.source_format,))
             if sha256(data).hexdigest() != row.digest:
-                raise PermissionError("source changed")
+                raise SourceVersionChanged
             raw_parts = parse_document_text(
                 data,
                 row.digest,
@@ -968,12 +982,14 @@ class Knowledge:
             f"UPDATE pdf_generation SET state='retired',parts=NULL WHERE {MATCH} AND generation=%s",
             (*doc.key, generation),
         )
+        await recover_writes(self.db, self.index, doc)
 
     async def collect(self, doc: Document):
         retired = await (
             await self.db.execute(
                 "SELECT generation FROM pdf_generation "
-                f"WHERE {MATCH} AND state IN ('failed','retired') AND NOT writer_open",
+                f"WHERE {MATCH} AND state IN ('failed','retired') AND NOT writer_open "
+                "AND failure_code IS DISTINCT FROM 'index_write_reconciled'",
                 doc.key,
             )
         ).fetchall()

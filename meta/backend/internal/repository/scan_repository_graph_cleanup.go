@@ -136,7 +136,7 @@ func (r *ScanRepository) ReconcileWholeScope(item *models.MetaItem) ([]models.Me
 }
 
 // SoftDeleteItemsByNodeExceptFullNames 标记目录扫描中缺失的数据项，保留血缘身份。
-func (r *ScanRepository) SoftDeleteItemsByNodeExceptFullNames(nodeID uint, keepFullNames map[string]bool) error {
+func (r *ScanRepository) SoftDeleteItemsByNodeExceptFullNames(nodeID uint, keepFullNames map[string]bool) (int64, error) {
 	query := r.db.Where("node_id = ?", nodeID)
 	if len(keepFullNames) > 0 {
 		names := make([]string, 0, len(keepFullNames))
@@ -145,7 +145,8 @@ func (r *ScanRepository) SoftDeleteItemsByNodeExceptFullNames(nodeID uint, keepF
 		}
 		query = query.Where("full_name NOT IN ?", names)
 	}
-	return query.Delete(&models.MetaItem{}).Error
+	result := query.Delete(&models.MetaItem{})
+	return result.RowsAffected, result.Error
 }
 
 // HardDeleteItemsByNodeFullNames 硬删除当前节点下指定 full_name 的数据项。
@@ -164,24 +165,25 @@ func (r *ScanRepository) HardDeleteItemsByNodeFullNames(nodeID uint, fullNames m
 }
 
 // SoftDeleteChildNodesExceptFullNames marks missing direct children and their subtrees.
-func (r *ScanRepository) SoftDeleteChildNodesExceptFullNames(ctx context.Context, parent *models.MetaNode, keepFullNames map[string]bool) error {
+func (r *ScanRepository) SoftDeleteChildNodesExceptFullNames(ctx context.Context, parent *models.MetaNode, keepFullNames map[string]bool) (int64, error) {
 	return r.softDeleteChildSubtrees(ctx, parent, "full_name NOT IN ?", keepFullNames)
 }
 
 // SoftDeleteChildNodesByFullNames marks subtrees excluded by the current scan.
-func (r *ScanRepository) SoftDeleteChildNodesByFullNames(ctx context.Context, parent *models.MetaNode, fullNames map[string]bool) error {
+func (r *ScanRepository) SoftDeleteChildNodesByFullNames(ctx context.Context, parent *models.MetaNode, fullNames map[string]bool) (int64, error) {
 	if len(fullNames) == 0 {
-		return nil
+		return 0, nil
 	}
 	return r.softDeleteChildSubtrees(ctx, parent, "full_name IN ?", fullNames)
 }
 
-func (r *ScanRepository) softDeleteChildSubtrees(ctx context.Context, parent *models.MetaNode, nameFilter string, fullNames map[string]bool) error {
+func (r *ScanRepository) softDeleteChildSubtrees(ctx context.Context, parent *models.MetaNode, nameFilter string, fullNames map[string]bool) (int64, error) {
 	names := make([]string, 0, len(fullNames))
 	for name := range fullNames {
 		names = append(names, name)
 	}
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	var removed int64
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		roots := tx.Model(&models.MetaNode{}).Select("id").
 			Where("tenant_id = ? AND engine_id = ? AND parent_node_id = ?", parent.TenantID, parent.EngineID, parent.ID)
 		if len(names) > 0 {
@@ -193,12 +195,18 @@ func (r *ScanRepository) softDeleteChildSubtrees(ctx context.Context, parent *mo
 			SELECT child.id FROM meta.meta_node child JOIN scope ON child.parent_node_id = scope.id
 			WHERE child.tenant_id = ? AND child.engine_id = ?
 		) SELECT id FROM scope`
-		if err := tx.Where("tenant_id = ? AND engine_id = ?", parent.TenantID, parent.EngineID).
+		items := tx.Where("tenant_id = ? AND engine_id = ?", parent.TenantID, parent.EngineID).
 			Where("node_id IN ("+subtree+")", roots, parent.TenantID, parent.EngineID).
-			Delete(&models.MetaItem{}).Error; err != nil {
-			return err
+			Delete(&models.MetaItem{})
+		if items.Error != nil {
+			return items.Error
 		}
+		removed = items.RowsAffected
 		return tx.Where("id IN ("+subtree+")", roots, parent.TenantID, parent.EngineID).
 			Delete(&models.MetaNode{}).Error
 	})
+	if err != nil {
+		return 0, err
+	}
+	return removed, nil
 }

@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from uuid import UUID
 
+from psycopg.pq import TransactionStatus
 from addp_common.auth import AuthorizationContext
 from flow import Document, Knowledge
 from main import DocumentSummary, LibraryPassage, app
@@ -24,6 +25,7 @@ class _Result:
 
 class _Database:
     autocommit = True
+    info = SimpleNamespace(transaction_status=TransactionStatus.IDLE)
 
     def __init__(self):
         self.row = None
@@ -34,13 +36,18 @@ class _Database:
         yield self
 
     async def execute(self, statement, params=()):
+        if statement.startswith("INSERT INTO knowledge_index_delivery"):
+            return _Result(rowcount=1)
+        if statement.startswith("SELECT generation FROM pdf_generation") and "index_write_unknown" in statement:
+            return _Result(rows=())
         if statement.startswith("INSERT INTO pdf_generation"):
-            *key, generation, digest, source_format, profile = params
+            *key, generation, digest, source_format, profile, git_blob = params
             self.row = {
                 "key": tuple(key),
                 "generation": generation,
                 "digest": digest,
                 "source_format": source_format,
+                "git_blob": git_blob,
                 "profile": profile,
                 "model_version": None,
                 "deployment": None,
@@ -109,6 +116,9 @@ class _Access:
     async def text_format(self, doc):
         return "text"
 
+    async def index_snapshot(self, doc, source_format):
+        return await self.read_for(doc, "index", (source_format,)), None
+
     async def lock_publication(self, db, doc):
         await self.require_library(doc, "index")
 
@@ -121,7 +131,9 @@ class _Index:
     def __init__(self):
         self.generation = None
 
-    async def write(self, doc, generation, parts, vectors):
+    endpoint_hash = "a" * 64
+
+    async def write(self, doc, generation, parts, vectors, *, submitted):
         self.generation = generation
         self.parts = parts
 

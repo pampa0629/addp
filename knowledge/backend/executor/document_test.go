@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"testing"
 	"time"
@@ -38,6 +39,16 @@ func (r *checkObserver) Read(buf []byte) (int, error) {
 // Python owns item transitions. Use its real BatchStore against the same
 // private schema. The Go lease is only sent through the child's stdin.
 func TestDocumentHandoff(t *testing.T) {
+	runHandoff(t, "")
+}
+
+func TestReservedHandoff(t *testing.T) {
+	for _, phase := range []string{"stage", "stage-denied", "stage-lost", "stage-expired"} {
+		t.Run(phase, func(t *testing.T) { runHandoff(t, phase) })
+	}
+}
+
+func runHandoff(t *testing.T, stage string) {
 	db := postgresDB(t)
 	ctx := actor(t.Context(), "31")
 	const item = 9007199254740993
@@ -65,6 +76,7 @@ func TestDocumentHandoff(t *testing.T) {
 	}
 	var schema string
 	must(t, db.Raw("SELECT current_schema()").Row().Scan(&schema))
+	var reservation *ReservedDocument
 	probe := func(phase string, stopAt int) {
 		t.Helper()
 		childCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -89,19 +101,63 @@ func TestDocumentHandoff(t *testing.T) {
 			}
 			return nil
 		}}
-		guardErr := a.GuardDocument(childCtx, db, item, observer, input)
+		var guardErr error
+		if reservation == nil {
+			guardErr = a.GuardDocument(childCtx, db, item, observer, input)
+		} else {
+			guardErr = reservation.GuardDocument(childCtx, db, observer, input)
+		}
 		input.Close()
 		must(t, cmd.Wait())
 		if stopAt == 0 {
 			must(t, guardErr)
-			if observer.count != 6 {
-				t.Fatalf("expected 6 checks, got %d", observer.count)
+			want := 6
+			switch phase {
+			case "stage":
+				want = 11
+			case "stage-denied":
+				want = 10
+			case "stage-lost":
+				want = 9
+			}
+			if observer.count != want {
+				t.Fatalf("expected %d checks, got %d", want, observer.count)
 			}
 		} else if !errors.Is(guardErr, commonapi.ErrConflict) || observer.count != stopAt {
 			t.Fatal("closed lease did not stop child")
 		}
 	}
 	probe("claim", 0)
+	if stage != "" {
+		migration, err := os.ReadFile("../migrations/000008_index_delivery.sql")
+		must(t, err)
+		must(t, db.Exec(string(migration)).Error)
+		reservation, err = a.ReserveDocument(ctx, db, item)
+		must(t, err)
+		stopAt := 0
+		if stage == "stage-expired" {
+			stopAt = 10 // first lease check after the external write
+		}
+		probe(stage, stopAt)
+		var state, code string
+		var open, hidden, received bool
+		must(t, db.Raw(`SELECT state,COALESCE(failure_code,''),writer_open,parts IS NULL,
+            task_uid=0 AND enqueued_at='2027-01-01T00:00:00.123456789Z'
+            FROM pdf_generation JOIN knowledge_index_delivery USING(generation)
+            WHERE generation=? AND operation='write'`, reservation.Generation()).Row().Scan(&state, &code, &open, &hidden, &received))
+		if !open || !hidden || !received {
+			t.Fatal("missing writer fence or receipt, or premature delivery")
+		}
+		if stage == "stage" {
+			if state != "building" || code != "" {
+				t.Fatal("unexpected publication")
+			}
+			must(t, reservation.Check(ctx, db))
+		} else if state != "failed" || code != "index_write_unknown" {
+			t.Fatal("unconfirmed cleanup did not retain the barrier")
+		}
+		return
+	}
 	if body, err := a.DocumentInput(ctx, db, item-1); !errors.Is(err, ErrScope) || body != nil {
 		t.Fatal("wrong item handed off")
 	}
@@ -128,6 +184,10 @@ func TestDocumentHandoff(t *testing.T) {
 		t.Fatal("document linked online after claim")
 	}
 	must(t, db.Exec("UPDATE pdf_generation SET state='retired' WHERE item=?", item).Error)
+	if body, err := a.DocumentInput(ctx, db, item); !errors.Is(err, ErrScope) || body != nil {
+		t.Fatal("retired document with unsettled write")
+	}
+	must(t, db.Exec("UPDATE pdf_generation SET writer_open=false WHERE item=?", item).Error)
 	_, err = a.DocumentInput(ctx, db, item)
 	must(t, err)
 	must(t, db.Exec("UPDATE library_member SET role='viewer'").Error)

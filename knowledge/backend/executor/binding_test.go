@@ -258,6 +258,14 @@ func blockedClaim(t *testing.T, db *gorm.DB, p Pending, beforeRelease func(*gorm
 		}
 		done <- err
 	}()
+	waitForBlock(t, tx, pid, done)
+	beforeRelease(tx)
+	must(t, tx.Commit().Error)
+	return <-done
+}
+
+func waitForBlock(t *testing.T, tx *gorm.DB, pid int, done <-chan error) {
+	t.Helper()
 	for {
 		var waiting bool
 		must(t, tx.Raw("SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND ?=ANY(pg_blocking_pids(pid)))", pid).Row().Scan(&waiting))
@@ -265,14 +273,11 @@ func blockedClaim(t *testing.T, db *gorm.DB, p Pending, beforeRelease func(*gorm
 			break
 		}
 		select {
-		case <-done:
-			t.Fatal("claim never waited on the batch")
+		case err := <-done:
+			t.Fatalf("expected lock wait, got %v", err)
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	beforeRelease(tx)
-	must(t, tx.Commit().Error)
-	return <-done
 }
 
 func TestCancellationAndExpiry(t *testing.T) {

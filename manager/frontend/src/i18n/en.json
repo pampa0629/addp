@@ -1298,6 +1298,10 @@
       "scanSubmitted": "Background scan submitted. Waiting for completion.",
       "scanRunning": "Background scan is running.",
       "scanProgress": {
+        "gitTotal": "Files in scope: {total}",
+        "gitChanges": "{added} added, {modified} modified, {deleted} deleted, {unchanged} unchanged",
+        "gitUncompared": "Files without a comparison baseline: {uncompared}",
+        "gitElapsed": "Elapsed: {seconds} s",
         "rangeReads": "Attribute range reads: {read} across {ranges} ranges",
         "cleanup": "Old component index cleanup: confirmed {completed}/{total}, unconfirmed {failed}",
         "totalPending": "Total pending",

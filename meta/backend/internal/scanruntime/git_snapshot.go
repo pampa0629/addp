@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/meta/internal/models"
 	"github.com/addp/meta/internal/scanresource"
 )
 
@@ -23,6 +24,7 @@ type gitSnapshot struct {
 	force   bool
 	objects map[string]string // typed path -> commit, tree or blob object ID
 	reused  map[string]bool
+	changes models.GitFileChanges
 }
 
 func gitRefIndex(p plugin.EngineCatalogPath) int {

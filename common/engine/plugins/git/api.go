@@ -27,6 +27,7 @@ type gitConfig struct {
 	provider            string
 	baseURL             *url.URL
 	token               string
+	accountScope        string
 	repositoryAllowlist map[string]struct{}
 }
 
@@ -108,6 +109,7 @@ func parseConfig(info plugin.ConnectionInfo) (gitConfig, error) {
 		provider:            provider,
 		baseURL:             baseURL,
 		token:               token,
+		accountScope:        plugin.GetString(info, "account_scope"),
 		repositoryAllowlist: parseAllowlist(plugin.GetString(info, "repository_allowlist")),
 	}, nil
 }

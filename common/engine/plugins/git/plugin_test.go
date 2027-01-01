@@ -4,9 +4,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -257,5 +259,76 @@ func TestPluginGitLabUsesProjectIDsAndNestedNamespaces(t *testing.T) {
 	_ = reader.Close()
 	if err != nil || string(content) != "hello" {
 		t.Fatalf("content = %q, %v", content, err)
+	}
+}
+
+func TestScanRepositorySnapshotIsolation(t *testing.T) {
+	var lists, reads atomic.Int32
+	var deny atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/user/repos":
+			lists.Add(1)
+			if deny.Load() {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			io.WriteString(w, `[{"id":1,"owner":{"login":"org"},"name":"demo","full_name":"org/demo"}]`)
+		case "/repos/org/demo/contents/file.md":
+			reads.Add(1)
+			if deny.Load() || r.Header.Get("Authorization") != "Bearer fixture" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			io.WriteString(w, `{"type":"file","name":"file.md","content":"eA==","encoding":"base64"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	p := NewWithHTTPClient(srv.Client())
+	scan := p.ForScan()
+	info := plugin.ConnectionInfo{"provider": "github", "token": "fixture", "base_url": srv.URL, "repository_allowlist": "org/demo"}
+	file := FilePath(RefPath(8, []string{"org"}, "demo", "commit", strings.Repeat("a", 40)), "file.md")
+	read := func(provider *Plugin, conn plugin.ConnectionInfo, target plugin.EngineCatalogPath) error {
+		r, err := provider.OpenContent(t.Context(), conn, target, plugin.ReadOptions{})
+		if err == nil {
+			r.Close()
+		}
+		return err
+	}
+	for range 2 {
+		if err := read(scan, info, file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for key, val := range map[string]string{"token": "changed", "repository_allowlist": "org/other", "account_scope": "other", "base_url": srv.URL + "/other", "provider": "gitlab"} {
+		other := maps.Clone(info)
+		other[key] = val
+		if err := read(scan, other, file); err == nil {
+			t.Fatalf("accepted changed %s", key)
+		}
+	}
+	other := file
+	other.EngineID++
+	if err := read(scan, info, other); err == nil {
+		t.Fatal("accepted changed engine")
+	}
+	if lists.Load() != 1 || reads.Load() != 2 {
+		t.Fatalf("lists=%d reads=%d", lists.Load(), reads.Load())
+	}
+	deny.Store(true)
+	if err := read(scan, info, file); err == nil || reads.Load() != 3 {
+		t.Fatal("snapshot bypassed denied blob read")
+	}
+	if err := read(p.ForScan(), info, file); err == nil || lists.Load() != 2 {
+		t.Fatal("next scan reused stale inventory")
+	}
+	if err := read(p, info, file); err == nil || lists.Load() != 3 {
+		t.Fatal("interactive read reused scan inventory")
+	}
+	deny.Store(false)
+	if err := read(p.ForScan(), info, file); err != nil || lists.Load() != 4 {
+		t.Fatalf("next scan retained prior failure: %v", err)
 	}
 }

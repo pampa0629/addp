@@ -6036,6 +6036,26 @@ const docTemplatemeta = `{
                 }
             }
         },
+        "github_com_addp_meta_internal_models.GitFileChanges": {
+            "type": "object",
+            "properties": {
+                "added": {
+                    "type": "integer"
+                },
+                "deleted": {
+                    "type": "integer"
+                },
+                "modified": {
+                    "type": "integer"
+                },
+                "unchanged": {
+                    "type": "integer"
+                },
+                "uncompared": {
+                    "type": "integer"
+                }
+            }
+        },
         "github_com_addp_meta_internal_models.JSONMap": {
             "type": "object",
             "additionalProperties": true
@@ -6815,6 +6835,9 @@ const docTemplatemeta = `{
                 },
                 "files_total_known": {
                     "type": "boolean"
+                },
+                "git_changes": {
+                    "$ref": "#/definitions/github_com_addp_meta_internal_models.GitFileChanges"
                 },
                 "index_cleanup_completed": {
                     "type": "integer"

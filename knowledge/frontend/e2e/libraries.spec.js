@@ -177,7 +177,7 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membersh
     if (method === 'POST' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/search\/page$/.test(path) && req.postDataJSON().query === 'Markdown') {
       return format === 'markdown' && linked ? reply({ data: [
         { generation: textRevision, part: 0, line_start: 1, line_end: 2, text: 'Markdown 文档中的巡检说明。', engine_id: 4, item_id: 9, format: 'markdown' }
-      ], page: { limit: 20, has_more: false, next_cursor: null } }) : reply({ data: [], page: { limit: 20, has_more: false, next_cursor: null } })
+      ], page: { stale_index: state.stale, limit: 20, has_more: false, next_cursor: null } }) : reply({ data: [], page: { limit: 20, has_more: false, next_cursor: null } })
     }
     if (method === 'POST' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/search\/page$/.test(path) && req.postDataJSON().query === 'Text') {
       return format === 'text' && linked ? reply({ data: [
@@ -186,6 +186,7 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membersh
     }
     if (method === 'GET' && path.endsWith('/text-generations/' + textRevision + '/citations/0')) {
       if (state.denied) return reply({}, 403)
+      if (state.changed) return reply({ error_code: 'source_version_changed' }, 409)
       const citationText = format === 'text' ? 'TXT 文档中的巡检说明。' : 'Markdown 文档中的巡检说明。'
       return reply({ generation: textRevision, part: 0, line_start: 1, line_end: 2, text: citationText })
     }
@@ -681,7 +682,7 @@ test('revoked library membership clears prior search results', async ({ page }) 
   await expect(page.getByText(/汛期应增加巡检/)).toBeVisible()
   state.searchDenied = true
   await button(page, '检索').click()
-  await expect(page.getByText('操作未获授权或文档版本已变化。')).toBeVisible()
+  await expect(page.getByText('操作未获授权。')).toBeVisible()
   await expect(page.locator('article')).toHaveCount(0)
   expect(state.calls.filter(call => call === 'POST /api/v1/knowledge/libraries/2/search/page')).toHaveLength(2)
   expect(state.unexpected).toEqual([])
@@ -695,14 +696,14 @@ test('revoked source read clears prior library search results', async ({ page })
   await expect(page.getByText(/汛期应增加巡检/)).toBeVisible()
   state.sourceDenied = true
   await button(page, '检索').click()
-  await expect(page.getByText('操作未获授权或文档版本已变化。')).toBeVisible()
+  await expect(page.getByText('操作未获授权。')).toBeVisible()
   await expect(page.locator('article')).toHaveCount(0)
   expect(state.calls.filter(call => call === 'POST /api/v1/knowledge/libraries/2/search/page')).toHaveLength(2)
   expect(state.unexpected).toEqual([])
 })
 
 for (const [status, code, message] of [
-  [403, 'forbidden', '操作未获授权或文档版本已变化。'],
+  [403, 'forbidden', '操作未获授权。'],
   [403, 'source_authorization_required', '请在库内文档中点击需要的文件，申请该文件的原件读取权限。'],
   [409, 'conflict', '检索范围已变化，请重新检索。'],
   [410, 'expired', '检索已过期，请重新检索']
@@ -857,13 +858,20 @@ test('maintainer links and cites a Markdown document with line locations', async
   await button(page, '选用文档').click()
   await confirm(page, '关联文档')
   await expect(page.getByText(/索引已建立/)).toBeVisible()
+  state.stale = true
   await page.getByPlaceholder('输入关键词，检索当前知识库').fill('Markdown')
   await button(page, '检索').click()
   await expect(page.getByText('Markdown 文档中的巡检说明。')).toBeVisible()
+  await expect(page.getByText(/部分文档的索引已过期/)).toBeVisible()
   await expect(page.getByText('第 1-2 行')).toBeVisible()
   await button(page, '回看原文').click()
   await expect(page.getByRole('dialog')).toContainText('Markdown 文档中的巡检说明。')
   await page.keyboard.press('Escape')
+  state.changed = true
+  await button(page, '回看原文').click()
+  await expect(page.getByText(/原件或引用版本已变化/)).toBeVisible()
+  await expect(page.getByText('Markdown 文档中的巡检说明。')).toHaveCount(0)
+  await expect(button(page, '申请读取权限')).toHaveCount(0)
   await confirm(page, '刷新索引')
   await confirm(page, '解除关联')
   expect(state.calls).toContain('POST ' + textSource + '/text-link')
@@ -1046,18 +1054,49 @@ async function savedBatch(page, edit = false, membership = '23') {
   await expect(dialog.getByText('已处理 0 / 2')).toBeVisible()
   await button(dialog, '查看明细').click()
   await expect(dialog.getByText('目录/手册.pdf')).toBeVisible()
-  return { dialog, requests, state }
+  return { dialog, requests, state, record }
 }
+
+test('saved batch progress filters by state locally and reconciles a fresh snapshot', async ({ page }) => {
+  const { dialog, requests, state, record } = await savedBatch(page)
+  const filters = dialog.getByRole('group', { name: '按文档状态筛选' })
+  await button(filters, '索引构建中（1）').click()
+  await expect(dialog.getByText('目录/草案.md')).toHaveCount(0)
+  await expect(dialog.getByText('目录/手册.pdf')).toBeVisible()
+  expect(requests).toEqual(['GET ?limit=20', 'GET /' + revision])
+
+  record.item_states['8:version'] = 'failed'
+  await button(dialog, '刷新批次').click()
+  await expect(button(filters, '索引构建中（1）')).toHaveAttribute('aria-pressed', 'true')
+  await expect(dialog.getByText('已处理 1 / 2')).toBeVisible()
+  await button(filters, '失败（1）').click()
+  await expect(dialog.getByText('目录/草案.md')).toBeVisible()
+  await expect(dialog.getByText('目录/手册.pdf')).toHaveCount(0)
+  await button(filters, '索引构建中（1）').click()
+  record.item_states['7:version'] = 'succeeded'
+  record.state = 'partial_failed'
+  await button(dialog, '刷新批次').click()
+  await expect(button(filters, '全部状态（2）')).toHaveAttribute('aria-pressed', 'true')
+  await expect(dialog.getByText('部分失败')).toBeVisible()
+  await expect(dialog.getByRole('listitem')).toHaveCount(2)
+  await expect(dialog.getByText('已处理 2 / 2')).toBeVisible()
+  expect(requests).toEqual(['GET ?limit=20', ...Array(3).fill('GET /' + revision)])
+  expect(state.unexpected).toEqual([])
+})
 
 test('saved batch cancellation confirms once and keeps unresolved writes visible', async ({ page }) => {
   const { dialog, requests, state } = await savedBatch(page, true)
+  await button(dialog, '索引构建中（1）').click()
+  await expect(dialog.getByText('目录/草案.md')).toHaveCount(0)
   await button(dialog, '取消批次').click()
+  await expect(dialog.getByText('目录/草案.md')).toBeVisible()
+  await expect(button(dialog, '索引构建中（1）')).toBeDisabled()
   await button(dialog, '保留批次').click()
   expect(requests).toEqual(['GET ?limit=20', 'GET /' + revision])
   await button(dialog, '取消批次').click()
   await button(dialog, '确认取消批次').click()
   await expect(dialog.getByText('已处理 1 / 2')).toBeVisible()
-  await expect(dialog.getByText('索引构建中')).toBeVisible()
+  await expect(dialog.getByText('索引构建中', { exact: true })).toBeVisible()
   await expect(dialog.getByText('已取消', { exact: true })).toBeVisible()
   await expect(dialog.getByText(/已请求取消/)).toBeVisible()
   await expect(dialog.getByText(/索引写入结果尚未核实/)).toBeVisible()
@@ -1069,11 +1108,13 @@ test('saved batch cancellation confirms once and keeps unresolved writes visible
 test('saved batch viewer cannot cancel and permission loss clears all paths', async ({ page }) => {
   const { dialog, state } = await savedBatch(page)
   await expect(button(dialog, '取消批次')).toHaveCount(0)
+  await button(dialog, '待处理（1）').click()
   await page.route('**/batches/' + revision, route => route.fulfill({ status: 403, json: {} }))
   await button(dialog, '刷新批次').click()
   await expect(dialog.getByText(/操作未获授权/)).toBeVisible()
   await expect(dialog.getByText(/目录\//)).toHaveCount(0)
   await expect(dialog.getByText(revision)).toHaveCount(0)
+  await expect(dialog.getByRole('group', { name: '按文档状态筛选' })).toHaveCount(0)
   expect(state.unexpected).toEqual([])
 })
 

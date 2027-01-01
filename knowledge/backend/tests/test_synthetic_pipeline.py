@@ -9,9 +9,11 @@ import hashlib
 import unittest
 from contextlib import asynccontextmanager
 from unittest.mock import patch
+from types import SimpleNamespace
 from uuid import UUID
 
 import httpx
+from psycopg.pq import TransactionStatus
 from addp_common.auth import AuthorizationContext
 from flow import Document, Knowledge
 from source import InternalSourceReader
@@ -37,6 +39,7 @@ class _Result:
 
 class _MemoryDatabase:
     autocommit = True
+    info = SimpleNamespace(transaction_status=TransactionStatus.IDLE)
 
     def __init__(self):
         self.rows = {}
@@ -46,13 +49,18 @@ class _MemoryDatabase:
         yield self
 
     async def execute(self, statement, params=()):
+        if statement.startswith("INSERT INTO knowledge_index_delivery"):
+            return _Result(rowcount=1)
+        if statement.startswith("SELECT generation FROM pdf_generation") and "index_write_unknown" in statement:
+            return _Result(rows=())
         if statement.startswith("INSERT INTO pdf_generation"):
-            tenant, library, engine, item, generation, digest, source_format, profile = params
+            tenant, library, engine, item, generation, digest, source_format, profile, git_blob = params
             self.rows[generation] = {
                 "key": (tenant, library, engine, item),
                 "generation": generation,
                 "digest": digest,
                 "source_format": source_format,
+                "git_blob": git_blob,
                 "profile": profile,
                 "model_version": None,
                 "deployment": None,
@@ -109,13 +117,13 @@ class _MemoryDatabase:
             if row and row["key"] == key and row["state"] == state:
                 return _Result((1,))
             return _Result()
-        if statement.startswith("SELECT generation,engine,item,digest,source_format FROM pdf_generation"):
+        if statement.startswith("SELECT generation,engine,item,git_blob,source_format FROM pdf_generation"):
             tenant, library, *requested = params
             requested = {value for value in requested if isinstance(value, UUID)}
             format_filter = params[-1] if "source_format=%s" in statement else None
             return _Result(
                 rows=tuple(
-                    (row["generation"], row["key"][2], row["key"][3], row["digest"], row["source_format"])
+                    (row["generation"], row["key"][2], row["key"][3], row["git_blob"], row["source_format"])
                     for row in self.rows.values()
                     if row["key"][:2] == (tenant, library)
                     and row["state"] == "active"
@@ -151,7 +159,9 @@ class _MemoryIndex:
         self.removed = []
         self.search_result = None
 
-    async def write(self, doc, generation, parts, vectors):
+    endpoint_hash = "a" * 64
+
+    async def write(self, doc, generation, parts, vectors, *, submitted):
         self.documents[generation] = [f"{generation.hex}_{i}" for i in range(len(parts))]
         self.doc_keys[generation] = (doc.tenant, doc.library)
         self.vectors[generation] = vectors
@@ -183,6 +193,9 @@ class _Access:
         self.digest = hashlib.sha256(PDF).hexdigest()
         self.revoked = False
         self.user = AuthorizationContext(principal_id=11, tenant_id=1, tenant_membership_id=21)
+
+    async def index_snapshot(self, doc, source_format):
+        return await self.read(doc, "index"), None
 
     async def lock_publication(self, db, doc):
         await self.require_library(doc, "index")

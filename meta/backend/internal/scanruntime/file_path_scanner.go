@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/addp/common/engine/plugin"
+	gitplugin "github.com/addp/common/engine/plugins/git"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/metapath"
 	"github.com/addp/meta/internal/models"
@@ -54,6 +55,10 @@ func scanFilePathsWithCatalogPaths(
 	}
 	var snapshot *gitSnapshot
 	if resource.EngineType == "git" && !scanresource.DirectDirectoryRefresh(ctx) && scanresource.MetadataRefreshScope(ctx) == nil {
+		if provider, ok := enginePlugin.(*gitplugin.Plugin); ok {
+			scoped := provider.ForScan()
+			catalogProvider, contentReader = scoped, scoped
+		}
 		snapshot = &gitSnapshot{EngineCatalogProvider: catalogProvider, runtime: runtime, tenant: tenantID, depth: scanDepth, force: force, objects: map[string]string{}, reused: map[string]bool{}}
 		catalogProvider = snapshot
 		contentReader = gitSnapshotReader{contentReader, snapshot}
@@ -81,7 +86,9 @@ func scanFilePathsWithCatalogPaths(
 	if err != nil {
 		return scanflow.DispatchResult{}, err
 	}
+	var changes *models.GitFileChanges
 	defer progress.Update(func(p *models.ScanProgress) {
+		p.GitChanges = changes
 		p.Phase = "finalizing"
 		p.Operation = ""
 		p.CurrentBytesRead = 0
@@ -169,5 +176,8 @@ func scanFilePathsWithCatalogPaths(
 		}
 	}
 
+	if snapshot != nil && failures.Err() == nil && ctx.Err() == nil && plan.complete {
+		changes = &snapshot.changes
+	}
 	return result, failures.Err()
 }

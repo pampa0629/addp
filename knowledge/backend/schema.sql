@@ -64,6 +64,7 @@ CREATE TABLE pdf_generation (
     tenant bigint NOT NULL, library bigint NOT NULL, engine bigint NOT NULL, item bigint NOT NULL,
     FOREIGN KEY (tenant,library) REFERENCES library(tenant,id),
     generation uuid PRIMARY KEY, digest text NOT NULL,
+    git_blob text CHECK (git_blob ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'),
     source_format text NOT NULL DEFAULT 'pdf' CHECK (source_format IN ('pdf', 'text', 'markdown')),
     state text NOT NULL CHECK (state IN ('building', 'active', 'failed', 'retired')),
     writer_open boolean NOT NULL DEFAULT true,
