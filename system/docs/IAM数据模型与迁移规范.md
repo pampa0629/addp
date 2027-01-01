@@ -478,6 +478,8 @@ Console 公开路由与 System standalone 路由使用同一模块内 path 和 q
 
 ### 具体迁移约束
 
+- PostgreSQL 000367 与 MySQL IAM 56 将 `iam.api_consumer_credential.update` 仅绑定到内置 `tenant.administrator`。该权限限租户范围，不可委托、不可由租户定制。MySQL 由角色权限插入触发器推进现有有效持有者的授权版本，重复启动不再推进。迁移不新增角色分配或数据 Grant，不修改凭据。
+
 - PostgreSQL 000363 与 MySQL IAM 52 为原有 `addp-knowledge` 追加平台服务角色 `platform.knowledge_runtime`，仅含 `system.runtime_registry.update`，只登记本模块、续租和注销。保留原运行凭据状态与租户推理角色。独立部署客户端 `addp-knowledge-publisher` 仅绑定 `platform.module_publisher`，默认禁用且无密钥，不加入租户。两者均不获得来源读取权或知识库用户权限。
 
 - 标准成员清单能力退出后，迁移 `000140` 停用其六项 Permission、删除全部 Role 关联并撤销受影响会话，并撤销 `tenant.standard_runtime` 的人员目录读取授权。Catalog 的组织引用继续只允许 `addp-catalog` 调用，由 Catalog 专用解析方法处理。
