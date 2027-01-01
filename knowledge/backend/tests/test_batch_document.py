@@ -90,6 +90,36 @@ class TestLeasedDocument(unittest.IsolatedAsyncioTestCase):
             }},), None,
         ))
 
+        self.protection.require_index_policy = AsyncMock(return_value=self.protection.require.return_value)
+
+    async def test_missing_policy_rejects_before_system_read(self):
+        self.enable_masking()
+        self.protection.require_index_policy.side_effect = PermissionError("released")
+        with self.assertRaises(PermissionError):
+            await self.prepare()
+        self.protection.require_index_policy.assert_awaited_once_with(
+            7, self.input["config"]["entries"][0]["fingerprint"], 4,
+        )
+        self.assertFalse(self.operations)
+        self.parser.assert_not_awaited()
+
+    async def test_revision_changed_during_read_discards_bytes_before_parsing(self):
+        self.enable_masking()
+        initial = self.protection.require.return_value
+        self.protection.require_index_policy.side_effect = [initial, replace(initial, revision="new")]
+        with self.assertRaises(PermissionError):
+            await self.prepare()
+        self.assertEqual(self.operations, ["read"])
+        self.parser.assert_not_awaited()
+
+    async def test_revision_changed_during_parsing_prevents_verify(self):
+        self.enable_masking()
+        self.protection.require.return_value = replace(self.protection.require.return_value, revision="new")
+        with self.assertRaises(PermissionError):
+            await self.prepare()
+        self.assertEqual(self.operations, ["read", "check"])
+        self.protection.lock_current.assert_not_awaited()
+
     async def test_pdf_checks_once_per_boundary_and_protects_before_return(self):
         self.enable_masking()
         result = await self.prepare()
@@ -100,6 +130,7 @@ class TestLeasedDocument(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("synthetic", repr(result))
         self.assertNotIn(self.input["lease_token"], repr(result))
         self.assertEqual(self.guard.await_count, 6)
+        self.assertEqual(self.protection.require_index_policy.await_count, 2)
         self.protection.require.assert_awaited_once_with(
             7, self.input["config"]["entries"][0]["fingerprint"], self.text, False,
             PARSER_VERSION, NORMALIZATION_PROFILE,
