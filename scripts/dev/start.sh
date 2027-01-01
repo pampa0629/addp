@@ -2405,7 +2405,8 @@ start_selected_runtimes() {
   local task_names=()
   local started=$SECONDS
   local runtime_failures_file="$ROOT_DIR/.dev-state/runtime-failures"
-  local required_failure=0 optional_failure=0 index exit_code
+  local required_failure=0 index exit_code
+  failed_optional_runtimes=""
 
   # Native workflow runtimes are optional capabilities of the development
   # environment.  Their failure must remain visible, but it must not prevent
@@ -2448,7 +2449,7 @@ start_selected_runtimes() {
     fi
     name="${task_names[$index]}"
     if runtime_is_optional "$name"; then
-      optional_failure=1
+      failed_optional_runtimes="${failed_optional_runtimes:+$failed_optional_runtimes }$name"
       printf '%s\texit=%s\n' "$name" "$exit_code" >> "$runtime_failures_file"
       echo "⚠ Runtime/Python ${name} 启动失败 (PID: ${task_pids[$index]}, 退出码: ${exit_code})，继续启动 Gateway/前端；详情见 ${runtime_failures_file}" >&2
     else
@@ -2459,16 +2460,29 @@ start_selected_runtimes() {
   if [ "$required_failure" -ne 0 ]; then
     return 1
   fi
-  if [ "$optional_failure" -ne 0 ]; then
-    echo "⚠ 一个或多个可选 Runtime/Python 服务未就绪，Gateway/前端将继续启动" >&2
-  fi
   for task in "${tasks[@]}"; do
     IFS='|' read -r name flag pidvar pidfile <<< "$task"
     [ "${!flag}" = true ] || continue
+    if [[ " $failed_optional_runtimes " == *" $name "* ]]; then
+      printf -v "$pidvar" '%s' ''
+      continue
+    fi
     # PID 文件也是 stop.sh 的事实来源；未由脚本管理的复用服务可能没有 PID 文件。
     printf -v "$pidvar" '%s' "$(cat "${ROOT_DIR}/.dev-pids/${pidfile}.pid" 2>/dev/null || true)"
   done
-  echo "✓ Runtime/Python 全部就绪 ($((SECONDS - started))s)"
+  if [[ -n "$failed_optional_runtimes" ]]; then
+    echo "⚠ Runtime/Python 部分未就绪: $failed_optional_runtimes ($((SECONDS - started))s)，继续启动 Gateway/前端" >&2
+  elif (( ${#task_pids[@]} > 0 )); then
+    echo "✓ Runtime/Python 全部就绪 ($((SECONDS - started))s)"
+  fi
+}
+
+report_start_completion() {
+  if [[ -n "$failed_optional_runtimes" ]]; then
+    echo "⚠ ADDP 开发环境已降级启动，可选 Runtime 未就绪: $failed_optional_runtimes" >&2
+  else
+    echo -e "${GREEN}✓ ADDP 开发环境启动完成！${NC}"
+  fi
 }
 
 start_selected_runtimes
@@ -2678,7 +2692,7 @@ rm -f "$FRONTEND_PID_FILE"
 echo ""
 echo -e "${GREEN}========================================${NC}"
 require_started_backends || exit 1
-echo -e "${GREEN}✓ ADDP 开发环境启动完成！${NC}"
+report_start_completion
 echo -e "${GREEN}========================================${NC}"
 echo ""
 echo "服务地址:"
@@ -2798,7 +2812,7 @@ else
   echo ""
   echo -e "${GREEN}========================================${NC}"
   require_started_backends || exit 1
-echo -e "${GREEN}✓ ADDP 开发环境启动完成！${NC}"
+  report_start_completion
   echo -e "${GREEN}========================================${NC}"
   echo ""
   echo "停止所有服务: make dev-stop 或 ./scripts/dev/stop.sh"
