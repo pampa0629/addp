@@ -66,6 +66,13 @@ export function resolveMarkdownImageTarget(locator, engineType, reference) {
   if (!resolved) return null
   const target = { ...resolved, engineId: source.engineId, type: source.type }
   if (git) {
+    // Meta keys the ref by kind and escaped name. The locator and storage
+    // stream keep the provider path, including any slash in the original ref.
+    const { kind, name } = catalog.segments[ref]
+    if (!['branch', 'tag', 'commit'].includes(kind)) return null
+    const names = [...resolved.path]
+    names[ref - 1] = kind + ':' + name.replaceAll('%', '%25').replaceAll('/', '%2F')
+    target.catalogPath = names.join('/')
     const children = resolved.path.slice(ref).map((name, i, parts) => {
       const term = i === parts.length - 1 ? 'file' : 'directory'
       return { term, kind: term, name }
@@ -85,5 +92,5 @@ export function buildMarkdownImageURL(target, item) {
     const encoded = btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
     locator += '&catalog_path=' + encoded
   }
-  return '/api/v1/manager/storage-stream?' + new URLSearchParams({ locator, storage_ref: item.full_name })
+  return '/api/v1/manager/storage-stream?' + new URLSearchParams({ locator, storage_ref: target.path.join('/') })
 }
