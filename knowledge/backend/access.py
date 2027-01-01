@@ -387,12 +387,20 @@ class RequestAccess:
         return await self._read_target(doc, operation, target)
 
     async def _read_target(self, doc, operation, target):
-        data = await self.source_reader.read(
-            token=self._token,
-            locator=target["locator"],
-            storage_ref=target["storage_ref"],
-            source_format=target["format"],
-        )
+        try:
+            data = await self.source_reader.read(
+                token=self._token,
+                locator=target["locator"],
+                storage_ref=target["storage_ref"],
+                source_format=target["format"],
+            )
+        except httpx.HTTPStatusError as exc:
+            # Manager and System report a missing Git blob as a stream failure.
+            # Only an authorized version check can distinguish deletion from
+            # an outage. Never retry the content read or reinterpret a denial.
+            if target.get("git") and exc.response.status_code in (500, 503):
+                await self._probe_source(doc, target)
+            raise
         await self.require_library(doc, operation)
         return data
 
