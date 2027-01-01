@@ -279,7 +279,8 @@ test-vector-topology-capacity-runner: test-online-dispatcher-unit test-online-en
 	@python3 scripts/ci/check-python-ci-registration.py --repository "$(CURDIR)"
 	@python3 scripts/ci/check-online-ci-registration.py --repository "$(CURDIR)"
 
-test-knowledge: ## Knowledge 请求授权与 PDF 版本验证
+test-knowledge: ## Knowledge 请求授权、文档版本与离线批次事务验证
+	@bash scripts/test/knowledge-executor-gate.sh
 	@cd knowledge/backend && venv/bin/python -m unittest discover -s tests -v
 
 COPILOT_PYTHON ?= copilot/backend/venv/bin/python
