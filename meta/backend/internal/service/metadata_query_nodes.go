@@ -32,10 +32,9 @@ func (s *MetadataQueryService) getMetadataTree(ctx context.Context, tenantID, en
 	nodeSelect := "*"
 	itemSelect := "*"
 	if !includeStatistics {
-		// Tree visibility only needs identity, path and whole-scope layout. Keep
-		// provider-owned catalog identity so a canonical ResourceLocator can be
-		// reconstructed, then project the JSONB to that identity below.
-		nodeSelect = "id, tenant_id, engine_id, parent_node_id, node_type, name, depth, path, full_name, attributes"
+		// Read range facts from node columns, never from provider attributes.
+		// Only the catalog identity survives the JSONB projection below.
+		nodeSelect = "id, tenant_id, engine_id, parent_node_id, node_type, name, depth, path, full_name, scan_status, scanned_depth, scanned_at, attributes"
 		itemSelect = "id, tenant_id, engine_id, node_id, item_type, name, full_name, fingerprint, attributes"
 	}
 	var topNodes []models.MetaNode

@@ -176,8 +176,9 @@ def launch(argv, environment):
     if module != "manager":
         child.pop("MANAGER_SEARCH_REDIS_PASSWORD", None)
         child.pop("MANAGER_SEARCH_REDIS_PASSWORD_FILE", None)
-    if module != "system":
+    if (unit, module, role) != ("system", "system", "backend"):
         child.pop("ADDP_INFRA_REDIS_CONFIG_PASSWORD", None)
+        child.pop("ADDP_INFRA_PG_CONFIG_PASSWORD", None)
     if module != "develop":
         child.pop("DEVELOP_ADMISSION_REDIS_PASSWORD", None)
     child.pop("ADDP_DEV_WORKER_UNIT", None)
@@ -213,13 +214,31 @@ def launch(argv, environment):
             child.pop(name)
     if module in ("catalog", "asset") or provider == "elasticsearch":
         child.pop("MEILISEARCH_MASTER_KEY", None)
-    child.pop("ADDP_DATABASE_DEPLOY_USER", None)
-    child.pop("ADDP_DATABASE_DEPLOY_PASSWORD", None)
-    if child.get("ADDP_DATABASE_RUNTIME_USER") and module in ("system", "meta", "gateway", "inference", "workbench", "manager", "security", "agent", "copilot", "orchestrator", "monitor", "standard", "model", "service", "asset", "catalog", "graph", "ontology", "develop", "quality", "transfer"):
-        # These processes use the prepared platform schema. The bootstrap
-        # login also serves unmigrated owners and must stay outside these children.
-        for key in ("POSTGRES_USER", "POSTGRES_PASSWORD"):
-            child.pop(key, None)
+    selected = child.pop("ADDP_DATABASE_RUNTIME_MODULES", "")
+    uses_database = module not in ("portal", "knowledge") and module in service_clients(unit, module, role)
+    if not native and role == "worker" and (unit, module) in {
+        ("meta-worker", "meta"), ("quality-worker", "quality"), ("transfer-bounded-worker", "transfer"),
+        ("transfer-continuous-worker", "transfer"),
+    }:
+        uses_database = True
+    if not uses_database:
+        child.pop("ADDP_DATABASE_RUNTIME_USER", None)
+        child.pop("ADDP_DATABASE_RUNTIME_PASSWORD", None)
+    elif native and selected:
+        policy = runpy.run_path(str(Path(__file__).resolve().parents[1] / "infra/module-database.py"))
+        try:
+            root = Path(environment.get("PROJECT_ROOT") or ".")
+            if module in policy["configured"](environment):
+                child.update(policy["credentials"](root, module, environment))
+            else:
+                policy["preflight"](root, environment, {module})
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 1
+    for key in ("POSTGRES_USER", "POSTGRES_PASSWORD", "ADDP_DATABASE_DEPLOY_USER", "ADDP_DATABASE_DEPLOY_PASSWORD",
+                "ADDP_DATABASE_BOOTSTRAP_USER", "ADDP_DATABASE_BOOTSTRAP_PASSWORD",
+                "PGUSER", "PGPASSWORD", "PGPASSFILE", "MYSQL_PWD", "MYSQL_ROOT_PASSWORD"):
+        child.pop(key, None)
     try:
         # A development root SDK input is forbidden, even without a new plan.
         # Never let an inherited module/role array select another launch unit.

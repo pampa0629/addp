@@ -38,20 +38,35 @@ func (g *gitSnapshot) checkpoint(node *models.MetaNode, d *fileDirectoryPlan) {
 	metaattr.SetStorage(node.Attributes, "git_listing", gitListingDigest(children))
 }
 
-func (g *gitSnapshot) unchanged(ctx context.Context, path plugin.EngineCatalogPath) (bool, error) {
+func (g *gitSnapshot) storedNode(ctx context.Context, path plugin.EngineCatalogPath) (*models.MetaNode, error) {
 	var node models.MetaNode
 	result := g.runtime.db.WithContext(ctx).Where("tenant_id=? AND engine_id=? AND full_name=?", g.tenant, path.EngineID, path.StoragePath()).Limit(1).Find(&node)
 	if result.Error != nil || result.RowsAffected != 1 {
-		return false, result.Error
+		return nil, result.Error
+	}
+	stored, ok := resourcetree.CatalogPathFromAttributes(node.Attributes)
+	if !ok || catalogPathKey(*stored) != catalogPathKey(path) {
+		return nil, nil
+	}
+	return &node, nil
+}
+
+func (g *gitSnapshot) unchanged(ctx context.Context, path plugin.EngineCatalogPath) (bool, error) {
+	node, err := g.storedNode(ctx, path)
+	if err != nil || node == nil {
+		return false, err
 	}
 	if commonJSON.String(node.Attributes, "storage", "etag") != g.objects[catalogPathKey(path)] {
 		return false, nil
 	}
 	// Count only after every descendant and the parent digest have matched.
 	var count int64
-	match, err := g.verify(ctx, path, &node, &count)
+	match, err := g.verify(ctx, path, node, &count)
 	if match {
 		g.changes.Unchanged += count
+		// Preserve only what finalization needs. A reused checkpoint must
+		// never republish the attributes from the discovery snapshot.
+		g.reused[catalogPathKey(path)] = &models.MetaNode{ID: node.ID, ScannedDepth: node.ScannedDepth}
 	}
 	return match, err
 }

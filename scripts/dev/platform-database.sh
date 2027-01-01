@@ -53,6 +53,15 @@ addp_dev_prepare_database() (
     echo '平台部署凭据不完整。' >&2; return 1
   fi
   export ADDP_DATABASE_DEPLOY_USER ADDP_DATABASE_DEPLOY_PASSWORD
+  if [[ -n "${ADDP_DATABASE_RUNTIME_MODULES:-}" ]]; then
+    python3 "$ROOT_DIR/scripts/infra/module-database.py" prepare "$ROOT_DIR" "$module" "$container"
+  else
+    addp_dev_install_database "$module" "$container"
+  fi
+)
+
+addp_dev_install_database() (
+  local module=$1 container=$2
   launch_dev_installer() {
     local owner=$1 language=$2
     shift 2

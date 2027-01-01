@@ -82,6 +82,20 @@ if [[ "${ADDP_MAPSERVER_ENABLED:-false}" == true ]]; then
   PLATFORM_COMPOSE_FILES+=(-f scripts/prod/mapserver-platform.yml)
 fi
 PLATFORM_COMPOSE_FILES+=(-f "$ADDP_RELEASE_DIR/platform-images.yml")
+addp_release_lifecycle_lock_with_database() {
+  local status=$1
+  rm -f -- "$database_override" || status=1
+  addp_release_lifecycle_lock
+  exit "$status"
+}
+if [[ -n "${ADDP_DATABASE_RUNTIME_MODULES:-}" ]]; then
+  services=$(platform_compose config --services)
+  database_override=$(python3 scripts/infra/module-database.py compose "$ROOT_DIR" <<< "$services")
+  if [[ -n "$database_override" ]]; then
+    trap 'addp_release_lifecycle_lock_with_database "$?"' EXIT
+    PLATFORM_COMPOSE_FILES+=(-f "$database_override")
+  fi
+fi
 if [[ "$(sed -n 's/^ENV=//p' .env 2>/dev/null | tail -n 1)" == production ]]; then
   bash scripts/prod/security-preflight.sh --platform "${PLATFORM_COMPOSE_FILES[@]}"
 fi
