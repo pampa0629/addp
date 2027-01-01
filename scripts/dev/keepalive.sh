@@ -37,9 +37,9 @@ fi
 MODE="$1"
 shift
 
-# Keep the requested scope for EXIT cleanup. A local keepalive must only stop
-# the modules it was asked to manage. An empty scope means start.sh's default
-# full workspace startup and therefore maps to an explicit -all cleanup.
+# Record the initial scope for diagnostics. Only explicit full stops end the loop.
+ADDP_KEEPALIVE_STOP_REQUESTED=0
+ADDP_STOPPED_FRONTENDS=''
 KEEPALIVE_STOP_ARGS=("$@")
 if [ ${#KEEPALIVE_STOP_ARGS[@]} -eq 0 ]; then
   KEEPALIVE_STOP_ARGS=(-all)
@@ -136,7 +136,7 @@ reconcile_missing_frontends() {
   echo "⚠️ 检测到模块前端缺失，仅补起缺失前端；不停止健康后端" >&2
   # The repair helper reads the same manifest and only starts missing Vite
   # frontends. It never invokes stop.sh or restarts a healthy listener.
-  if ! ADDP_LIFECYCLE_REQUEST_PROCESSING=1 "${SCRIPT_DIR}/repair-frontends.sh" \
+  if ! ADDP_STOPPED_FRONTENDS="$ADDP_STOPPED_FRONTENDS" ADDP_LIFECYCLE_REQUEST_PROCESSING=1 "${SCRIPT_DIR}/repair-frontends.sh" \
       >>"${missing_log}" 2>&1; then
     echo "⚠️ 前端定向补起未完成，详见 ${missing_log}" >&2
   fi
@@ -149,12 +149,12 @@ echo "   按 Ctrl+C 退出托管命令并保留服务；停止服务请显式执
 
 while true; do
   addp_process_keepalive_requests
-  reconcile_missing_frontends
   if [ "${ADDP_KEEPALIVE_STOP_REQUESTED:-0}" = 1 ]; then
     ADDP_KEEPALIVE_EXIT_REASON=explicit-stop-request
     echo "ℹ️ 已完成显式 stop 请求，keepalive 退出并保留锁清理结果"
     exit 0
   fi
+  reconcile_missing_frontends
   sleep 1 &
   wait $!
 done
