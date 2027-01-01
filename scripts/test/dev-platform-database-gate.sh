@@ -22,13 +22,16 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir -p "$work"/{scripts/dev,scripts/infra,scripts/utils,.dev-bins}
+cp "$repo/scripts/infra/module-database.py" "$work/scripts/infra/"
+cp "$repo/scripts/utils/private-state.py" "$work/scripts/utils/"
 cp "$repo/scripts/dev/platform-database.sh" "$work/scripts/dev/"
 cp "$repo/scripts/infra/"{platform-database,ports}.sh "$work/scripts/infra/"
 cp "$repo/scripts/utils/"{observability-env.sh,run-with-timeout.py} "$work/scripts/utils/"
 source "$work/scripts/dev/platform-database.sh"
 source "$work/scripts/infra/ports.sh"
 # Discovery uses the isolated workspace label. Cleanup uses only the created ID.
-unset ADDP_ONLINE_HOST ADDP_INFRA_DATABASE_PROVIDER ADDP_DATABASE_DEPLOY_USER ADDP_DATABASE_DEPLOY_PASSWORD
+unset ADDP_DATABASE_RUNTIME_MODULES ADDP_DATABASE_RUNTIME_USER ADDP_DATABASE_RUNTIME_PASSWORD ADDP_ONLINE_HOST ADDP_ONLINE_HOSTED ADDP_INFRA_DATABASE_PROVIDER ADDP_DATABASE_DEPLOY_USER ADDP_DATABASE_DEPLOY_PASSWORD
+export ADDP_DEV_ENV_READY=1 PROJECT_ROOT="$work"
 export POSTGRES_DB=addp_test POSTGRES_HOST=127.0.0.1 POSTGRES_USER=postgres
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
 export POSTGRES_PASSWORD
@@ -54,6 +57,28 @@ cd "$work"
 addp_dev_prepare_database system
 pg -c "SELECT version,dirty FROM system.schema_migrations"
 PGOPTIONS='-c default_transaction_read_only=on' addp_dev_prepare_database system
+# Exercise the actual pre-stop binary. A usable parent login must never mask a revoked private login.
+(
+  export ADDP_DATABASE_RUNTIME_MODULES=system
+  export ADDP_DATABASE_RUNTIME_USER="$POSTGRES_USER" ADDP_DATABASE_RUNTIME_PASSWORD="$POSTGRES_PASSWORD"
+  private="$work/.dev-state/database-runtime"
+  mkdir -p -m 700 "$private"
+  password=$(openssl rand -hex 24)
+  (umask 077; printf 'ADDP_DATABASE_RUNTIME_USER=addp_system_runtime\nADDP_DATABASE_RUNTIME_PASSWORD=%s\n' "$password" > "$private/system.env")
+  pg <<SQL
+CREATE ROLE addp_system_runtime LOGIN PASSWORD '$password';
+GRANT USAGE ON SCHEMA system,common TO addp_system_runtime;
+GRANT SELECT ON system.schema_migrations, system.schema_migration_checksums, common.startup_schema_revision TO addp_system_runtime;
+SQL
+  verify=(python3 scripts/infra/module-database.py verify "$work" system "$work/.dev-bins/addp-system")
+  "${verify[@]}"
+  pg -c 'REVOKE SELECT ON system.schema_migration_checksums FROM addp_system_runtime'
+  if "${verify[@]}" >"$work/system-private.log" 2>&1; then exit 1; fi
+  grep -q 'read migration checksums: .*permission denied for table schema_migration_checksums' "$work/system-private.log"
+  pg -c 'GRANT SELECT ON system.schema_migration_checksums TO addp_system_runtime'
+  "${verify[@]}"
+  echo 'System private runtime preflight, checksum access withdrawal and restoration passed.'
+)
 # Manager has a useful keyword-only configuration on the stock PostgreSQL image.
 (cd "$repo/manager/backend" && GOWORK=off go build -o "$work/.dev-bins/addp-manager" ./cmd/server)
 (cd "$repo/manager/backend" && GOWORK=off go test -c -o "$work/manager.test" ./internal/repository)
@@ -151,6 +176,41 @@ SQL
   python3 "$repo/scripts/test/module-platform-startup.py" "$work/$owner" ready
   echo "$owner native upgrade preserved legacy data and provided runtime access."
 done
+
+# A switched owner uses its own login without changing the parent or giving it other schemas.
+(
+  export ADDP_DATABASE_RUNTIME_MODULES=transfer
+  private="$work/.dev-state/database-runtime"
+  mkdir -p -m 700 "$private"
+  password=$(openssl rand -hex 24)
+  (umask 077; printf 'ADDP_DATABASE_RUNTIME_USER=addp_transfer_runtime\nADDP_DATABASE_RUNTIME_PASSWORD=%s\n' "$password" > "$private/transfer.env")
+  pg <<SQL
+CREATE ROLE addp_transfer_runtime LOGIN PASSWORD '$password';
+SQL
+  addp_dev_prepare_database transfer
+  [[ "$ADDP_DATABASE_RUNTIME_USER" == platform_run_gate ]]
+  # Stand in only for the receiver. Authenticate with the launcher's actual child environment.
+  cat > "$work/receiver" <<'RECEIVER'
+#!/bin/bash
+set -euo pipefail
+[[ "$*" == "launch --module transfer --role worker -- probe" ]]
+[[ "$ADDP_DEV_WORKER_UNIT" == transfer-bounded-worker-1 ]]
+[[ -z "${POSTGRES_PASSWORD:-}${POSTGRES_USER:-}${ADDP_DATABASE_DEPLOY_PASSWORD:-}${ADDP_DATABASE_DEPLOY_USER:-}" ]]
+work=$PROJECT_ROOT
+RECEIVER
+  declare -f pg_runtime >> "$work/receiver"
+  cat >> "$work/receiver" <<'RECEIVER'
+[[ $(pg_runtime -c 'SELECT current_user') == addp_transfer_runtime ]]
+[[ $(pg_runtime -c 'SELECT value FROM transfer.upgrade_probe') == legacy ]]
+[[ $(pg_runtime -c "SELECT NOT has_schema_privilege('system','USAGE') AND NOT has_schema_privilege('quality','USAGE') AND NOT has_schema_privilege('common','USAGE')") == t ]]
+[[ $(pg_runtime -c "SELECT NOT has_schema_privilege('transfer','CREATE') AND NOT has_table_privilege('transfer.startup_schema_revision','UPDATE')") == t ]]
+pg_runtime -c "BEGIN; INSERT INTO transfer.upgrade_probe (value) VALUES ('private'); ROLLBACK"
+[[ $(pg_runtime -c 'SELECT count(*) FROM transfer.upgrade_probe') == 1 ]]
+RECEIVER
+  chmod 700 "$work/receiver"
+  python3 "$repo/scripts/dev/process-metrics-launch.py" transfer-bounded-worker-1 transfer worker "$work/receiver" probe
+  echo 'Transfer Worker private runtime login, own schema DML, rollback and cross-owner isolation passed.'
+)
 
 pg -c 'DELETE FROM system.schema_migration_checksums WHERE version=37'
 if addp_dev_prepare_database system >"$work/missing.log" 2>&1; then exit 1; fi

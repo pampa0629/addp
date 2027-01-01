@@ -1503,6 +1503,74 @@ class RuntimeSelectionTest(unittest.TestCase):
                 for name in expected:
                     self.assertEqual(environments[name][key], marker)
 
+    def test_private_database_override_is_removed_on_success_and_failure(self):
+        source = (ROOT / "scripts/prod/start.sh").read_text()
+        prepare = source[source.index("addp_release_lifecycle_lock_with_database()"):source.index('if [[ "$(sed -n')]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            private = root / ".dev-state/database-runtime"
+            private.mkdir(mode=0o700, parents=True)
+            path = private / "system.env"
+            path.write_text("ADDP_DATABASE_RUNTIME_USER=addp_system_runtime\nADDP_DATABASE_RUNTIME_PASSWORD=fixture_private_database_password_123\n")
+            path.chmod(0o600)
+            for status in (0, 7):
+                command = """
+platform_compose() { echo system-backend; }
+addp_release_lifecycle_lock() { echo released; }
+PLATFORM_COMPOSE_FILES=()
+""" + prepare + """
+test -s "${PLATFORM_COMPOSE_FILES[1]}"
+exit "$1"
+"""
+                result = subprocess.run(["bash", "-euc", command, "_", str(status)], cwd=ROOT,
+                                        env=dict(PATH=os.environ["PATH"], ROOT_DIR=str(root), ADDP_DATABASE_RUNTIME_MODULES="system"),
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(result.stdout.strip(), "released")
+                self.assertEqual(list(private.iterdir()), [path])
+
+    def test_database_owners_receive_only_their_own_runtime_login(self):
+        policy = importlib.import_module("scripts.infra.module-database")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            private = policy.directory(root)
+            private.mkdir(mode=0o700, parents=True)
+            env = dict(PATH=os.environ["PATH"], ADDP_DEPLOYMENT_PROJECT="iam-fixture", ADDP_DEPLOYMENT_NETWORK="iam-net",
+                       ADDP_DATABASE_RUNTIME_USER="shared", ADDP_DATABASE_RUNTIME_PASSWORD="shared-fixture")
+            for owner in policy.OWNERS:
+                path = private / (owner + ".env")
+                path.write_text(f"{policy.USER}=addp_{owner}_runtime\n{policy.PASSWORD}={owner * 8}1234567890\n")
+                path.chmod(0o600)
+            for source in ("docker-compose.yml", "scripts/prod/system-meta-gateway.yml"):
+                command = ["docker", "compose", "--env-file", ".env.example", "-f", source, "--profile", "*"]
+                def services(*args):
+                    result = subprocess.run([*command, *args, "config", "--format", "json"], cwd=ROOT,
+                                            env=env, check=True, text=True, capture_output=True)
+                    return json.loads(result.stdout)["services"]
+                original = services()
+                for switched in (policy.OWNERS, {"transfer", "system"}):
+                    env[policy.MODULES] = ",".join(sorted(switched))
+                    result = subprocess.run([sys.executable, "scripts/infra/module-database.py", "compose", str(root)],
+                                            input="\n".join(original), cwd=ROOT, env=env, check=True, text=True, capture_output=True)
+                    override = Path(result.stdout.strip())
+                    self.assertEqual(override.stat().st_mode & 0o777, 0o600)
+                    self.assertNotIn("1234567890", result.stdout + result.stderr)
+                    rendered = services("-f", str(override))
+                    self.assertEqual(set(rendered), set(original))
+                    for name, service in rendered.items():
+                        with self.subTest(source=source, service=name, count=len(switched)):
+                            values = service.get("environment", {})
+                            before = original[name].get("environment", {})
+                            if policy.USER not in before:
+                                self.assertFalse({policy.USER, policy.PASSWORD} & values.keys())
+                                continue
+                            owner = name.split("-")[0]
+                            self.assertIn(owner, policy.OWNERS)
+                            self.assertEqual(values[policy.USER], f"addp_{owner}_runtime" if owner in switched else "shared")
+                            self.assertEqual(values[policy.PASSWORD], owner * 8 + "1234567890" if owner in switched else "shared-fixture")
+                            self.assertEqual({k: v for k, v in values.items() if k not in (policy.USER, policy.PASSWORD)},
+                                             {k: v for k, v in before.items() if k not in (policy.USER, policy.PASSWORD)})
+
     def test_cdc_target_credential_only_reaches_system_and_continuous_worker(self):
         key = "TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET"
         credential = "fixed-cdc-test-credential"
