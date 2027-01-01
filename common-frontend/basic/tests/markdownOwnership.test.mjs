@@ -13,6 +13,8 @@ test('Agent and file preview delegate Markdown parsing and sanitization to one s
   const body = read('common-frontend/basic/src/components/MarkdownContent.vue')
   assert.match(body, /DOMPurify\.sanitize/)
   assert.match(body, /marked\.parse/)
+  assert.match(body, /renderer\.image = \(hrefOrToken, titleOrUndefined, textOrUndefined\)/)
+  assert.match(body, /defaultImage\(hrefOrToken, titleOrUndefined, textOrUndefined\)/)
   assert.doesNotMatch(body, /from ['"]mermaid['"]|from ['"].*agent\//)
   assert.doesNotMatch(read('common-frontend/basic/src/index.js'), /export.*MarkdownContent/)
 })

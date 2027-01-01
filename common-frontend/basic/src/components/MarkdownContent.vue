@@ -26,11 +26,21 @@ const escapeAttribute = (value) => String(value ?? '')
 const markdownRenderer = () => {
   const renderer = new marked.Renderer()
   const defaultImage = renderer.image.bind(renderer)
-  renderer.image = (token) => {
-    const href = String(token?.href || '')
-    if (!isRelativeMarkdownImageReference(href) || typeof props.imageResolver !== 'function') return defaultImage(token)
-    const alt = escapeAttribute(token?.text || '')
-    const title = token?.title ? ` title="${escapeAttribute(token.title)}"` : ''
+  renderer.image = (hrefOrToken, titleOrUndefined, textOrUndefined) => {
+    // Marked 12 calls renderer.image with (href, title, text). Keep the
+    // object form as well so this shared renderer remains compatible with
+    // callers that provide a token object.
+    const token = hrefOrToken && typeof hrefOrToken === 'object'
+      ? hrefOrToken
+      : { href: hrefOrToken, title: titleOrUndefined, text: textOrUndefined }
+    const href = String(token.href || '')
+    if (!isRelativeMarkdownImageReference(href) || typeof props.imageResolver !== 'function') {
+      return hrefOrToken && typeof hrefOrToken === 'object'
+        ? defaultImage(hrefOrToken)
+        : defaultImage(hrefOrToken, titleOrUndefined, textOrUndefined)
+    }
+    const alt = escapeAttribute(token.text || '')
+    const title = token.title ? ` title="${escapeAttribute(token.title)}"` : ''
     return `<img data-markdown-src="${escapeAttribute(href)}" alt="${alt}"${title}>`
   }
   return renderer
