@@ -2578,6 +2578,7 @@ for config in "${FRONTEND_CONFIGS[@]}"; do
   if check_service_running "${name}-frontend" "$port"; then
     # Dependency installation is preparation, not part of the HTTP readiness budget.
     # Keep it in the launcher so a failed npm ci also prevents the health batch.
+    addp_dev_check_vite_directory "$ROOT_DIR/$dir" || exit 1
     ensure_node_modules "$dir"
     (
       cd "$dir"

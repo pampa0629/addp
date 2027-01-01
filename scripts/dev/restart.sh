@@ -202,6 +202,8 @@ if [ "$RESTART_ALL" = true ] && [ ${#RESTART_MODULES[@]} -gt 0 ]; then
   exit 1
 fi
 
+addp_dev_check_restart_frontends "$RESTART_ALL" "${RESTART_MODULES[@]}" || exit 1
+
 # 停止任何服务之前核对可选运行时的身份配置。
 addp_select_knowledge_backend "$RESTART_ALL" "${RESTART_MODULES[@]}" >/dev/null || exit 1
 addp_select_ai_workflow "$RESTART_ALL" "${RESTART_MODULES[@]}" >/dev/null || exit 1

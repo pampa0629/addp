@@ -53,6 +53,7 @@ addp_restart_frontend() {
       return 1
     fi
     owner=$(cat "$ROOT_DIR/.dev-pids/$name-frontend.pid" 2>/dev/null || true)
+    addp_dev_check_vite_directory "$ROOT_DIR/$directory" "$listener" || return 1
     token=$(addp_lifecycle_process_start_token "$listener" || true)
     if [ -z "$token" ] || ! addp_frontend_listener_matches "$name" "$port" "$directory" "$listener" ||
        [ "$(addp_lifecycle_process_start_token "$listener")" != "$token" ]; then
