@@ -988,6 +988,9 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
             self.assertIn(f"\n    if: needs.selection.outputs.{output} == 'true'\n", jobs[gate])
             step = next(step for step in steps if f"\n        id: {output}\n" in step)
             self.assertIn("ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}", step)
+        for gate in ("common-ftp", "common-nfs-publication", "common-starrocks"):
+            with self.subTest(cancellation=gate):
+                self.assertIn("\n    if: always() && !cancelled() && ", jobs[gate])
         ftp = jobs["common-ftp"]
         self.assertIn("inputs.release_suite == 'ftp-admission'", ftp)
         self.assertIn("arch: amd64", ftp)

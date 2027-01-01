@@ -1403,7 +1403,7 @@ for phase,at in [('published','0.01'),('control_before_enum','1.02'),('enumerate
         self.assertIn('name: Monitor metrics infrastructure\n', result)
         self.assertIn('needs: [selection, monitor-metrics-cases]', result)
         condition = " ".join(result.split('    if: >-', 1)[1].split('    runs-on:', 1)[0].split())
-        self.assertEqual(condition, "always() && !startsWith(github.ref, 'refs/tags/v') && needs.selection.result != 'skipped' "
+        self.assertEqual(condition, "always() && !cancelled() && !startsWith(github.ref, 'refs/tags/v') && needs.selection.result != 'skipped' "
                          "&& !(needs.selection.result == 'success' && needs.selection.outputs.monitor_metrics == 'false' "
                          "&& needs.monitor-metrics-cases.result == 'skipped')")
         self.assertIn('METRICS_SELECTED: ${{ needs.selection.outputs.monitor_metrics }}', result)
