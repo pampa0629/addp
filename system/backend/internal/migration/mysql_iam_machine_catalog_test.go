@@ -138,6 +138,9 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 			r.Permissions = append(r.Permissions, "system.iceberg_read.read")
 		case "tenant.ai_workflow_runtime":
 			r.Permissions = append(r.Permissions, "inference.oriented_detection.execute", "inference.prompt_segment.execute")
+		case "tenant.geopython_runtime":
+			// PostgreSQL 000371 and MySQL IAM v55 add format binding checks after the v15 snapshot.
+			r.Permissions = append(r.Permissions, "system.engine_descriptor.read")
 		case "tenant.inference_runtime":
 			r.Permissions = append(r.Permissions, "develop.detection_execution.read", "develop.prompt_execution.read")
 		case "tenant.develop_runtime":
