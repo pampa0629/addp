@@ -81,6 +81,30 @@ func FileDetectedInputWithCatalogPath(
 	scanDepth string,
 	catalogPath plugin.EngineCatalogPath,
 ) input {
+	return FileDetectedInputWithCatalogPaths(resource, tenantID, parentNode, itemPlan, detected, contentReader, connInfo, scanDepth, catalogPath, nil)
+}
+
+// FileDetectedInputWithCatalogPaths keeps the engine-native catalog identity
+// for every file referenced by a composite item. Git-backed files need the
+// service/namespace/repository/ref segments when a sidecar is opened.
+func FileDetectedInputWithCatalogPaths(
+	resource *commonModels.Engine,
+	tenantID uint,
+	parentNode *models.MetaNode,
+	itemPlan scanresource.FileDetectedItemPlan,
+	detected *metaitem.DetectedItem,
+	contentReader plugin.ContentReadableProvider,
+	connInfo plugin.ConnectionInfo,
+	scanDepth string,
+	catalogPath plugin.EngineCatalogPath,
+	files []metaitem.StorageFileRef,
+) input {
+	catalogPaths := make(map[string]plugin.EngineCatalogPath, len(files)+1)
+	for _, file := range files {
+		if file.EngineCatalogPath.Version == plugin.EngineCatalogPathVersion && len(file.EngineCatalogPath.Segments) > 0 {
+			catalogPaths[strings.Trim(file.Path, "/")] = file.EngineCatalogPath
+		}
+	}
 	return input{
 		ClaimedFullNames:  detected.ClaimPaths,
 		Resource:          resource,
@@ -96,7 +120,11 @@ func FileDetectedInputWithCatalogPath(
 		ConnInfo:          connInfo,
 		EngineCatalogPath: catalogPath,
 		EngineCatalogPathFor: func(rawPath string) plugin.EngineCatalogPath {
-			if strings.Trim(rawPath, "/") == strings.Trim(itemPlan.FullName, "/") {
+			normalized := strings.Trim(rawPath, "/")
+			if path, ok := catalogPaths[normalized]; ok {
+				return path
+			}
+			if normalized == strings.Trim(itemPlan.FullName, "/") {
 				return catalogPath
 			}
 			return plugin.FileItemPath(resource.ID, rawPath)

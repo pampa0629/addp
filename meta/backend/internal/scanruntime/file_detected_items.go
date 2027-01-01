@@ -38,7 +38,7 @@ func (s *FilesystemCatalogRuntime) persistFileCatalogDetectedItem(
 			break
 		}
 	}
-	input := scanprocessor.FileDetectedInputWithCatalogPath(
+	input := scanprocessor.FileDetectedInputWithCatalogPaths(
 		resource,
 		tenantID,
 		parentNode,
@@ -48,6 +48,7 @@ func (s *FilesystemCatalogRuntime) persistFileCatalogDetectedItem(
 		connInfo,
 		scanDepth,
 		catalogPath,
+		files,
 	)
 	if detected.Layout == format.LayoutSingle {
 		found := false

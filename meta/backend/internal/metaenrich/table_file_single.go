@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
@@ -166,6 +167,12 @@ func EnrichSingleTableFileItem(
 	}
 	if item.DataType == datatype.Document {
 		info, err := ExtractSingleTableFileItemStrict(ctx, contentReader, connInfo, engineID, filePath, fileSize, includeAccessIndex, firstCatalogPathResolver(catalogPathFor))
+		if err != nil && item.Format == string(format.FormatJSON) && jsoncCommentsPresent(ctx, contentReader, connInfo, engineID, filePath, firstCatalogPathResolver(catalogPathFor)) {
+			// JSONC configuration files use the .json suffix but are documents,
+			// not JSON record collections. Preserve the basic item facts and let
+			// document enrichment handle the source without failing the scan.
+			return item, false, nil
+		}
 		if format.IsProviderNotApplicableError(err) {
 			return item, false, nil
 		}
@@ -192,4 +199,50 @@ func EnrichSingleTableFileItem(
 		return item, false, err
 	}
 	return metaitem.DetectedItemFromCompositeInfo(info, filePath, fileSize), true, nil
+}
+
+func jsoncCommentsPresent(ctx context.Context, contentReader plugin.ContentReadableProvider, connInfo plugin.ConnectionInfo, engineID uint, filePath string, catalogPathFor func(string) plugin.EngineCatalogPath) bool {
+	if contentReader == nil {
+		return false
+	}
+	if catalogPathFor == nil {
+		catalogPathFor = plugin.FileItemPathForEngine(engineID)
+	}
+	rc, err := contentReader.OpenContent(ctx, connInfo, catalogPathFor(filePath), plugin.ReadOptions{Length: 1 << 20})
+	if err != nil {
+		return false
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		return false
+	}
+	return hasJSONCComment(data)
+}
+
+func hasJSONCComment(data []byte) bool {
+	inString, escaped := false, false
+	for i := 0; i < len(data); i++ {
+		current := data[i]
+		if inString {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if current == '\\' {
+				escaped = true
+			} else if current == '"' {
+				inString = false
+			}
+			continue
+		}
+		if current == '"' {
+			inString = true
+			continue
+		}
+		if current == '/' && i+1 < len(data) && (data[i+1] == '/' || data[i+1] == '*') {
+			return true
+		}
+	}
+	return false
 }
