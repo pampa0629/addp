@@ -90,6 +90,21 @@ func exerciseKnowledgeBatch(t *testing.T, db *gorm.DB, source *Service, ctx cont
 		if err != nil {
 			t.Fatal("Knowledge issuance", err)
 		}
+		if db.Dialector.Name() == "postgres" {
+			// The application accepted this pending actor. The insert guard must
+			// still reject substitution inside the frozen JSON before uniqueness.
+			err := db.Exec(`INSERT INTO system.execution_authorizations
+                (execution_id,audience,expires_at,created_at,actor_principal_id,tenant_id,
+                 tenant_membership_id,issued_authorization_version,source_type,source_read_scope)
+                SELECT execution_id,audience,expires_at,created_at,actor_principal_id,tenant_id,
+                  tenant_membership_id,issued_authorization_version,source_type,
+                  jsonb_set(source_read_scope,'{knowledge_batch,library_id}','9999'::jsonb)
+                FROM system.execution_authorizations WHERE id=?`, issued.ID).Error
+			var pgErr interface{ SQLState() string }
+			if !errors.As(err, &pgErr) || pgErr.SQLState() != "23514" || !strings.Contains(err.Error(), "Knowledge scope requires the exact pending execution") {
+				t.Fatal("expected scope rejection before unique constraint", err)
+			}
+		}
 		again, err := service.Issue(ctx, issue)
 		if err != nil || again.ID != issued.ID || !again.ExpiresAt.Equal(issued.ExpiresAt) || len(issued.ConfigDigest) != 64 {
 			t.Fatal("idempotent issue", err)
@@ -287,6 +302,51 @@ func exerciseKnowledgeBatch(t *testing.T, db *gorm.DB, source *Service, ctx cont
 		}
 		if _, err := source.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: int64(path.EngineID), RequestID: metadata.RequestID, Reason: "Finish metadata counterexample"}); err != nil {
 			t.Fatal(err)
+		}
+		if db.Dialector.Name() == "postgres" {
+			t.Run("facts expire during lock wait", func(t *testing.T) {
+				// Exercise the execution predicate alone, independent of source Grant state.
+				ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+				defer cancel()
+				db := db.WithContext(ctx)
+				if err := db.Exec("UPDATE common.task_executions SET lease_expires_at=clock_timestamp()+interval '3 seconds' WHERE execution_id=?", job.ExecutionID).Error; err != nil {
+					t.Fatal(err)
+				}
+				hold := db.Begin()
+				defer hold.Rollback()
+				var holder int
+				if err := hold.Raw("SELECT pg_backend_pid() FROM common.task_executions WHERE execution_id=? FOR UPDATE", job.ExecutionID).Row().Scan(&holder); err != nil {
+					t.Fatal(err)
+				}
+				done := make(chan error, 1)
+				var n int
+				go func() {
+					done <- db.Raw("SELECT count(*) FROM system.knowledge_execution_facts(?,?,?,?,?,false,1,?,?,?)", job.ExecutionID, job.TenantID, reader.PrincipalID, reader.MembershipID, principal.AuthorizationVersion, lease.Token, issued.ID, issued.ExpiresAt).Row().Scan(&n)
+				}()
+				// Require an actual waiter while the lease is still valid.
+				for {
+					var blocked, live bool
+					if err := hold.Raw("SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND ?=ANY(pg_blocking_pids(pid))),lease_expires_at>clock_timestamp() FROM common.task_executions WHERE execution_id=?", holder, job.ExecutionID).Row().Scan(&blocked, &live); err != nil {
+						t.Fatal(err)
+					}
+					if !live {
+						t.Fatal("did not observe live lease blocked by the row lock")
+					}
+					if blocked {
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				if err := hold.Exec("SELECT pg_sleep(greatest(0,extract(epoch FROM lease_expires_at-clock_timestamp()))) FROM common.task_executions WHERE execution_id=?", job.ExecutionID).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := hold.Rollback().Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := <-done; err != nil || n != 0 {
+					t.Fatal("returned expired facts after lock wait", n, err)
+				}
+			})
 		}
 		t.Log("Knowledge: browser logout invalidated the session but not the sealed execution; no Grant, metadata only, changed document, disabled machine, generic access, scope mutation and revocation rejected")
 	})

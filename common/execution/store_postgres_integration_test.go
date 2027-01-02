@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/models"
+
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
@@ -77,9 +79,49 @@ func TestExecutionAuthorizationFactsMigrationAgainstPostgres(t *testing.T) {
 		ActorPrincipalID: &principalID, ActorTenantMembershipID: &membershipID,
 		IssuedAuthorizationVersion: &version, ExecutionAuthorizationID: &authorizationID,
 		AuthorizationExpiresAt: &expiresAt,
-		CreatedAt: now, UpdatedAt: now,
+		CreatedAt:              now, UpdatedAt: now,
 	}
 	if err := NewTaskExecutionRepository(db).Create(context.Background(), authorized); err != nil {
 		t.Fatalf("create authorized execution: %v", err)
 	}
+
+	t.Run("restricted owner projection", func(t *testing.T) {
+		if err := EnsureStore(db); err != nil {
+			t.Fatal(err)
+		}
+		if err := ForOwner(db, ModuleDevelop).Error; err == nil {
+			t.Fatal("unregistered owner fell back to the global table")
+		}
+		scope := ForOwner(db, AudienceKnowledge)
+		var count int64
+		if err := scope.Model(&TaskExecution{}).Count(&count).Error; err != nil || count != 0 {
+			t.Fatal("foreign execution visible", count, err)
+		}
+		batch := "10000000-0000-4000-8000-000000000001"
+		actor := int(principalID)
+		item := TaskExecution{TenantID: 7, ExecutionID: "10000000-0000-4000-8000-000000000002",
+			Module: AudienceKnowledge, Source: AudienceKnowledge, TaskType: TaskTypeKnowledgeBatchIndex,
+			TriggerType: TriggerTypeManual, ExecutionBoundary: ExecutionBoundaryBounded, MaxAttempts: 1,
+			Status: ExecutionStatusPending, SourceTaskID: &batch, TriggeredBy: &actor,
+			ActorPrincipalID: &principalID, ActorTenantMembershipID: &membershipID, IssuedAuthorizationVersion: &version,
+			ExecutionConfig: models.JSONMap{"batch_id": batch}, Metadata: models.JSONMap{"knowledge_reservations": map[string]bool{}}}
+		if err := CreateOwnerPending(t.Context(), db, AudienceKnowledge, &item); err != nil {
+			t.Fatal(err)
+		}
+		if err := scope.Model(&TaskExecution{}).Where("task_executions.execution_id=?", item.ExecutionID).Count(&count).Error; err != nil || count != 1 {
+			t.Fatal("missing owner execution", count, err)
+		}
+		if err := scope.Model(&TaskExecution{}).Where("execution_id=?", item.ExecutionID).Update("module", ModuleDevelop).Error; err == nil {
+			t.Fatal("owner escaped check option")
+		}
+		if err := scope.Model(&TaskExecution{}).Where("execution_id=?", item.ExecutionID).Update("source", ModuleDevelop).Error; err == nil {
+			t.Fatal("source escaped check option")
+		}
+		item.ExecutionAuthorizationID = &authorizationID
+		item.ID = 0
+		item.ExecutionID = "10000000-0000-4000-8000-000000000003"
+		if err := CreateOwnerPending(t.Context(), db, AudienceKnowledge, &item); err == nil {
+			t.Fatal("accepted pre-bound authorization")
+		}
+	})
 }
