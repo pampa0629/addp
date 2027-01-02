@@ -11,6 +11,7 @@ from uuid import UUID
 
 from access import protect_document_parts
 from batch_authorization import BatchGrant, BatchLease, _manifest, _unique, access_batch_document
+from batch_store import BatchStore
 from batch_worker import BatchClaim, BatchWorkerConflict
 from batch_publication import Publication
 from flow import Document, parse_index_parts
@@ -131,6 +132,8 @@ async def prepare_batch_document(
     source = await consume("read")
     if source is None:
         raise BatchWorkerConflict("document unavailable")
+    if publication:
+        await publication.confirm_read()
     parts = await parse_index_parts(
         parser, doc, entry["format"], source, entry["source_digest"], check, protect if protection.enabled else None,
     )
@@ -197,7 +200,7 @@ async def recover_from_executor(reader: BinaryIO, *, db, index: SearchIndex):
 
 
 async def prepare_from_executor(
-    reader: BinaryIO, writer: BinaryIO, claim: BatchClaim, *, db, origin, tokens, parser, protection: ProjectionStore,
+    reader: BinaryIO, writer: BinaryIO, claim: BatchClaim | None, *, db, origin, tokens, parser, protection: ProjectionStore,
     index: SearchIndex | None = None, publish: bool = False,
 ) -> PreparedDocument:
     """Single-item child side of Attempt.GuardDocument. The parent owns the
@@ -207,6 +210,25 @@ async def prepare_from_executor(
     if not line.endswith(b"\n"):
         raise PermissionError("missing executor handoff")
     raw = line[:-1]
+    if claim is None:
+        # The parent has already committed the claim and reservation. Load
+        # only that claim, then _decode checks the entire frozen scope.
+        try:
+            data = json.loads(raw.decode(), object_pairs_hook=_unique)
+            config = data["config"]
+            tenant, library, item = data["tenant_id"], config["library_id"], data["item_id"]
+            if not publish or any(type(v) is not int or not 0 < v < 2**63 for v in (tenant, library, item)):
+                raise ValueError
+            batch = UUID(config["batch_id"])
+            if not batch.int or str(batch) != config["batch_id"]:
+                raise ValueError
+            record = await BatchStore(db, tenant, library).get(batch)
+            key = next(entry.idempotency_key for entry in record.plan.entries if entry.item == item)
+            if record.item_states[key] != "building":
+                raise PermissionError("document is not claimed")
+            claim = BatchClaim(record, key)
+        except (AttributeError, KeyError, TypeError, ValueError, StopIteration, RecursionError):
+            raise PermissionError("invalid batch claim") from None
     request = sha256(raw).hexdigest().encode("ascii") + b"\n"
 
     def confirm():

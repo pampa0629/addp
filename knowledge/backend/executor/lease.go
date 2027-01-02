@@ -222,6 +222,34 @@ func (a Attempt) CloseSettled(ctx context.Context, db *gorm.DB) error {
 	})
 }
 
+type batchProgress struct {
+	items             map[string]string
+	state             string
+	canceled, unknown bool
+}
+
+// Dispatch and recovery must agree on the frozen plan and durable state.
+// Both take the execution lock before locking this batch.
+func lockBatchProgress(tx *gorm.DB, p Pending, config *execution.KnowledgeBatch) (batchProgress, error) {
+	var b batchProgress
+	var plan, states []byte
+	if err := tx.Raw(`SELECT plan,item_states,state,cancel_requested,unknown_remote_writes FROM knowledge_batch
+		WHERE tenant=? AND library=? AND batch=? FOR UPDATE`, p.Actor.Tenant, p.Library, p.Batch).
+		Row().Scan(&plan, &states, &b.state, &b.canceled, &b.unknown); err != nil {
+		return batchProgress{}, err
+	}
+	items, err := planProgress(p, config, plan, states)
+	if err != nil {
+		return batchProgress{}, err
+	}
+	expected, err := batchOutcome(items, b.canceled, b.unknown)
+	if err != nil || expected != b.state {
+		return batchProgress{}, ErrScope
+	}
+	b.items = items
+	return b, nil
+}
+
 // batchOutcome checks the same durable projection as Python aggregate_batch_state
 // when the executor validates a publication, stops a child or closes a lease.
 func batchOutcome(progress map[string]string, canceled, unknown bool) (string, error) {

@@ -1,5 +1,6 @@
 // Package executor owns bounded batch admission and local publication.
-// It does not start a worker, obtain credentials or open a document.
+// Runner drives one execution via private per-document children. It does
+// not schedule work or handle user login credentials.
 package executor
 
 import (

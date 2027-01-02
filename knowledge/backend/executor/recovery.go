@@ -154,23 +154,12 @@ func recoverBatch(tx *gorm.DB, tenant int, job *execution.TaskExecution, targets
 	if err != nil {
 		return err
 	}
-	var plan, states []byte
-	var state string
-	var canceled, unknown bool
-	if err := tx.Raw(`SELECT plan,item_states,state,cancel_requested,unknown_remote_writes FROM knowledge_batch
-		WHERE tenant=? AND library=? AND batch=? FOR UPDATE`, tenant, p.Library, p.Batch).
-		Row().Scan(&plan, &states, &state, &canceled, &unknown); err != nil {
-		return err
-	}
-	progress, err := planProgress(p, config, plan, states)
+	snapshot, err := lockBatchProgress(tx, p, config)
 	if err != nil {
 		return err
 	}
-	expected, err := batchOutcome(progress, canceled, unknown)
-	if err != nil || expected != state {
-		return ErrScope
-	}
-	if state != "running" {
+	progress, canceled, unknown := snapshot.items, snapshot.canceled, snapshot.unknown
+	if snapshot.state != "running" {
 		return nil
 	}
 	if reconcile && !unknown {
