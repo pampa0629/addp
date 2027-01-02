@@ -62,3 +62,33 @@ def test_land_conversion_workflow_rejects_mismatched_bbox(tmp_path):
 def test_land_conversion_workflow_rejects_invalid_graph(tmp_path):
     with pytest.raises(LandConversionError, match="workflow_def.tasks must be a non-empty array"):
         execute_land_conversion_workflow(manifest(tmp_path), tmp_path / "result.geojson", workflow_def={"tasks": []}, allowed_root=tmp_path)
+
+
+def test_large_window_preserves_color_and_review_context(tmp_path):
+    item = manifest(tmp_path)
+    candidate = item["candidates"][0]
+    candidate.update(image_pixel_bbox=[0, 0, 1024, 1024], note="早期已有施工",
+                     priority="最高", evidence_grade="A")
+    for field in ("early_image", "late_image"):
+        ds = gdal.GetDriverByName("GTiff").Create(candidate[field], 1024, 1024, 3, gdal.GDT_Byte)
+        for index, value in enumerate((151, 141, 123), 1):
+            ds.GetRasterBand(index).Fill(value)
+        ds = None
+    output = tmp_path / "result.geojson"
+    execute_land_conversion_workflow(item, output, allowed_root=tmp_path)
+    props = json.loads(output.read_text())["features"][0]["properties"]
+    assert props["early_window"]["mean_rgb"] == [151, 141, 123]
+    assert props["early_window"]["mean_brightness"] == 138.333
+    assert props["early_window"]["brightness_stddev"] == 0
+    assert props["formal_enforcement"] is False
+    for key in ("note", "priority", "evidence_grade"):
+        assert props[key] == candidate[key]
+
+
+def test_land_conversion_rejects_different_panorama_dimensions(tmp_path):
+    body = manifest(tmp_path)
+    late = body["candidates"][0]["late_image"]
+    ds = gdal.GetDriverByName("GTiff").Create(late, 32, 24, 3, gdal.GDT_Byte)
+    ds = None
+    with pytest.raises(LandConversionError, match="different pixel dimensions"):
+        execute_land_conversion_workflow(body, tmp_path / "result.geojson", allowed_root=tmp_path)
