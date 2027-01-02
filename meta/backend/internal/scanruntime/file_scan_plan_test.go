@@ -2,17 +2,21 @@ package scanruntime
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"strings"
+	"sync/atomic"
+	"testing"
+
 	"github.com/addp/common/engine/plugin"
 	gitplugin "github.com/addp/common/engine/plugins/git"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/models"
 	metaRepo "github.com/addp/meta/internal/repository"
 	"github.com/addp/meta/internal/scanflow"
-	"io"
-	"log/slog"
-	"strings"
-	"testing"
+	"github.com/addp/meta/internal/scanresource"
 )
 
 func TestCatalogPathKeySeparatesGitRefsWithSameDisplayPath(t *testing.T) {
@@ -238,5 +242,52 @@ func TestNestedLogicalItemsAreProcessedOnceByCanonicalParent(t *testing.T) {
 				t.Fatal(fmt.Sprintf("component cleanup duplicated: %+v", indexer.deleted))
 			}
 		})
+	}
+}
+
+func TestStopNodeScanPreservesCompletedItemsAndPriorRange(t *testing.T) {
+	db := openObjectCatalogScanTestDB(t)
+	repo := metaRepo.NewScanRepository(db)
+	runtime := NewFilesystemCatalogRuntime(db, slog.New(slog.NewTextHandler(io.Discard, nil)), repo, nil)
+	provider := &countingFileCatalog{calls: map[string]int{}, filesystemScanTestProvider: filesystemScanTestProvider{entriesByPath: map[string][]plugin.EngineCatalogEntry{
+		"3d":       {progressDirectory("3d/model")},
+		"3d/model": {progressFile("3d/model/old.txt")},
+	}}}
+	plugin.Register(provider)
+	t.Cleanup(func() { plugin.Unregister(provider.Type()) })
+	engine := &commonModels.Engine{ID: 26, EngineType: provider.Type()}
+	if _, err := runtime.ScanPaths(t.Context(), engine, 1, []string{"3d"}, "basic", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	var before []models.MetaNode
+	if err := db.Where("engine_id=? AND scan_status=?", 26, "completed").Find(&before).Error; err != nil || len(before) != 2 {
+		t.Fatalf("baseline %d %v", len(before), err)
+	}
+	provider.entriesByPath["3d/model"] = []plugin.EngineCatalogEntry{progressFile("3d/model/first.txt"), progressFile("3d/model/second.txt")}
+	var stopped atomic.Bool
+	ctx := scanresource.WithScanCheckpoint(t.Context(), func(context.Context) error {
+		if stopped.Load() {
+			return scanresource.ErrScanCancellationRequested
+		}
+		return nil
+	})
+	recorder := &recursiveScanReporter{onReport: func(p models.ScanProgress) {
+		if p.ItemsCompleted == 1 {
+			stopped.Store(true)
+		}
+	}}
+	result, err := runtime.ScanPaths(ctx, engine, 1, []string{"3d"}, "basic", true, recorder)
+	if !errors.Is(err, scanresource.ErrScanCancellationRequested) || result.Items != 1 || ctx.Err() != nil {
+		t.Fatalf("stopped result %+v %v", result, err)
+	}
+	for _, b := range before {
+		after, err := repo.GetNodeByID(b.ID)
+		if err != nil || after.ScanStatus != b.ScanStatus || after.ScanError != b.ScanError || after.ScannedDepth != b.ScannedDepth || !after.ScannedAt.Equal(*b.ScannedAt) {
+			t.Fatalf("changed range %+v %v", after, err)
+		}
+	}
+	var names []string
+	if err := db.Model(&models.MetaItem{}).Where("engine_id=?", 26).Order("name").Pluck("name", &names).Error; err != nil || strings.Join(names, ",") != "first.txt,old.txt" {
+		t.Fatalf("items %v %v", names, err)
 	}
 }

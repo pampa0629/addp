@@ -233,6 +233,11 @@ func (r *ScanRepository) ResetNodeState(node *models.MetaNode, status string) er
 	return r.db.Model(node).Updates(update).Error
 }
 
+// RestoreInterruptedNode leaves the previous range depth and timestamp intact.
+func (r *ScanRepository) RestoreInterruptedNode(node *models.MetaNode, status, message string) error {
+	return r.db.Model(node).Where("scan_status = ?", "running").Updates(map[string]any{"scan_status": status, "scan_error": message}).Error
+}
+
 func mergeScannedDepth(current, requested string) string {
 	if requested == models.ScannedDepthDeep {
 		return models.ScannedDepthDeep

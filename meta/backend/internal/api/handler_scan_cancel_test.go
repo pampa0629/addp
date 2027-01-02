@@ -2,23 +2,27 @@ package api
 
 import (
 	"context"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/authorization"
 	"github.com/addp/common/authorization/authtest"
 	"github.com/addp/common/client"
-
+	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/execution"
 	"github.com/addp/common/execution/executiontest"
 	commonAuth "github.com/addp/common/middleware/auth"
 	commoni18n "github.com/addp/common/middleware/i18n"
 	commonmodels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/metatest"
+	"github.com/addp/meta/internal/scantask"
 	"github.com/addp/meta/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"net/http/httptest"
-	"strings"
-	"testing"
-	"time"
 )
 
 type managementCheckFunc func(context.Context, int64, string, string) (*authorization.EngineAccessHandlingScope, error)
@@ -31,8 +35,11 @@ func TestScanCancelChecksExactUserAndEngineBeforeRecordingIntent(t *testing.T) {
 	for _, test := range []struct {
 		name, permission, tenant, body, suffix string
 		remote, want                           int
-		wrongIdentity                          bool
+		wrongIdentity, own                     bool
 	}{
+		{name: "own cannot target a scheduled task", own: true, permission: "meta.scan_task.execute", tenant: "7", want: 403},
+		{name: "management does not imply execution", own: true, permission: "meta.scan_task.cancel", tenant: "7", want: 403},
+		{name: "own cannot override", own: true, permission: "meta.scan_task.execute", tenant: "7", body: "{}", want: 400},
 		{name: "accepted", permission: "meta.scan_task.cancel", tenant: "7", want: 202},
 		{name: "execute is not cancel", permission: "meta.scan_task.execute", tenant: "7", want: 403},
 		{name: "other tenant", permission: "meta.scan_task.cancel", tenant: "8", want: 404},
@@ -75,7 +82,12 @@ func TestScanCancelChecksExactUserAndEngineBeforeRecordingIntent(t *testing.T) {
 				c.Next()
 			})
 			router.POST("/executions/:execution_id/cancel", commonAuth.MustNewContextGuard("tenant"), commonAuth.MustNewPermissionGuard("meta.scan_task.cancel"), h.CancelScanExecution)
-			req := httptest.NewRequest("POST", "/executions/"+run.ExecutionID+"/cancel"+test.suffix, strings.NewReader(test.body))
+			router.POST("/executions/:execution_id/cancel-own", commonAuth.MustNewContextGuard("tenant"), commonAuth.MustNewPermissionGuard("meta.scan_task.execute"), h.CancelOwnNodeScan)
+			path := "/cancel"
+			if test.own {
+				path = "/cancel-own"
+			}
+			req := httptest.NewRequest("POST", "/executions/"+run.ExecutionID+path+test.suffix, strings.NewReader(test.body))
 			req.Header.Set("Authorization", "Bearer addp_at_exact_user")
 			response := httptest.NewRecorder()
 			router.ServeHTTP(response, req)
@@ -97,5 +109,59 @@ func TestScanCancelChecksExactUserAndEngineBeforeRecordingIntent(t *testing.T) {
 				t.Fatal("invalid request reached System")
 			}
 		})
+	}
+}
+
+type nodeCancellationScope struct {
+	scope authorization.MetadataRefreshScope
+	calls int
+}
+
+func (s *nodeCancellationScope) GetMetadataRefreshScope(_ context.Context, token string, q authorization.MetadataRefreshQuery) (*authorization.MetadataRefreshScope, error) {
+	s.calls++
+	if token != "addp_at_exact_user" || !reflect.DeepEqual(q, s.scope.Query) {
+		return nil, commonapi.ErrForbidden
+	}
+	return &s.scope, nil
+}
+
+func TestCancelOwnNodeUsesCurrentCredentialAndFrozenScope(t *testing.T) {
+	db := metatest.OpenMetadataDB(t)
+	if err := executiontest.EnsureSQLiteStore(db); err != nil {
+		t.Fatal(err)
+	}
+	auth := authtest.NewTenantUserAuthContext("7", "91", []string{"meta.scan_task.execute"})
+	run := scantask.NewManualExecution(7, 91, 9, 0, "filesystem", nil, []string{"3d"}, nil, "basic", true, "manager", time.Now())
+	if err := execution.ApplyUserOrigin(execution.WithUserOrigin(t.Context(), auth), run); err != nil {
+		t.Fatal(err)
+	}
+	target := plugin.FileDirectoryPath(9, "3d")
+	live := &nodeCancellationScope{scope: authorization.MetadataRefreshScope{
+		TenantID: 7, EngineVersion: "3", ObservedAt: time.Now(), Operator: authorization.SharingFulfillmentOperator{PrincipalID: 91, MembershipID: 1, AuthorizationVersion: 1},
+		Query:  authorization.MetadataRefreshQuery{Kind: "node", Target: target},
+		Ranges: []authorization.MetadataRefreshRange{{Node: &authorization.SourceNodeScope{Target: target, Recursive: true}}},
+	}}
+	run.ExecutionConfig["refresh_scope"] = live.scope
+	run.ExecutionConfig["engine_type"] = "nfs"
+	run.ExecutionConfig["engine_version"] = "3"
+	if err := db.Create(run).Error; err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{executionService: service.NewScanExecutionService(db, nil, nil, nil)}
+	h.executionService.SetMetadataRefreshScopeClient(live)
+	router := gin.New()
+	router.Use(commoni18n.I18nMiddleware(), func(c *gin.Context) {
+		if err := commonAuth.SetAuthContextForGin(c, auth); err != nil {
+			t.Fatal(err)
+		}
+		c.Next()
+	})
+	router.POST("/executions/:execution_id/cancel-own", commonAuth.MustNewContextGuard("tenant"), commonAuth.MustNewPermissionGuard("meta.scan_task.execute"), h.CancelOwnNodeScan)
+	req := httptest.NewRequest("POST", "/executions/"+run.ExecutionID+"/cancel-own", nil)
+	req.Header.Set("Authorization", "Bearer addp_at_exact_user")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, req)
+	if response.Code != 202 || live.calls != 1 || !strings.Contains(response.Body.String(), `"status":"cancelled"`) || strings.Contains(response.Body.String(), "refresh_scope") {
+		t.Fatalf("response %d %s", response.Code, response.Body.String())
 	}
 }

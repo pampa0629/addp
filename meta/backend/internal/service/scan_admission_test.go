@@ -54,7 +54,7 @@ func exerciseBasicScanAdmissionRecovery(t *testing.T, db *gorm.DB) {
 			}
 			cancel := func() {
 				member := int64(7)
-				_, err := svc.CancelPGCollection(ctx, 7, item.ExecutionID, ScanCancellationActor{PrincipalID: 3, MembershipID: &member}, func(context.Context, uint) error { return nil })
+				_, err := svc.CancelManagedScan(ctx, 7, item.ExecutionID, ScanCancellationActor{PrincipalID: 3, MembershipID: &member}, func(context.Context, uint) error { return nil })
 				must(err)
 			}
 			first, a := claim("a")

@@ -18,7 +18,8 @@ import { mergeAncestorChainIntoResourceTree, mergeResourceNodeFacts } from '@/ut
 const SCAN_RUN_POLL_INTERVAL_MS = 2000
 const ACTIVE_SCAN_STATUSES = new Set(['pending', 'running'])
 const SUCCESS_SCAN_STATUSES = new Set(['success'])
-const FAILED_SCAN_STATUSES = new Set(['failed', 'timeout', 'cancelled', 'canceled'])
+const CANCELLED_SCAN_STATUSES = new Set(['cancelled', 'canceled'])
+const FAILED_SCAN_STATUSES = new Set(['failed', 'timeout'])
 const engineLoadRequests = new WeakMap()
 const nodeLoadRequests = new WeakMap()
 const REVEAL_BATCH_SIZE = 3
@@ -433,6 +434,15 @@ export const useExplorerStore = defineStore('explorer', {
             }
           })
           this.scanExecutions[locator] = result.run
+          if (CANCELLED_SCAN_STATUSES.has(result.run.status)) {
+            notifyRefreshHook(hooks.onCancelled, result.run)
+            try {
+              await this.loadNodeChildren(locator, true)
+            } catch (error) {
+              console.error('取消扫描后回读节点事实失败:', error)
+            }
+            return { ...result, cancelled: true }
+          }
           notifyRefreshHook(hooks.onScanCompleted, result.run)
         }
 
@@ -1255,7 +1265,7 @@ async function waitForScanRun(run, hooks = {}) {
     latest = await client.get(`/meta/executions/${runID}`)
     notifyRefreshHook(hooks.onProgress, latest)
     const status = String(latest?.status || '').toLowerCase()
-    if (SUCCESS_SCAN_STATUSES.has(status)) {
+    if (SUCCESS_SCAN_STATUSES.has(status) || CANCELLED_SCAN_STATUSES.has(status)) {
       return latest
     }
     if (FAILED_SCAN_STATUSES.has(status)) {

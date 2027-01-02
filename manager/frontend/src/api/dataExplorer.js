@@ -42,6 +42,9 @@ export const dataExplorerAPI = {
       params: { locator }
     })
   },
+  cancelOwnNodeScan(executionId) {
+    return client.post(`/meta/executions/${encodeURIComponent(executionId)}/cancel-own`)
+  },
   deepScanNode(engineId, locator, engineType) {
     return client.post('/meta/scan/run/manual', {
       engine_id: engineId,

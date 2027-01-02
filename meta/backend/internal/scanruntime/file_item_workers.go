@@ -3,6 +3,8 @@ package scanruntime
 import (
 	"context"
 	"sync"
+
+	"github.com/addp/meta/internal/scanresource"
 )
 
 // Only residual single items from an already normalized inventory may overlap.
@@ -15,9 +17,9 @@ type fileItemWorkResult[T any] struct {
 	value T
 }
 
-func scanFileItems[T any, R any](ctx context.Context, items []T, workers int, scan func(context.Context, T) R) []R {
+func scanFileItems[T any, R any](ctx context.Context, items []T, workers int, scan func(context.Context, T) R) ([]R, error) {
 	if len(items) == 0 {
-		return nil
+		return nil, nil
 	}
 	if workers < 1 {
 		workers = 1
@@ -26,6 +28,9 @@ func scanFileItems[T any, R any](ctx context.Context, items []T, workers int, sc
 		workers = len(items)
 	}
 	results := make([]R, len(items))
+	// Stop admitting work without interrupting a transaction already in flight.
+	dispatch, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
 	jobs := make(chan fileItemWorkResult[T])
 	var group sync.WaitGroup
 	group.Add(workers)
@@ -33,7 +38,11 @@ func scanFileItems[T any, R any](ctx context.Context, items []T, workers int, sc
 		go func() {
 			defer group.Done()
 			for job := range jobs {
-				if ctx.Err() != nil {
+				if dispatch.Err() != nil {
+					return
+				}
+				if err := scanresource.CheckScanContinuation(ctx); err != nil {
+					stop(err)
 					return
 				}
 				results[job.index] = scan(ctx, job.value)
@@ -43,14 +52,14 @@ func scanFileItems[T any, R any](ctx context.Context, items []T, workers int, sc
 	for index, item := range items {
 		select {
 		case jobs <- fileItemWorkResult[T]{index: index, value: item}:
-		case <-ctx.Done():
+		case <-dispatch.Done():
 			break
 		}
-		if ctx.Err() != nil {
+		if dispatch.Err() != nil {
 			break
 		}
 	}
 	close(jobs)
 	group.Wait()
-	return results
+	return results, context.Cause(dispatch)
 }

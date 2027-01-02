@@ -1303,8 +1303,12 @@ definitions:
     type: object
   github_com_addp_meta_internal_models.ScanExecutionContext:
     properties:
+      cancellation_requested:
+        type: boolean
       engine_id:
         type: integer
+      node_refresh:
+        type: boolean
       scan_depth:
         type: string
     type: object
@@ -2279,13 +2283,68 @@ paths:
             type: object
       security:
       - BearerAuth: []
-      summary: 请求取消 PG basic 集中扫描 | Request cancellation of a centralized PG basic
+      summary: 管理范围内取消 PG 基础采集或 NFS 目录扫描 | Cancel a managed PG basic or NFS directory
         scan
       tags:
       - Meta Scan
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - meta.scan_task.cancel
+  /executions/{execution_id}/cancel-own:
+    post:
+      description: 复核当前执行权限和冻结范围。运行中仅记录取消请求，轮询至终态 | Rechecks current execution rights
+        and frozen scope. Poll until terminal after acceptance
+      parameters:
+      - description: 执行 ID | Execution ID
+        in: path
+        name: execution_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: 取消已受理或执行已结束 | Cancellation accepted or execution already ended
+          schema:
+            $ref: '#/definitions/github_com_addp_meta_internal_models.ScanExecutionResponse'
+        "400":
+          description: 请求失败 | Request failed
+          schema:
+            additionalProperties: true
+            type: object
+        "401":
+          description: 请求失败 | Request failed
+          schema:
+            additionalProperties: true
+            type: object
+        "403":
+          description: 请求失败 | Request failed
+          schema:
+            additionalProperties: true
+            type: object
+        "404":
+          description: 请求失败 | Request failed
+          schema:
+            additionalProperties: true
+            type: object
+        "409":
+          description: 请求失败 | Request failed
+          schema:
+            additionalProperties: true
+            type: object
+        "503":
+          description: 请求失败 | Request failed
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: 取消本人发起的 NFS 目录扫描 | Cancel your own NFS directory scan
+      tags:
+      - Meta Scan
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - meta.scan_task.execute
   /inspect:
     post:
       consumes:

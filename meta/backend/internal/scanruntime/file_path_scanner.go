@@ -2,6 +2,7 @@ package scanruntime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/addp/common/engine/plugin"
@@ -97,6 +98,9 @@ func scanFilePathsWithCatalogPaths(
 	result := scanflow.DispatchResult{}
 	failures := &scanflow.FailedTargetCollector{}
 	for i, rootPath := range resolvedPaths {
+		if err := scanresource.CheckScanContinuation(ctx); err != nil {
+			return result, err
+		}
 		rootPath = metapath.SanitizeFSPath(rootPath)
 		rootKey := plan.rootKeys[i]
 		directory := plan.catalogDirectories[rootKey]
@@ -158,6 +162,7 @@ func scanFilePathsWithCatalogPaths(
 			continue
 		}
 
+		previousStatus, previousError := scanNode.ScanStatus, scanNode.ScanError
 		var nodeStateErr error
 		if err := func() error {
 			if scanresource.DirectDirectoryRefresh(ctx) {
@@ -172,6 +177,17 @@ func scanFilePathsWithCatalogPaths(
 
 		items, pathExtractionStats, scanErr := runtime.scanPreparedDirectoryWithCatalogPath(ctx, contentReader, catalogProvider, connInfo, resource, tenantID, rootPath, catalogPath, scanNode, itemTerm, scanDepth, force, plan)
 		result.Extraction = scanflow.MergeExtractionCounts(result.Extraction, pathExtractionStats)
+		if stop := scanresource.CheckScanContinuation(ctx); errors.Is(stop, scanresource.ErrScanCancellationRequested) {
+			if !scanresource.DirectDirectoryRefresh(ctx) {
+				if err := repo.RestoreInterruptedNode(scanNode, previousStatus, previousError); err != nil {
+					return result, errors.Join(stop, err)
+				}
+			}
+			result.Items += items
+			return result, stop
+		} else if scanErr == nil {
+			scanErr = stop
+		}
 		if scanErr != nil {
 			failures.Add(rootPath, scanErr)
 			nodeStateErr = scanErr
