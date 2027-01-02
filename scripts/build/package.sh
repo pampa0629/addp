@@ -97,7 +97,7 @@ PYCOMMIT
         .env.example docker-compose.infra.yml docker-compose.yml docker-compose.runtimes.yml
         scripts/infra scripts/prod scripts/dev/lifecycle-lock.sh scripts/dev/process-metrics-launch.py
         scripts/utils/observability-env.sh scripts/utils/deployment-inventory.py
-        scripts/utils/container-proof.py scripts/utils/deployment-docker.py
+        scripts/utils/container-proof.py scripts/utils/deployment-docker.py scripts/utils/run-with-timeout.py
         scripts/utils/metrics-project.py scripts/utils/metrics-source.py scripts/utils/private-state.py
         common gateway/go.mod monitor/backend/go.sum
         monitor/backend/cmd/minio-metrics-source monitor/backend/cmd/redis-metrics-source

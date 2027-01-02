@@ -72,10 +72,12 @@ class DeploymentPackageTest(unittest.TestCase):
             (prepared / 'manifest.json').write_text(json.dumps(manifest))
             for project, services in projects.items():
                 release.write_override(prepared / (project + '-images.yml'), {name: manifest['image_ids'][ref] for name, ref in services.items()})
-            frozen_configuration = {
-                name: (root / name).read_bytes() for name in ('docker-compose.yml', 'nginx/nginx.conf')
+            frozen_inputs = {
+                name: (root / name).read_bytes() for name in (
+                    'docker-compose.yml', 'nginx/nginx.conf', 'scripts/utils/run-with-timeout.py',
+                )
             }
-            for name, content in frozen_configuration.items():
+            for name, content in frozen_inputs.items():
                 (root / name).write_bytes(content + b'\n# uncommitted deployment drift\n')
             private_paths = ('.env', 'business/.env', 'scripts/prod/local-secret.txt')
             for name in private_paths:
@@ -86,7 +88,7 @@ class DeploymentPackageTest(unittest.TestCase):
             output, = (root / 'dist').glob('package-registry-*')
             for name in private_paths:
                 self.assertFalse((output / name).exists(), name)
-            for name, content in frozen_configuration.items():
+            for name, content in frozen_inputs.items():
                 self.assertEqual((output / name).read_bytes(), content, name)
             expected_tools = {
                 f'tools/{name}': f'{name} {manifest["platform"]}\n'.encode()
@@ -183,8 +185,9 @@ exit 1
                            check=True, stdout=subprocess.DEVNULL)
             with tarfile.open(checksum.with_suffix('')) as archive:
                 self.assertEqual(archive.getmember(f'{images_output.name}/{broker_script}').mode, 0o644)
-                with archive.extractfile(f'{images_output.name}/nginx/nginx.conf') as nginx_config:
-                    self.assertEqual(nginx_config.read(), frozen_configuration['nginx/nginx.conf'])
+                for name, content in frozen_inputs.items():
+                    with archive.extractfile(f'{images_output.name}/{name}') as packaged:
+                        self.assertEqual(packaged.read(), content, name)
                 for path, content in expected_tools.items():
                     member = archive.getmember(f'{images_output.name}/{path}')
                     self.assertEqual(member.mode, 0o755, path)
