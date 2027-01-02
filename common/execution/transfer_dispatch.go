@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/jsonmap"
+	"github.com/addp/common/resourcetree"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -108,7 +110,7 @@ func (s TransferStepFacts) dispatch(child *TaskExecution) (*TransferDispatch, er
 	if v, exists := child.Metadata["execution_inputs"]; exists {
 		var ok bool
 		inputs, ok = v.(map[string]any)
-		if !ok || len(inputs) == 0 {
+		if !ok || !matchesTransferTarget(inputs, child.ExecutionConfig) {
 			return nil, commonapi.ErrForbidden
 		}
 	}
@@ -117,6 +119,28 @@ func (s TransferStepFacts) dispatch(child *TaskExecution) (*TransferDispatch, er
 		return nil, commonapi.ErrForbidden
 	}
 	return &d, nil
+}
+
+// The input and configuration digests can each be valid for different tables.
+// Match the explicit selection before both actor inheritance and lease checks.
+// Without an override the locked task definition supplies the default target.
+func matchesTransferTarget(inputs, config map[string]any) bool {
+	uri, ok := inputs["target_locator"].(string)
+	if !ok {
+		return false
+	}
+	loc, err := resourcetree.ParseURI(strings.TrimSpace(uri))
+	if err != nil || loc.Type != resourcetree.TypeTable || loc.EngineID == 0 || len(loc.Path) < 2 || strings.TrimSpace(loc.LastSegment()) == "" {
+		return false
+	}
+	target := jsonmap.Section(config, "target")
+	if locator, exists := target["locator"]; exists && locator != "" {
+		return false
+	}
+	mode, _ := jsonmap.Value(target, "policy", "apply_mode").(string)
+	return target["parent_locator"] == loc.ParentPath().ToURI() && target["name"] == loc.LastSegment() &&
+		target["data_type"] == "table" && target["representation"] == "native" &&
+		target["override_policy"] == "existing_table_append" && strings.ToLower(strings.TrimSpace(mode)) == "append"
 }
 
 // CheckTransferChild also permits the interval between the committed insert

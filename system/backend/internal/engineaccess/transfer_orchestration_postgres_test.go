@@ -1,6 +1,8 @@
 package engineaccess
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -109,6 +111,8 @@ func exerciseTransferDestinations(t *testing.T, db *gorm.DB, s *Service, actor A
 		explicit, allow bool
 	}{
 		{"default", dst, false, true},
+		{"mismatch_before_issue", dst, true, false},
+		{"mismatch_after_issue", dst, true, true},
 		{"explicit_default", dst, true, true},
 		{"granted_alternate", other, true, true},
 		{"ungranted_alternate", denied, true, false},
@@ -158,6 +162,22 @@ func exerciseTransferDestinations(t *testing.T, db *gorm.DB, s *Service, actor A
 			if err := db.Transaction(func(tx *gorm.DB) error { return execution.InheritOrchestratorActor(tx, &run) }); err != nil {
 				t.Fatal(err)
 			}
+			// Both tables have insert grants. Keep the explicit dispatch unchanged
+			// and make the effective configuration and its own digest agree on B.
+			changeTarget := func() {
+				t.Helper()
+				target["name"] = other.Segments[2].Name
+				raw, err := json.Marshal(run.ExecutionConfig)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sum := sha256.Sum256(raw)
+				run.Metadata["dispatch_config_digest"] = hex.EncodeToString(sum[:])
+			}
+			if tc.name == "mismatch_before_issue" {
+				changeTarget()
+				tc.path = other
+			}
 			save(&run)
 			req := client.TransferTableWriteRequest{Target: tc.path, EngineVersion: receipt.TargetEngineVersion, ExecutionID: lease.ExecutionID, Attempt: 1, LeaseToken: lease.Token}
 			effects := []string{"read", "write"}
@@ -172,7 +192,7 @@ func exerciseTransferDestinations(t *testing.T, db *gorm.DB, s *Service, actor A
 					t.Fatalf("expected write refusal, got %v", err)
 				}
 				if got, err := ea.IssueFromExecution(ctx, issue); got != nil || !errors.Is(err, commonapi.ErrForbidden) {
-					t.Fatal("ungranted table issued", err)
+					t.Fatal("unexpected table authorization", err)
 				}
 				return
 			}
@@ -208,6 +228,26 @@ func exerciseTransferDestinations(t *testing.T, db *gorm.DB, s *Service, actor A
 			step(tc.name, "waiting", lease.ExecutionID)
 			if _, err := ea.AuthorizeEngineAccess(ctx, access); err != nil {
 				t.Fatal("waiting for this child", err)
+			}
+			if tc.name == "mismatch_after_issue" {
+				changeTarget()
+				result := db.Model(&execution.TaskExecution{}).Where("tenant_id=? AND execution_id=?", lease.TenantID, lease.ExecutionID).
+					Updates(map[string]any{"execution_config": run.ExecutionConfig, "metadata": run.Metadata})
+				if result.Error != nil || result.RowsAffected != 1 {
+					t.Fatal("change effective target", result.Error)
+				}
+				if got, err := ea.AuthorizeEngineAccess(ctx, access); got != nil || !errors.Is(err, commonapi.ErrForbidden) {
+					t.Fatal("changed target allowed engine access", err)
+				}
+				req.Target = other
+				if got, err := s.CheckTransferTableWrite(ctx, actor, req); got != nil || !errors.Is(err, commonapi.ErrForbidden) {
+					t.Fatal("changed target allowed a new write plan", err)
+				}
+				req.Original, req.ObservationTag = &decision.Plan, decision.ObservationTag
+				if got, err := s.CheckTransferTableWrite(ctx, actor, req); got != nil || !errors.Is(err, commonapi.ErrForbidden) {
+					t.Fatal("changed target allowed renewal of the old plan", err)
+				}
+				return
 			}
 			for _, bad := range []struct{ current, phase, child string }{{tc.name, "waiting", uuid.NewString()}, {"next", "dispatching", ""}, {tc.name, "terminal", lease.ExecutionID}} {
 				step(bad.current, bad.phase, bad.child)
