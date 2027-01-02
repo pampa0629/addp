@@ -52,7 +52,7 @@
               <el-button text :icon="Folder" @click="showDirectories">{{ t('knowledge.directories') }}</el-button>
             </div>
           </div>
-          <DocumentPanel v-if="auth.hasPermission('meta.catalog.read')" :key="current.id" :library="current.id" />
+          <DocumentPanel v-if="auth.hasPermission('meta.catalog.read')" :key="current.id" :library="current.id" :can-edit="canManageLibrary" />
           <el-alert v-else type="info" :closable="false" :title="t('knowledge.needMeta')" />
         </template>
         <el-empty v-else :description="t(failure ? 'knowledge.unavailable' : 'knowledge.pickLibrary')" />
@@ -250,9 +250,12 @@ const directorySaving = ref(false), directoryActionFailed = ref(false), director
 const memberSaving = ref(''), memberActionFailed = ref(false), memberToRemove = ref(null)
 const showJoin = ref(false), joinLibraryId = ref(''), joinSaving = ref(false), joinFailed = ref(false), joinSucceeded = ref(false)
 const listScope = createLatestRequestScope(), writeScope = createLatestRequestScope()
+const membersScope = createLatestRequestScope()
 const detailScope = createLatestRequestScope(), joinScope = createLatestRequestScope(), reviewScope = createLatestRequestScope()
 const validJoinLibraryId = computed(() => /^[1-9]\d*$/.test(joinLibraryId.value.trim()))
-const canManageLibrary = computed(() => Boolean(current.value) && auth.hasPermission('knowledge.library.update'))
+const libraryRole = computed(() => currentLibraryRole(members.value, auth.authContext))
+const canManageLibrary = computed(() => Boolean(current.value) && auth.hasPermission('knowledge.library.update') &&
+  ['owner', 'editor'].includes(libraryRole.value))
 const directoryOptions = computed(() => {
   const output = []
   const visit = (rows, prefix = '') => rows.forEach(row => {
@@ -263,7 +266,7 @@ const directoryOptions = computed(() => {
   visit(directoryRoots.value)
   return output
 })
-const isLibraryOwner = computed(() => currentLibraryRole(members.value, auth.authContext) === 'owner')
+const isLibraryOwner = computed(() => libraryRole.value === 'owner')
 const canManageMembers = computed(() => canManageLibrary.value && auth.hasPermission('iam.tenant_membership.read') && isLibraryOwner.value)
 
 async function load(number, preferred = current.value?.id) {
@@ -337,21 +340,34 @@ async function create() {
     if (writeScope.current(ticket)) saving.value = false
   }
 }
-async function showMembers() {
+watch(() => current.value?.id, library => {
+  membersScope.invalidate()
+  reviewScope.invalidate()
+  members.value = []
+  membersLoading.value = false
+  if (library && auth.hasPermission('knowledge.library.update')) loadMembers(library)
+}, { flush: 'sync' })
+
+function showMembers() {
   if (!current.value) return
-  const library = current.value.id
   membersVisible.value = true
+  if (!membersLoading.value) loadMembers(current.value.id)
+}
+async function loadMembers(library) {
   membersLoading.value = true
   membersFailed.value = false
   memberActionFailed.value = false
-  const ticket = detailScope.invalidate()
+  const ticket = membersScope.invalidate()
   try {
-    const result = await detailScope.request(options => libraries.get(`${library}/members`, options))
-    if (detailScope.current(ticket)) members.value = result
+    const result = await membersScope.request(options => libraries.get(`${library}/members`, options))
+    if (membersScope.current(ticket)) members.value = result
   } catch {
-    if (detailScope.current(ticket)) membersFailed.value = true
+    if (membersScope.current(ticket)) {
+      members.value = []
+      membersFailed.value = true
+    }
   } finally {
-    if (detailScope.current(ticket)) membersLoading.value = false
+    if (membersScope.current(ticket)) membersLoading.value = false
   }
 }
 async function changeMemberRole(row, role) {
@@ -585,7 +601,7 @@ watch([() => auth.authContext, canRead, canCreate], () => {
   memberToRemove.value = null
   if (canRead.value) load(1)
 }, { immediate: true })
-onBeforeUnmount(() => { listScope.dispose(); writeScope.dispose(); detailScope.dispose(); joinScope.dispose(); reviewScope.dispose() })
+onBeforeUnmount(() => { listScope.dispose(); writeScope.dispose(); membersScope.dispose(); detailScope.dispose(); joinScope.dispose(); reviewScope.dispose() })
 </script>
 
 <style scoped>

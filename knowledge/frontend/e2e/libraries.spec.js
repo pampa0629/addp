@@ -90,7 +90,7 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membersh
       ] : [], page: { limit: 20, has_more: false, next_cursor: null }, service_version: 'fixture' })
     }
     if (method === 'GET' && path.endsWith('/members')) {
-      return reply([{ membership: '23', role: 'owner' }, { membership: '24', role: 'viewer' }])
+      return reply([{ membership: '23', role: 'owner' }, { membership: '24', role: 'viewer' }, { membership: '25', role: 'editor' }])
     }
     if (method === 'GET' && path.endsWith('/directories')) {
       return reply([{ id: '5', name: '运行手册', parent: null }])
@@ -858,8 +858,63 @@ test('document picker defers engine roots until the user expands one', async ({ 
   expect(state.unexpected).toEqual([])
 })
 
-test('Git follow checks only the confirmed version, switches generation and stops on denial', async ({ page }) => {
-  const state = await visit(page, [read, meta, 'knowledge.library.update'], 'zh-cn', 'markdown')
+test('switching libraries clears the previous editor role even when membership lookup fails', async ({ page }) => {
+  const state = await visit(page, [read, meta, 'knowledge.library.update'], 'zh-cn', 'markdown', '25')
+  await page.route('**' + root + '?*', route => route.fulfill({ json: {
+    data: [{ id: '2', name: '水利工程档案' }, { id: '3', name: '只读档案' }],
+    page: 1, page_size: 10, total: 2, total_pages: 1
+  } }))
+  await page.route('**' + root + '/3/members', route => route.fulfill({ status: 503, json: {} }))
+  await button(page, '刷新列表').click()
+  await expect(button(page, '只读档案')).toBeVisible()
+  await expect(button(page, '重命名知识库')).toBeEnabled()
+  await expect(button(page, '批量关联')).toBeEnabled()
+  const lookup = page.waitForResponse(response => response.url().endsWith('/3/members'))
+  await button(page, '只读档案').click()
+  expect((await lookup).status()).toBe(503)
+  await expect(button(page, '重命名知识库')).toHaveCount(0)
+  await expect(button(page, '批量关联')).toHaveCount(0)
+  await expect(button(page, '选择文档')).toBeEnabled()
+  await button(page, '水利工程档案').click()
+  await expect(button(page, '批量关联')).toBeEnabled()
+  expect(state.unexpected).toEqual([])
+})
+
+for (const membership of ['24', '25']) {
+  test(`listed Git file without maintenance version stays read-only after a citation hit for member ${membership}`, async ({ page }) => {
+    const state = await visit(page, [read, meta, 'knowledge.library.update'], 'zh-cn', 'markdown', membership)
+    state.setLinked(true)
+    await page.route('**' + root + '/2/documents?*', route => route.fulfill({ json: {
+      data: [{ engine_id: 4, item_id: 9, name: 'manual.md', status: 'active', format: 'markdown',
+        git_source: true, generation: null, locator: 'addp://engine/4/path/business/manual.md?type=object&item_id=9' }],
+      page: { limit: 20, has_more: false, next_cursor: null }
+    } }))
+    await button(page, '刷新文档').click()
+    await page.getByRole('button', { name: /manual.md/ }).click()
+    await expect(page.getByRole('dialog', { name: 'manual.md' })).toBeVisible()
+    await page.keyboard.press('Escape')
+    if (membership === '24') {
+      await expect(button(page, '批量关联')).toHaveCount(0)
+      await expect(button(page, '重命名知识库')).toHaveCount(0)
+    } else {
+      await expect(button(page, '批量关联')).toBeEnabled()
+    }
+    await expect(button(page, '关联文档')).toHaveCount(0)
+    await expect(button(page, '设置目录')).toHaveCount(0)
+    await page.getByPlaceholder('输入关键词，检索当前知识库').fill('Markdown')
+    await button(page, '检索').click()
+    await expect(page.getByText('Markdown 文档中的巡检说明。')).toBeVisible()
+    await expect(button(page, '刷新索引')).toHaveCount(0)
+    await expect(button(page, '解除关联')).toHaveCount(0)
+    await expect(button(page, '跟随 Git 更新')).toHaveCount(0)
+    await button(page, '回看原文').click()
+    await expect(page.getByRole('dialog')).toContainText('Markdown 文档中的巡检说明。')
+    expect(state.unexpected).toEqual([])
+  })
+}
+
+test('Git editor follows only the confirmed version, switches generation and stops on denial', async ({ page }) => {
+  const state = await visit(page, [read, meta, 'knowledge.library.update'], 'zh-cn', 'markdown', '25')
   state.setLinked(true)
   state.gitGeneration = textRevision
   const checks = []
