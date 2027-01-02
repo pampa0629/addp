@@ -619,10 +619,20 @@ done
 env = dict(os.environ, ADDP_ONLINE_HOST='0', AI_WORKFLOW_SERVICE_CLIENT_SECRET='')
 knowledge_env = dict(env, ADDP_ONLINE_HOSTED='0', ADDP_DEV_KNOWLEDGE_ENABLED='true', KNOWLEDGE_DSN='private',
                      KNOWLEDGE_SEARCH_KEY='index', KNOWLEDGE_SERVICE_CLIENT_SECRET='x'*32,
-                     KNOWLEDGE_READER='', KNOWLEDGE_DOCREADER_PORT='')
+                     KNOWLEDGE_READER='', KNOWLEDGE_DOCREADER_PORT='', KNOWLEDGE_SOURCE_URL='',
+                     KNOWLEDGE_SECURITY_ENABLED='', KNOWLEDGE_SECURITY_URL='')
 for args, override, expected in [
     (['-knowledge'], {}, 'true'), (['-all'], {}, 'true'), (['-asset'], {}, 'false'),
     (['-knowledge'], {'ADDP_DEV_KNOWLEDGE_ENABLED': 'false'}, 'false'),
+    (['-knowledge'], {'KNOWLEDGE_SECURITY_ENABLED': 'true'}, None),
+    (['-all'], {'KNOWLEDGE_SECURITY_ENABLED': ' YeS ', 'KNOWLEDGE_SECURITY_URL': '  '}, None),
+    (['-knowledge'], {'KNOWLEDGE_SECURITY_ENABLED': '1', 'KNOWLEDGE_SECURITY_URL': 'http://security.invalid'}, 'true'),
+    (['-knowledge'], {'KNOWLEDGE_SECURITY_ENABLED': ' False '}, 'true'),
+    (['-knowledge'], {'KNOWLEDGE_SECURITY_ENABLED': 'typo'}, None),
+    (['-knowledge'], {'KNOWLEDGE_SOURCE_URL': 'http://system.invalid'}, None),
+    (['-knowledge'], {'KNOWLEDGE_SOURCE_URL': ' ', 'KNOWLEDGE_READER': sys.executable, 'KNOWLEDGE_DOCREADER_PORT': '9000'}, None),
+    (['-knowledge'], {'KNOWLEDGE_SOURCE_URL': 'http://system.invalid', 'KNOWLEDGE_READER': sys.executable,
+                      'KNOWLEDGE_DOCREADER_PORT': '9000'}, 'true'),
     (['-knowledge'], {'KNOWLEDGE_SEARCH_KEY': ''}, None),
     (['-knowledge'], {'KNOWLEDGE_SERVICE_CLIENT_SECRET': ''}, None),
     (['-knowledge'], {'KNOWLEDGE_SERVICE_CLIENT_SECRET': 'x'*31}, None),

@@ -151,6 +151,23 @@ func testExecutionSubjectRoles(t *testing.T, ctx context.Context, db *gorm.DB, i
 					if err != nil || roles.Owner != owner {
 						t.Fatalf("owner result=%+v err=%v", roles, err)
 					}
+					if owner == "transfer" {
+						// A standalone authorization cannot supply the missing attempt
+						// binding for a child, even with a matching running parent.
+						parent := uuid.New()
+						if err := tx.Exec(`INSERT INTO common.task_executions
+							(execution_id,tenant_id,module,task_type,status,actor_principal_id,actor_tenant_membership_id,issued_authorization_version)
+							VALUES (?,?,'orchestrator','orchestration','running',?,?,?)`,
+							parent, issued.TenantID, issued.ActorPrincipalID, issued.TenantMembershipID, issued.IssuedAuthorizationVersion).Error; err != nil {
+							t.Fatal(err)
+						}
+						if err := tx.Exec(`UPDATE common.task_executions SET parent_execution_id=?,source='orchestrator',task_type='sync' WHERE execution_id=?`, parent, in.ExecutionID).Error; err != nil {
+							t.Fatal(err)
+						}
+						if got, err := s.ResolveSubjectRoles(ctx, in); got != nil || !errors.Is(err, ErrExecutionAuthorizationUnavailable) {
+							t.Fatal("child accepted standalone role authorization", err)
+						}
+					}
 				})
 			})
 		}

@@ -109,7 +109,8 @@ Meilisearch 写入和按版本删除都通过 `customMetadata` 携带已落库�
 默认仅启动前端。已获准的本地开发环境可在根 `.env` 设置 `ADDP_DEV_KNOWLEDGE_ENABLED=true`，并提供预置的 `KNOWLEDGE_DSN`、`KNOWLEDGE_SEARCH_KEY` 和独立的 `KNOWLEDGE_SERVICE_CLIENT_SECRET`（32 至 72 字节）。先按上文准备私有库和专用索引。脚本不初始化这两项资源。运行凭据与发布凭据分离，首次启用或轮换运行凭据需由负责联调的会话安排 System 重新加载。
 
 - `scripts/dev/start.sh -knowledge` 和全量启动按开关选择后端，复用开发环境声明发布流程。局部 `restart.sh -knowledge` 在停服前检查必要配置，停止后准备独立 Python 环境、同步 OpenAPI。后端仅监听本机回环，首选 8196，实际值见 `.dev-state/ports.env`。前后端均归 `stop.sh -knowledge` 管理。
-- 默认不启用 PDF 通道，也不启动 Manager 或 Inference。只有同时配置 `KNOWLEDGE_READER` 和 `KNOWLEDGE_DOCREADER_PORT` 才将开发环境的 Manager 地址传给 Knowledge。此时另需可用的 Manager 和 DocReader。无此通道时可建库、列库及管理成员，内容操作仍按上文限制。
+- 单独启动 Knowledge 不会启动 Manager 或 Inference。默认不开取件通道，仍可建库、列库及管理成员。配置 `KNOWLEDGE_READER` 和 `KNOWLEDGE_DOCREADER_PORT` 后，默认使用开发环境的 Manager 地址。若显式设置 `KNOWLEDGE_SOURCE_URL`，本机入口只传入该 System 取件地址，此时同样需要配置 Reader。
+- Security 保护独立于取件通道。按上文配置双方部署后，启动脚本将 `KNOWLEDGE_SECURITY_ENABLED` 和 `KNOWLEDGE_SECURITY_URL` 传给 Knowledge。保护开关值无效、启用保护却缺少地址或指定取件地址却缺少 Reader 时，局部重启在停服前拒绝执行。
 - 该开关仅用于本机开发。停用进程不等于撤销身份或删除索引。
 
 ### 通过 System 注册

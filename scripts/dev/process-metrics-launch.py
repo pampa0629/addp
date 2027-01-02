@@ -144,6 +144,12 @@ def fixture_keys(environment):
             yield key
 
 
+KNOWLEDGE_PRIVATE_INPUTS = (
+    "KNOWLEDGE_DSN", "KNOWLEDGE_SEARCH_KEY", "KNOWLEDGE_SOURCE_URL",
+    "KNOWLEDGE_SECURITY_ENABLED", "KNOWLEDGE_SECURITY_URL",
+)
+
+
 def launch(argv, environment):
     if len(argv) < 5:
         print("Usage: process-metrics-launch.py UNIT MODULE ROLE RECEIVER PROGRAM [ARGS...]", file=sys.stderr)
@@ -153,7 +159,7 @@ def launch(argv, environment):
         # This service uses a private DSN and index key. Never inherit platform or storage credentials.
         inputs = {
             "PATH", "HOME", "LANG", "TZ", "TMPDIR", "SERVICE_HOST", "SYSTEM_URL", "META_URL", "MANAGER_URL",
-            "MEILISEARCH_URL", "GRPC_AUTH_TOKEN", "KNOWLEDGE_DSN", "KNOWLEDGE_SEARCH_KEY",
+            "MEILISEARCH_URL", "GRPC_AUTH_TOKEN", *KNOWLEDGE_PRIVATE_INPUTS,
             "KNOWLEDGE_SERVICE_CLIENT_SECRET", "KNOWLEDGE_BACKEND_PORT", "KNOWLEDGE_MODEL_PROFILE",
             "KNOWLEDGE_DIMENSIONS", "KNOWLEDGE_READER", "KNOWLEDGE_DOCREADER_PORT",
             "ADDP_BUILD_ID", "ADDP_GIT_COMMIT", "ADDP_BUILT_AT", "ADDP_SOURCE_FINGERPRINT",
@@ -163,8 +169,8 @@ def launch(argv, environment):
         child = {k: v for k, v in environment.items() if k in inputs or k.startswith(("ADDP_RUNTIME_LOG_", "ADDP_HOST_NODE_"))}
     else:
         child = dict(environment)
-        child.pop("KNOWLEDGE_DSN", None)
-        child.pop("KNOWLEDGE_SEARCH_KEY", None)
+        for key in KNOWLEDGE_PRIVATE_INPUTS:
+            child.pop(key, None)
     for key in fixture_keys(environment):
         child.pop(key, None)
     if module not in ("system", "gateway", "manager", "meta"):

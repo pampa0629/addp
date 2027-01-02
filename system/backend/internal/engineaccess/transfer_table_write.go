@@ -196,7 +196,8 @@ func (s *Service) CheckTransferTableWrite(ctx context.Context, actor Actor, req 
 			if err != nil || run.ActorPrincipalID != source.PrincipalID || run.ActorTenantMembershipID != source.MembershipID || run.IssuedAuthorizationVersion != source.AuthorizationVersion || run.ExecutionConfig != pre.ExecutionConfig || run.TriggerType != pre.TriggerType || run.Source != pre.Source || run.ParentExecutionID != pre.ParentExecutionID {
 				return commonapi.ErrForbidden
 			}
-			if run.Source == execution.ModuleOrchestrator && mode == "existing" {
+			var parentDeadline *time.Time
+			if run.Source == execution.ModuleOrchestrator {
 				token, err := uuid.Parse(req.LeaseToken)
 				if err != nil {
 					return commonapi.ErrForbidden
@@ -209,6 +210,7 @@ func (s *Service) CheckTransferTableWrite(ctx context.Context, actor Actor, req 
 				if err != nil || current.TenantID != actor.TenantID || current.ActorPrincipalID != source.PrincipalID || current.ActorTenantMembershipID != source.MembershipID || current.IssuedAuthorizationVersion != source.AuthorizationVersion {
 					return commonapi.ErrForbidden
 				}
+				parentDeadline = &current.LeaseExpiresAt
 			}
 			plan.Mode = mode
 			now, err := tx.wallClock(ctx)
@@ -222,6 +224,7 @@ func (s *Service) CheckTransferTableWrite(ctx context.Context, actor Actor, req 
 				}
 			}
 			clip(run.LeaseExpiresAt)
+			clip(parentDeadline)
 			clip(run.AuthorizationExpiresAt)
 			clip(origin.member.ExpiresAt)
 			clip(&serviceUntil)
@@ -306,7 +309,19 @@ func (s *Service) CheckTransferTableWrite(ctx context.Context, actor Actor, req 
 					}
 				}
 			}
-			return check()
+			if err := check(); err != nil {
+				return err
+			}
+			if parentDeadline != nil {
+				now, err := tx.wallClock(ctx)
+				if err != nil {
+					return err
+				}
+				if !until.After(now) {
+					return commonapi.ErrForbidden
+				}
+			}
+			return nil
 		}, source.PrincipalID)
 	}
 	if req.Original == nil {

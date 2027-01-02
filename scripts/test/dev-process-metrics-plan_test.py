@@ -101,7 +101,9 @@ test "$OTHER_SERVICE_CLIENT_SECRET" = other-fixture
             receiver.write_text(f"#!{sys.executable}\n" + """
 import json, os, sys
 from pathlib import Path
-Path("receipt").write_text(json.dumps([sys.argv[1:], sorted(os.environ), os.environ["SERVICE_HOST"], os.getpid()]))
+keys = ("KNOWLEDGE_SECURITY_ENABLED", "KNOWLEDGE_SECURITY_URL", "KNOWLEDGE_SOURCE_URL")
+options = {k: os.environ[k] for k in keys if k in os.environ}
+Path("receipt").write_text(json.dumps([sys.argv[1:], sorted(os.environ), os.environ["SERVICE_HOST"], os.getpid(), options]))
 """)
             receiver.chmod(0o755)
             command = r"""
@@ -113,15 +115,20 @@ addp_prepare_python_build_identity() { export ADDP_BUILD_ID=fixture; }
 wait_backend_ready() { wait "$2"; }
 addp_dev_owned_listener() { test "$1" = knowledge-backend && test "$2" = 18236; }
 """ + launch + "\nstart_runtime_knowledge\n"
-            for reader in (False, True):
+            protection = {"KNOWLEDGE_SECURITY_ENABLED": "true", "KNOWLEDGE_SECURITY_URL": "http://security.invalid"}
+            source = {"KNOWLEDGE_SOURCE_URL": "http://system.invalid"}
+            for reader, options in ((False, {}), (True, {}), (False, protection), (True, protection),
+                                    (True, source), (True, {**source, **protection})):
                 env = dict(PATH=os.environ["PATH"], ROOT_DIR=folder, PROJECT_ROOT=folder, SCRIPT_DIR=str(root / "scripts/dev"),
                            KNOWLEDGE_BACKEND_PORT="18236", KNOWLEDGE_DSN="private", KNOWLEDGE_SEARCH_KEY="search",
                            KNOWLEDGE_SERVICE_CLIENT_SECRET="x"*32, MANAGER_URL="http://manager.invalid",
-                           GRPC_AUTH_TOKEN="fixture", SERVICE_HOST="other.invalid")
+                           GRPC_AUTH_TOKEN="fixture", SERVICE_HOST="other.invalid", **options)
                 if reader:
                     env.update(KNOWLEDGE_READER=sys.executable, KNOWLEDGE_DOCREADER_PORT="18080")
                 subprocess.run(["bash", "-ec", command], env=env, cwd=folder, check=True, capture_output=True)
-                args, keys, host, pid = json.loads((root / "knowledge/backend/receipt").read_text())
+                args, keys, host, pid, received = json.loads((root / "knowledge/backend/receipt").read_text())
+                self.assertEqual(received, options)
+                self.assertEqual("MANAGER_URL" in keys, reader and "KNOWLEDGE_SOURCE_URL" not in options)
                 self.assertEqual(args[:6], ["launch", "--module", "knowledge", "--role", "backend", "--"])
                 self.assertEqual(args[6:10], ["./venv/bin/python", "-m", "uvicorn", "main:app"])
                 self.assertEqual(args[args.index("--host") + 1], host)
@@ -130,7 +137,7 @@ addp_dev_owned_listener() { test "$1" = knowledge-backend && test "$2" = 18236; 
                 self.assertEqual(pid, int((root / ".dev-pids/knowledge-backend.pid").read_text()))
                 self.assertTrue({"KNOWLEDGE_DSN", "KNOWLEDGE_SEARCH_KEY", "KNOWLEDGE_SERVICE_CLIENT_SECRET",
                                  "ADDP_BUILD_ID"} <= set(keys))
-                for name in ("GRPC_AUTH_TOKEN", "MANAGER_URL", "KNOWLEDGE_READER"):
+                for name in ("GRPC_AUTH_TOKEN", "KNOWLEDGE_READER"):
                     self.assertEqual(name in keys, reader)
 
     def test_service_credentials_follow_exact_launch_unit(self):
@@ -166,8 +173,10 @@ addp_dev_owned_listener() { test "$1" = knowledge-backend && test "$2" = 18236; 
             private.chmod(0o600)
             env = {key: "fixture-" + key for key in declared | {"FUTURE" + suffix, "meta_service_client_secret"}}
             env.update(FIXTURE_INPUTS)
+            knowledge = dict(KNOWLEDGE_DSN="private", KNOWLEDGE_SEARCH_KEY="index", KNOWLEDGE_SECURITY_ENABLED="true",
+                             KNOWLEDGE_SECURITY_URL="http://security.invalid", KNOWLEDGE_SOURCE_URL="http://system.invalid")
             env.update(PROJECT_ROOT=root, SYSTEM_SERVICE_URL="http://example.invalid", SYSTEM_URL="http://system.invalid",
-                       KNOWLEDGE_DSN="private", KNOWLEDGE_SEARCH_KEY="index", KNOWLEDGE_PUBLISHER_SECRET="publisher",
+                       **knowledge, KNOWLEDGE_PUBLISHER_SECRET="publisher",
                        MEILISEARCH_MASTER_KEY="master", POSTGRES_PASSWORD="superuser", MINIO_ROOT_PASSWORD="object",
                        ADDP_DATABASE_RUNTIME_PASSWORD="platform")
             for flags in (*LAUNCH_MODES, {"ADDP_ONLINE_HOSTED": "1"}):
@@ -190,13 +199,12 @@ addp_dev_owned_listener() { test "$1" = knowledge-backend && test "$2" = 18236; 
                             self.assertEqual(child["ADDP_DEV_ENV_READY"], "1")
                         self.assertEqual(child["SYSTEM_URL"], env["SYSTEM_URL"])
                         if binding == ("knowledge", "knowledge", "backend"):
-                            self.assertEqual(child["KNOWLEDGE_DSN"], "private")
-                            self.assertEqual(child["KNOWLEDGE_SEARCH_KEY"], "index")
+                            self.assertTrue(knowledge.items() <= child.items())
                             self.assertFalse({"KNOWLEDGE_PUBLISHER_SECRET", "MEILISEARCH_MASTER_KEY", "POSTGRES_PASSWORD",
                                               "MINIO_ROOT_PASSWORD", "ADDP_DATABASE_RUNTIME_PASSWORD"} & child.keys())
                         else:
                             self.assertEqual(child["SYSTEM_SERVICE_URL"], env["SYSTEM_SERVICE_URL"])
-                            self.assertFalse({"KNOWLEDGE_DSN", "KNOWLEDGE_SEARCH_KEY"} & child.keys())
+                            self.assertFalse(knowledge.keys() & child.keys())
 
     def test_fixture_inputs_stop_at_business_launch_boundary(self):
         for script, end in (("start.sh", "meta_units=$("), ("restart.sh", 'source "${ROOT_DIR}/scripts/infra/ports.sh"')):

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/execution"
 	"github.com/addp/common/infra/database"
 	platformmysql "github.com/addp/common/infra/database/mysql"
 	commonrepo "github.com/addp/common/repository"
@@ -597,6 +598,13 @@ func (r *Repository) ExecutionAuthorizationLeaseCurrent(
 		*authorization.SourceExecutionLeaseToken == uuid.Nil || strings.TrimSpace(authorization.Audience) == "" {
 		return false, commonapi.ErrBadRequest
 	}
+	if authorization.Audience == execution.AudienceTransfer {
+		_, err := r.transferAuthorizationLease(ctx, authorization)
+		if errors.Is(err, commonapi.ErrNotFound) || errors.Is(err, ErrExecutionAuthorizationUnavailable) {
+			return false, nil
+		}
+		return err == nil, err
+	}
 	var current bool
 	err := r.db.WithContext(ctx).Raw(fmt.Sprintf(`
 		SELECT EXISTS (
@@ -775,6 +783,7 @@ type ExecutionAuthorizationProvenance struct {
 	ActorPrincipalID           int64     `gorm:"column:actor_principal_id"`
 	ActorTenantMembershipID    int64     `gorm:"column:actor_tenant_membership_id"`
 	IssuedAuthorizationVersion int64     `gorm:"column:issued_authorization_version"`
+	LeaseExpiresAt             time.Time
 }
 
 func (r *Repository) GetExecutionAuthorizationProvenance(
@@ -790,6 +799,16 @@ func (r *Repository) GetExecutionAuthorizationProvenance(
 	if parentExecutionID == uuid.Nil || executionID == uuid.Nil || strings.TrimSpace(audience) == "" ||
 		hasAttempt != hasLeaseToken || attempt < 0 {
 		return nil, commonapi.ErrBadRequest
+	}
+	if audience == execution.AudienceTransfer {
+		row, err := r.transferLease(ctx, executionID, attempt, leaseToken)
+		if err != nil {
+			return nil, err
+		}
+		if row.ParentExecutionID != parentExecutionID {
+			return nil, commonapi.ErrNotFound
+		}
+		return &row.ExecutionAuthorizationProvenance, nil
 	}
 	executionStatePredicate := "child.status = 'pending'"
 	queryArgs := []interface{}{parentExecutionID, executionID, audience}

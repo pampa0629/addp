@@ -42,7 +42,23 @@ addp_select_knowledge_backend() {
     echo '✗ KNOWLEDGE_SERVICE_CLIENT_SECRET 需要 32 至 72 字节且首尾无空白' >&2
     return 1
   fi
-  if [[ -n "${KNOWLEDGE_READER:-}" || -n "${KNOWLEDGE_DOCREADER_PORT:-}" ]]; then
+  local security="${KNOWLEDGE_SECURITY_ENABLED:-}"
+  security="${security#"${security%%[![:space:]]*}"}"
+  security="${security%"${security##*[![:space:]]}"}"
+  case "$security" in
+    1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss])
+      if [[ ! "${KNOWLEDGE_SECURITY_URL:-}" =~ [^[:space:]] ]]; then
+        echo '✗ 启用 Knowledge 保护需要 KNOWLEDGE_SECURITY_URL' >&2
+        return 1
+      fi ;;
+    ''|0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]) ;;
+    *) echo '✗ KNOWLEDGE_SECURITY_ENABLED 需要 true/false、yes/no 或 1/0' >&2; return 1 ;;
+  esac
+  if [[ -n "${KNOWLEDGE_SOURCE_URL:-}" && ! "$KNOWLEDGE_SOURCE_URL" =~ [^[:space:]] ]]; then
+    echo '✗ KNOWLEDGE_SOURCE_URL 不能只包含空白' >&2
+    return 1
+  fi
+  if [[ -n "${KNOWLEDGE_SOURCE_URL:-}" || -n "${KNOWLEDGE_READER:-}" || -n "${KNOWLEDGE_DOCREADER_PORT:-}" ]]; then
     if [[ "${KNOWLEDGE_READER:-}" != /* || ! -f "$KNOWLEDGE_READER" || ! -x "$KNOWLEDGE_READER" ||
           ! "${KNOWLEDGE_DOCREADER_PORT:-}" =~ ^[0-9]{1,5}$ ]] ||
        (( 10#$KNOWLEDGE_DOCREADER_PORT < 1 || 10#$KNOWLEDGE_DOCREADER_PORT > 65535 )); then
