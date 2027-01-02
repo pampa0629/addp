@@ -1,14 +1,14 @@
 #!/bin/bash
-# keepalive.sh - 在托管命令环境中前台保活 ADDP 开发服务
+# keepalive.sh - 在托管命令环境中保活 ADDP 开发服务
 #
 # 功能:
 #   1. 调用现有 start.sh 或 restart.sh 启动开发服务
-#   2. 以前台阻塞进程承载后台服务生命周期
+#   2. 由唯一持锁进程承载后台服务生命周期
 #   3. 命令会话退出时保留开发服务；显式 stop.sh 请求负责清理
 #
 # 用法:
-#   bash scripts/dev/keepalive.sh start [start.sh options]
-#   bash scripts/dev/keepalive.sh restart [restart.sh options]
+#   bash scripts/dev/keepalive.sh [--detach] start [start.sh options]
+#   bash scripts/dev/keepalive.sh [--detach] restart [restart.sh options]
 #
 # 示例:
 #   bash scripts/dev/keepalive.sh restart -orchestrator
@@ -17,9 +17,10 @@
 set -euo pipefail
 
 show_usage() {
-  echo "用法: $0 {start|restart} [options]"
+  echo "用法: $0 [--detach] {start|restart} [options]"
   echo ""
   echo "说明:"
+  echo "  --detach   独立会话保活，等待初始启动完成后返回，退出调用窗口不停止服务"
   echo "  start      调用 scripts/dev/start.sh 后前台保活"
   echo "  restart    调用 scripts/dev/restart.sh 后前台保活"
   echo ""
@@ -48,6 +49,20 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
+if [ "$MODE" = --detach ]; then
+  case "${1:-}" in
+    start|restart) ;;
+    -h|--help) show_usage; exit 0 ;;
+    *) show_usage >&2; exit 2 ;;
+  esac
+  for arg in "$@"; do
+    case "$arg" in -h|--help) show_usage; exit 0 ;; esac
+  done
+  exec python3 "$SCRIPT_DIR/keepalive-session.py" "$@"
+fi
+
+session_id="${ADDP_KEEPALIVE_SESSION_ID:-}"
+unset ADDP_KEEPALIVE_SESSION_ID
 source "${ROOT_DIR}/scripts/utils/node-runtime.sh"
 addp_require_node_runtime || exit 1
 
@@ -143,7 +158,11 @@ reconcile_missing_frontends() {
 }
 
 echo ""
-echo "✅ ADDP 开发环境已启动，keepalive 正在前台保活。"
+if [ -n "$session_id" ]; then
+  # Only this owner can acknowledge its launch, after start/restart succeeds.
+  printf '%s\n' "$session_id" > "$ADDP_LIFECYCLE_LOCK_DIR/session-ready"
+fi
+echo "✅ ADDP 开发环境已启动，keepalive 正在保活。"
 echo "   适用于 Codex 等命令结束后会回收后台进程的托管执行环境。"
 echo "   按 Ctrl+C 退出托管命令并保留服务；停止服务请显式执行 scripts/dev/stop.sh。"
 
