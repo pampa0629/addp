@@ -24,6 +24,17 @@ Git 文件在关联和刷新时绑定实际读取内容对应的 Git blob ID。K
 
 跟随设置仅在当前选择期间生效。停止跟随、重新选择文档、离开当前库或核验失败后停止。普通检索、跨库检索、加载更多和列出文档都不会自行发起索引写入。续查发现过期结果时，响应没有标明具体过期文档，页面只保留本次核验通过的片段，之前的结果需重新检索。没有后台轮询或持久化凭据。
 
+### Git 单文件同步配置与来源许可
+
+[知识库来源许可](../docs/spec/addp授权上下文规范.md#527-知识库来源许可)由来源管理者批准。配置人离职后，其他编辑者可以检查或停用配置。此阶段开放发布和许可预检 API，尚未启用离线取件、调度或自动重建。
+
+1. 编辑者以自己的原件读权核验当前索引，向库内文档路径 `/{library}/engines/{engine}/items/{item}/generations/{generation}/git-publication` 发起 POST。只允许已关联、版本一致的 Git 文档。再次发布前需停用原配置。
+2. 来源管理者核对库、引擎、引用和文件，用返回的发布范围向 System 办理。引擎 ID 放在路径中，其余字段连同引擎当前 `connection_version`、`expiry_mode`、按需提供的 `expires_at` 和 `reason` 放入请求体。按版本查询或撤销时使用同一引擎。System 核验来源，Knowledge 在预检时核对当前关联。两者各自保存审计事实。
+3. 编辑者在文档路径下通过 `GET /git-publication` 读取当前发布范围，向 `/git-publication/{revision}/check` 发起 POST。Knowledge 使用租户服务身份向 System 预检。204 表示许可与当前发布匹配，不能用于直接读取文件。无许可、已撤销或到期时拒绝。原件读取、引用和检索仍分别核验访问者。
+4. 编辑者通过 `DELETE /git-publication/{revision}` 停用配置。刷新保留关联身份，解除后重新关联会产生新身份，旧发布不能复用。
+
+部署需先完成 System 000380 和 Knowledge 000010 标准迁移，并加载支持 Git 单文件文档事实的 Meta。已有版本不自动创建发布或许可。
+
 升级时先加载支持版本核验的 System，再按下方增量迁移入口执行 Knowledge 迁移 `000009_git_blob.sql` 并加载新版 Knowledge。旧索引仅有原件 SHA-256，无法据此推断当时的 Git 文件对象 ID。迁移保留原记录，不自动重建。请由维护者逐份刷新需继续检索的历史 Git 文档。
 
 本地文件不作为 Knowledge 自己注册的引擎。只有部署侧将其纳入现有受控 file 读取适配器，并由 Meta 生成 `item_type=file` 的正式事实时，才能按上表处理。Knowledge 不复制存储引擎注册表、连接信息或业务凭据。当前已验证的公开组合是 RustFS/MinIO object 与 NFS file，其他插件仍以其现有来源授权和格式事实为准。
@@ -105,7 +116,7 @@ Meilisearch 写入和按版本删除都通过 `customMetadata` 携带已落库�
 
 在有明确部署授权的环境连接 Gateway 时，先完成 System 的 [Knowledge 身份迁移](../system/docs/IAM数据模型与迁移规范.md#具体迁移约束)，再由部署端使用 `addp-knowledge-publisher` 发布 [knowledge/module-declaration.json](module-declaration.json)。运行进程仅使用 `KNOWLEDGE_SERVICE_CLIENT_SECRET`，不接收发布密钥。将 `SERVICE_HOST` 设为 Gateway 可达的服务主机，`KNOWLEDGE_BACKEND_PORT` 与本进程实际监听端口一致。监听须包含本机回环。未启用混合检索时只请求平台令牌，不请求租户令牌。
 
-启动注册前用零行查询检查库成员、文档版本、目录绑定、检索分页游标和索引投递所需的表与列是否可读。若缺少 `knowledge_index_delivery` 等表，进程会在注册前报错。按下文的 `provision.py --migrate` 升级后再启动，运行进程不会自行建表。HTTP 开始监听后才登记，运行中由公共客户端续租并在退出时注销。就绪响应中的本地状态与 `registration_state` 分开，只有注册成功且 System 存在有效租约、模块已启用时，Gateway 才能发现后端。就绪不证明来源、检索或模型可用。
+启动注册前用零行查询检查库成员、文档版本、目录绑定、检索分页游标、Git 同步配置和索引投递所需的表与列是否可读。若缺少 `knowledge_index_delivery` 等表，进程会在注册前报错。按下文的 `provision.py --migrate` 升级后再启动，运行进程不会自行建表。HTTP 开始监听后才登记，运行中由公共客户端续租并在退出时注销。就绪响应中的本地状态与 `registration_state` 分开，只有注册成功且 System 存在有效租约、模块已启用时，Gateway 才能发现后端。就绪不证明来源、检索或模型可用。
 
 ### 启用混合检索
 
@@ -145,7 +156,7 @@ System PostgreSQL 迁移 361/367 或 MySQL IAM 版本 50/54 登记默认禁用�
 
   迁移 8 增加私有表 `knowledge_index_delivery`，按文档版本和操作记录 Meilisearch 端点摘要、任务编号与完整入队时间。表内不保存正文、路径和凭据。旧版本没有投递记录时不推测远端任务身份。
 
-  迁移在一个 PostgreSQL 事务中取得 Knowledge 专用 advisory lock，补齐成员角色、加入申请、目录、失败版本状态、保护投影表、检索分页游标表、索引投递表、Git 文件版本字段和运行角色权限，并在私有 Schema 的 `schema_migrations` 中记录文件名与 SHA-256。重复执行只核对历史并跳过已完成版本，发现历史缺失或被修改会拒绝继续。
+  迁移在一个 PostgreSQL 事务中取得 Knowledge 专用 advisory lock，补齐成员角色、加入申请、目录、失败版本状态、保护投影表、检索分页游标表、索引投递表、Git 文件版本字段、Git 同步配置和运行角色权限，并在私有 Schema 的 `schema_migrations` 中记录文件名与 SHA-256。重复执行只核对历史并跳过已完成版本，发现历史缺失或被修改会拒绝继续。
 - 安装创建空的关键词索引和限权密钥。新文件权限为 0600，只含运行 DSN、搜索密钥和新生成的运行身份密钥。文件不会自动加载。联调负责人核对版本后按开发启动约定注入这三项配置，另行启用开关。不要将安装凭据传入后端。
 - 同名角色、Schema、索引、固定标识的密钥或目标文件已存在时停止。PostgreSQL 事务无法同时回滚 Meilisearch 和本地文件。遇错先查安装结果和索引任务，核清残留归属后处理，切勿覆盖凭据、直接重装或删除既有数据。
 

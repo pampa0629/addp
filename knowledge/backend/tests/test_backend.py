@@ -750,6 +750,11 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(
                 200, json={"access_token": self.service_token, "token_type": "Bearer", "expires_in": 120}
             )
+        if path == "/api/v1/system/knowledge/git-source-checks":
+            self.assertEqual(host, "system.invalid")
+            self.assertEqual(auth, "Bearer " + self.service_token)
+            self.assertEqual(json.loads(request.content), self.git_approval)
+            return httpx.Response(self.git_approval_status)
         if path == "/api/v1/system/runtime/engine-descriptors":
             self.assertEqual(auth, "Bearer " + self.service_token)
             return httpx.Response(
@@ -1728,6 +1733,54 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             git("config", "user.email", "test@example.invalid")
             commit(b"# Markdown old")
             yield commit
+
+    async def test_git_publication_belongs_to_link_not_editor_or_path(self):
+        with self.git_readme() as commit:
+            path = self.library + "/engines/4/items/9"
+            current = path + "/git-publication"
+            linked = (await self.call(1, "POST", path + "/text-link", 201)).json()["generation"]
+            publish = path + "/generations/" + linked + "/git-publication"
+            await self.call(1, "PUT", self.library + "/members/2", 204, json={"role": "viewer"})
+            self.allowed.add(2)
+            await self.call(2, "POST", publish, 403)
+            await self.call(2, "GET", current, 403)
+            first = (await self.call(1, "POST", publish, 201)).json()
+            self.git_approval = first
+            check = current + "/" + first["revision"] + "/check"
+            self.git_approval_status = 403
+            await self.call(1, "POST", check, 403)
+            self.assertEqual(first["initial_generation"], linked)
+            self.assertEqual(first["source_format"], "markdown")
+            await self.call(1, "POST", publish, 409)
+            await self.call(2, "DELETE", current + "/" + first["revision"], 403)
+            await self.call(1, "PUT", self.library + "/members/2", 204, json={"role": "editor"})
+            self.allowed.remove(1)
+            self.permissions[1].clear()
+            self.assertEqual((await self.call(2, "GET", current, 200)).json(), first)
+            self.git_approval_status = 204
+            self.allowed.remove(2)
+            reads = self.reads
+            await self.call(2, "POST", check, 204)
+            self.assertEqual(self.reads, reads)
+            self.allowed.add(2)
+            commit(b"# Markdown new")
+            await self.call(2, "POST", publish, 409)
+            fresh = (await self.call(2, "POST", path + "/text-generations/" + linked + "/refresh", 200)).json()
+            self.assertEqual((await self.call(2, "GET", current, 200)).json(), first)
+            await self.call(2, "DELETE", path + "/text-generations/" + fresh["generation"], 204)
+            self.assertIsNone((await self.call(2, "GET", current, 200)).json())
+            relinked = (await self.call(2, "POST", path + "/text-link", 201)).json()["generation"]
+            self.assertIsNone((await self.call(2, "GET", current, 200)).json())
+            republish = path + "/generations/" + relinked + "/git-publication"
+            new = (await self.call(2, "POST", republish, 201)).json()
+            self.assertNotEqual(first["revision"], new["revision"])
+            await self.call(2, "POST", check, 409)
+            await self.call(2, "DELETE", current + "/" + first["revision"], 204)
+            self.assertEqual((await self.call(2, "GET", current, 200)).json(), new)
+            self.allowed.remove(2)
+            await self.call(2, "DELETE", current + "/" + new["revision"], 204)
+            self.assertIsNone((await self.call(2, "GET", current, 200)).json())
+            await self.call(2, "POST", republish, 403)
 
     async def test_git_editor_refresh_survives_original_maintainer_permission_loss(self):
         with self.git_readme() as commit:

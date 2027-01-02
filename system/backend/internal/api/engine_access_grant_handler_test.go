@@ -183,3 +183,58 @@ func (grantServiceFunc) RevokeServiceSource(_ context.Context, actor engineacces
 	}
 	return nil
 }
+
+func TestKnowledgeGitApprovalHTTPGuards(t *testing.T) {
+	const path = "/api/v1/system/engines/49/access_grants/knowledge-git-sources"
+	router := func(projection shared.AuthContext) *gin.Engine {
+		t.Helper()
+		authentication, err := middleware.NewIAMAuthenticationMiddleware(iamActorResolver{authContext: &projection})
+		if err != nil {
+			t.Fatal(err)
+		}
+		credential, err := middleware.NewIAMCredentialGuard(middleware.IAMTokenTypeFirstPartyAccess, middleware.IAMTokenTypeOAuthAccess)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := gin.New()
+		r.Use(commoni18n.I18nMiddleware())
+		machine, err := middleware.NewIAMCredentialGuard(middleware.IAMTokenTypeServiceAccess)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := registerKnowledgeGitRoutes(r.Group("/api/v1/system"), &IAMRuntime{Authentication: authentication, UserAccessCredential: credential, ServiceCredential: machine}, &engineaccess.Service{}); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	for _, tc := range []struct {
+		client     string
+		permission bool
+		status     int
+	}{
+		{"", true, 403}, {"addp-manager", true, 403}, {"addp-knowledge", false, 403}, {"addp-knowledge", true, 400},
+	} {
+		current := testIAMActorContext("tenant")
+		if tc.client != "" {
+			current = testIAMServiceActorContext("tenant", tc.client)
+		}
+		if tc.permission {
+			current.Authorization.RoleAssignments = []shared.RoleAssignment{{AssignmentID: "1", RoleKey: "custom.executor", SourceType: "manual", ValidFrom: time.Now().Add(-time.Minute), Scope: shared.AssignmentScope{Type: "tenant", TenantID: current.Context.TenantID}, Permissions: []string{"system.execution_authorization.execute"}}}
+		}
+		engineDelegationTestRequest(t, router(current), "POST", "/api/v1/system/knowledge/git-source-checks", map[string]any{"tenant_id": 1}, tc.status)
+	}
+	for _, req := range []struct{ method, suffix, action string }{
+		{"POST", "", "create"}, {"GET", "/invalid", "read"}, {"POST", "/invalid/revoke", "revoke"},
+	} {
+		for _, actor := range []shared.AuthContext{testIAMActorContext("tenant"), testIAMActorContext("platform"), testIAMServiceActorContext("tenant", "addp-knowledge")} {
+			engineDelegationTestRequest(t, router(actor), req.method, path+req.suffix, nil, 403)
+		}
+		actor := testIAMActorContext("tenant")
+		actor.Authorization.RoleAssignments = []shared.RoleAssignment{{AssignmentID: "1", RoleKey: "custom.source", SourceType: "manual", ValidFrom: time.Now().Add(-time.Minute), Scope: shared.AssignmentScope{Type: "tenant", TenantID: actor.Context.TenantID}, Permissions: []string{"system.engine_access_grant." + req.action}}}
+		engineDelegationTestRequest(t, router(actor), req.method, path+req.suffix, nil, 400)
+		engineDelegationTestRequest(t, router(actor), req.method, path+req.suffix+"?tenant_id=2", nil, 400)
+		if req.method == "POST" {
+			engineDelegationTestRequest(t, router(actor), req.method, path+req.suffix, map[string]any{"reason": "test", "tenant_id": 2}, 400)
+		}
+	}
+}

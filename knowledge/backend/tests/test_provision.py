@@ -60,10 +60,13 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                 db.execute("UPDATE pdf_generation SET state='retired' WHERE false")
                 for table in (
                     "knowledge_protection_checkpoint", "knowledge_protection_projection",
-                    "knowledge_generation_protection", "knowledge_batch", "knowledge_search_cursor", "knowledge_index_delivery",
+                    "knowledge_git_publication", "knowledge_generation_protection", "knowledge_batch", "knowledge_search_cursor", "knowledge_index_delivery",
                 ):
                     db.execute(sql.SQL("SELECT count(*) FROM {} ").format(sql.Identifier(table)))
                 for query in (
+                    "DELETE FROM knowledge_git_publication",
+                    "UPDATE knowledge_git_publication SET item=3",
+                    "INSERT INTO knowledge_git_publication(revision) VALUES (gen_random_uuid())",
                     "DELETE FROM knowledge_index_delivery",
                     "UPDATE knowledge_index_delivery SET operation='write'",
                     "UPDATE library SET tenant=2",
@@ -110,7 +113,7 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                     INSERT INTO pdf_generation(tenant,library,engine,item,generation,digest,state,profile)
                     VALUES (1,1,49,1,gen_random_uuid(),repeat('a',64),'active','');
                 """)
-                self.assertEqual(migrate_database(db, schema=schema), 9)
+                self.assertEqual(migrate_database(db, schema=schema), 10)
                 self.assertEqual(db.execute(
                     "SELECT is_nullable FROM information_schema.columns WHERE table_schema=current_schema() "
                     "AND table_name='pdf_generation' AND column_name='git_blob'"
@@ -119,7 +122,7 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                 first_history = db.execute(
                     "SELECT version,filename,sha256 FROM schema_migrations ORDER BY version"
                 ).fetchall()
-                self.assertEqual([row[0] for row in first_history], [1, 2, 3, 4, 5, 6, 7, 8, 9])
+                self.assertEqual([row[0] for row in first_history], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
                 self.assertEqual(db.execute("SELECT role FROM library_member").fetchone(), ("viewer",))
                 self.assertEqual(db.execute(
                     "SELECT column_default,is_nullable FROM information_schema.columns "
@@ -156,7 +159,7 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("active", predicate)
                 self.assertNotIn("failed", predicate)
                 self.assertNotIn("retired", predicate)
-                self.assertEqual(migrate_database(db, schema=schema), 9)
+                self.assertEqual(migrate_database(db, schema=schema), 10)
                 self.assertEqual(db.execute(
                     "SELECT task_uid,enqueued_at FROM knowledge_index_delivery"
                 ).fetchall(), [(0, "2027-01-01T01:00:00.123456789Z")])

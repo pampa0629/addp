@@ -384,21 +384,24 @@ class Knowledge:
         await recover_writes(self.db, self.index, doc)
         digest = sha256(source_data).hexdigest()
         generation = uuid4()
+        git_link = generation if git_blob else None
         async with self.db.transaction():
             if replacing is not None:
                 old = await self.db.execute(
                     f"UPDATE pdf_generation SET state='retired',parts=NULL "
-                    f"WHERE {MATCH} AND generation=%s AND state='active'",
+                    f"WHERE {MATCH} AND generation=%s AND state='active' RETURNING git_link",
                     (*doc.key, replacing),
                 )
                 if old.rowcount != 1:
                     if expected_blob is not None:
                         raise SourceVersionChanged
                     raise PermissionError("stale replacement")
+                if git_blob:
+                    git_link = (await old.fetchone())[0] or generation
             await self.db.execute(
-                "INSERT INTO pdf_generation (tenant,library,engine,item,generation,digest,source_format,state,profile,git_blob) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,'building',%s,%s)",
-                (*doc.key, generation, digest, source_format, self.profile if source_format == "pdf" else "", git_blob),
+                "INSERT INTO pdf_generation (tenant,library,engine,item,generation,digest,source_format,state,profile,git_blob,git_link) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,'building',%s,%s,%s)",
+                (*doc.key, generation, digest, source_format, self.profile if source_format == "pdf" else "", git_blob, git_link),
             )
 
         async def check():

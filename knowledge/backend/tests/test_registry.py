@@ -95,8 +95,14 @@ class TestRegistration(unittest.IsolatedAsyncioTestCase):
         listener.assert_not_awaited()
         with psycopg.connect(TEST_DSN) as owner:
             migrate_database(owner, schema=schema)
-        # In the isolated schema simulate deployments missing migrations 8 and 9.
+        # In the isolated schema simulate deployments missing migrations 8 through 10.
         for rename, restore, error, missing in (
+            ("ALTER TABLE knowledge_git_publication RENAME TO unavailable_publication",
+             "ALTER TABLE unavailable_publication RENAME TO knowledge_git_publication",
+             psycopg.errors.UndefinedTable, "knowledge_git_publication"),
+            ("ALTER TABLE pdf_generation RENAME COLUMN git_link TO unavailable_link",
+             "ALTER TABLE pdf_generation RENAME COLUMN unavailable_link TO git_link",
+             psycopg.errors.UndefinedColumn, "git_link"),
             ("ALTER TABLE knowledge_index_delivery RENAME TO unavailable_delivery",
              "ALTER TABLE unavailable_delivery RENAME TO knowledge_index_delivery",
              psycopg.errors.UndefinedTable, "knowledge_index_delivery"),

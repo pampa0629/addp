@@ -14,12 +14,13 @@ from uuid import UUID
 
 import httpx
 import psycopg
-from access import RequestAccess, authenticate, document_target, pdf_target, text_target, visible_meta_items
+from access import RequestAccess, authenticate, document_target, pdf_target, require_library_member, text_target, visible_meta_items
 from addp_common import live_response
 from addp_common.client.inference import InferenceClient, InferenceError
 from addp_common.client.meta import MetaClient
 from addp_common.client.service_token import OAuthServiceTokenSource, ServiceTokenError
 from addp_common.httpmetrics.server import HTTPObservationMiddleware
+from addp_common.httptrace.client import trace_transport
 from authorization_permissions_generated import (
     KNOWLEDGE_LIBRARY_CREATE,
     KNOWLEDGE_LIBRARY_READ,
@@ -142,10 +143,12 @@ async def lifespan(app):
         app.state.index = SearchIndex(config.search_url, config.search_key, config.dimensions)
         await stack.enter_async_context(app.state.index.client)
         app.state.inference = None
-        if config.profile or backend_port is not None or config.security_enabled:
+        tokens = None
+        if config.secret:
             tokens = await stack.enter_async_context(
                 OAuthServiceTokenSource(config.system_url, "addp-knowledge", config.secret)
             )
+        app.state.runtime_tokens = tokens
         app.state.security_tokens = tokens if config.security_enabled else None
         if config.profile:
             app.state.inference = await stack.enter_async_context(InferenceClient(config.system_url, tokens))
@@ -394,6 +397,16 @@ class SearchPageQuery(Query):
     format: Literal["pdf", "text", "markdown"] | None = None
     directory: Annotated[int | None, Field(default=None, gt=0, le=2**63 - 1)] = None
     status: Literal["active"] | None = None
+
+
+class GitPublication(BaseModel):
+    revision: UUID
+    library_id: int
+    engine_id: int
+    item_id: int
+    initial_generation: UUID
+    item_fingerprint: str
+    source_format: Literal["pdf", "markdown", "text"]
 
 
 class Revision(BaseModel):
@@ -1400,6 +1413,135 @@ async def clear_directory_binding(ctx, doc):
            WHERE tenant=%s AND library=%s AND engine=%s AND item=%s""",
         doc.key,
     )
+
+
+@api.post(
+    source + "/generations/{generation}/git-publication",
+    status_code=201,
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE),
+    summary="发布 Git 索引配置 | Publish a Git indexing configuration",
+    description=(
+        "仅登记已关联原件的同步范围，需另行批准来源许可。 | "
+        "Register an existing link for indexing. Separate source approval is required."
+    ),
+)
+async def publish_git(library: ID, engine: ID, item: ID, generation: UUID, ctx: Current) -> GitPublication:
+    access = ctx.access
+    doc = document(ctx, library, engine, item)
+    await access.library(library, True)
+    async with MetaClient(access.settings.meta_url, user_token=access._token) as meta:
+        metadata = await meta.get(f"/api/v1/meta/items/{item}")
+    target = document_target(doc, metadata, ("pdf", "text", "markdown"))
+    fingerprint = metadata.get("fingerprint")
+    if not target.get("git") or not fingerprint:
+        raise Conflict("expected a Git document")
+    if await ctx.service.changed_git_blob(access, doc, generation, target["format"]) is not None:
+        raise SourceVersionChanged
+    user = access.user
+    async with access.db.transaction():
+        await require_library_member(access.db, doc.tenant, library, user.tenant_membership_id, True, lock=True)
+        row = await (await access.db.execute(
+            """INSERT INTO knowledge_git_publication
+                (tenant,library,engine,item,git_link,initial_generation,item_fingerprint,source_format,
+                 configured_by,configured_membership)
+               SELECT tenant,library,engine,item,git_link,generation,%s,source_format,%s,%s
+               FROM pdf_generation
+               WHERE tenant=%s AND library=%s AND engine=%s AND item=%s AND generation=%s
+                 AND source_format=%s AND state='active' AND git_link IS NOT NULL AND git_blob IS NOT NULL
+               FOR SHARE RETURNING revision""",
+            (fingerprint, user.principal_id, user.tenant_membership_id, *doc.key, generation, target["format"]),
+        )).fetchone()
+        if not row:
+            raise Conflict("document changed")
+    return GitPublication(revision=row[0], library_id=library, engine_id=engine, item_id=item,
+                          initial_generation=generation, item_fingerprint=fingerprint, source_format=target["format"])
+
+
+@api.get(
+    source + "/git-publication",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE),
+    summary="查看当前 Git 索引配置 | Inspect the current Git indexing configuration",
+    description="仅返回当前关联的配置。 | Return the configuration of the live link only.",
+)
+async def current_git_publication(library: ID, engine: ID, item: ID, ctx: Current) -> GitPublication | None:
+    access = ctx.access
+    doc = document(ctx, library, engine, item)
+    await access.library(library, True)
+    row = await (await access.db.execute(
+        """SELECT p.revision,p.initial_generation,p.item_fingerprint,p.source_format
+           FROM knowledge_git_publication p JOIN pdf_generation g
+             USING (tenant,library,engine,item,git_link,source_format)
+           WHERE tenant=%s AND library=%s AND engine=%s AND item=%s
+             AND p.stopped_at IS NULL AND g.state='active'""", doc.key,
+    )).fetchone()
+    if not row:
+        return None
+    await access.authorize_document(doc, (row[3],))
+    return GitPublication(revision=row[0], library_id=library, engine_id=engine, item_id=item,
+                          initial_generation=row[1], item_fingerprint=row[2], source_format=row[3])
+
+
+@api.post(
+    source + "/git-publication/{revision}/check",
+    status_code=204,
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE),
+    summary="检查 Git 来源许可 | Check Git source approval",
+    description=(
+        "检查当前关联和库级许可，不打开原件或创建任务。 | "
+        "Verify the current link and approval without opening content or starting a job."
+    ),
+)
+async def check_git_publication(
+    library: ID, engine: ID, item: ID, revision: UUID, request: Request, ctx: Current
+) -> Response:
+    publication = await current_git_publication(library, engine, item, ctx)
+    if publication is None or publication.revision != revision:
+        raise Conflict("publication is not current")
+    tokens = request.app.state.runtime_tokens
+    if tokens is None:
+        return Response(status_code=503)
+    origin = ctx.access.settings.system_url
+    token = await tokens.token(ctx.access.user.tenant_id)
+    async with httpx.AsyncClient(
+        base_url=origin, transport=trace_transport(origin), trust_env=False, timeout=30
+    ) as client:
+        response = await client.post(
+            "/api/v1/system/knowledge/git-source-checks",
+            headers={"Authorization": "Bearer " + token},
+            json=publication.model_dump(mode="json"),
+        )
+    if response.status_code == 403:
+        raise PermissionError
+    if response.status_code in (404, 409):
+        raise Conflict("source changed")
+    if response.status_code != 204:
+        return Response(status_code=503)
+    if await current_git_publication(library, engine, item, ctx) != publication:
+        raise Conflict("publication changed")
+    return Response(status_code=204)
+
+
+@api.delete(
+    source + "/git-publication/{revision}",
+    status_code=204,
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE),
+    summary="停用 Git 索引配置 | Stop a Git indexing configuration",
+    description="保留审计记录，重新发布需要新许可。 | Retain history. A new publication needs fresh approval.",
+)
+async def stop_git_publication(library: ID, engine: ID, item: ID, revision: UUID, ctx: Current) -> Response:
+    access = ctx.access
+    doc = document(ctx, library, engine, item)
+    await access.library(library, True)
+    async with access.db.transaction():
+        await require_library_member(access.db, doc.tenant, library, access.user.tenant_membership_id, True, lock=True)
+        change = await access.db.execute(
+            """UPDATE knowledge_git_publication SET stopped_at=clock_timestamp(), stopped_by=%s
+               WHERE tenant=%s AND library=%s AND engine=%s AND item=%s AND revision=%s AND stopped_at IS NULL""",
+            (access.user.principal_id, *doc.key, revision),
+        )
+        if change.rowcount != 1:
+            raise Conflict("publication is not current")
+    return Response(status_code=204)
 
 
 @api.post(

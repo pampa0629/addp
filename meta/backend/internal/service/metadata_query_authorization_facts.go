@@ -189,7 +189,7 @@ func projectDataItemAuthorizationFacts(item models.MetaItem, observedAt time.Tim
 	_, topLevel := item.Attributes["catalog_path"]
 	if stored || topLevel {
 		path, ok := resourcetree.CatalogPathFromAttributes(item.Attributes)
-		if !ok || resourcetree.CatalogPathHasProviderSpecificSegments(*path) || facts.Boundary == nil || !reflect.DeepEqual(*path, facts.Boundary.NativeTarget) {
+		if !ok || (resourcetree.CatalogPathHasProviderSpecificSegments(*path) && !authorizationfacts.IsGitFileTarget(*path)) || facts.Boundary == nil || !reflect.DeepEqual(*path, facts.Boundary.NativeTarget) {
 			return facts, nil
 		}
 	}
