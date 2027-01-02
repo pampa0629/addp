@@ -54,7 +54,7 @@ class _MemoryDatabase:
         if statement.startswith("SELECT generation FROM pdf_generation") and "index_write_unknown" in statement:
             return _Result(rows=())
         if statement.startswith("INSERT INTO pdf_generation"):
-            tenant, library, engine, item, generation, digest, source_format, profile, git_blob, git_link = params
+            tenant, library, engine, item, generation, digest, source_format, profile, git_blob, git_link, predecessor = params
             self.rows[generation] = {
                 "key": (tenant, library, engine, item),
                 "generation": generation,
@@ -62,6 +62,7 @@ class _MemoryDatabase:
                 "source_format": source_format,
                 "git_blob": git_blob,
                 "git_link": git_link,
+                "git_predecessor": predecessor,
                 "profile": profile,
                 "model_version": None,
                 "deployment": None,

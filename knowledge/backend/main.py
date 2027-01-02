@@ -792,7 +792,7 @@ async def bind_directory(
         await access.db.execute(
             """SELECT 1 FROM pdf_generation
                WHERE tenant=%s AND library=%s AND engine=%s AND item=%s
-                 AND state IN ('building','active') LIMIT 1""",
+                 AND state IN ('active','building') AND git_predecessor IS NULL LIMIT 1""",
             (access.user.tenant_id, library, engine, item),
         )
     ).fetchone()
@@ -983,6 +983,7 @@ async def documents(
                     LEFT JOIN library_directory d
                       ON d.tenant=b.tenant AND d.library=b.library AND d.id=b.directory
                     WHERE g.tenant=%s AND g.library=%s AND g.state = ANY(%s)
+                      AND g.git_predecessor IS NULL
                       AND (%s::text IS NULL OR g.source_format=%s::text)
                       AND (g.engine,g.item) > (%s,%s)
                     ORDER BY g.engine,g.item LIMIT %s
@@ -1052,6 +1053,7 @@ async def documents(
                     """
                     SELECT 1 FROM pdf_generation g
                     WHERE g.tenant=%s AND g.library=%s AND g.state = ANY(%s)
+                      AND g.git_predecessor IS NULL
                       AND (%s::text IS NULL OR g.source_format=%s::text)
                       AND (g.engine,g.item) > (%s,%s) LIMIT 1
                     """,
@@ -1408,9 +1410,14 @@ async def cleanup(ctx, doc):
 
 
 async def clear_directory_binding(ctx, doc):
+    # DELETE is idempotent. A retry for an obsolete generation must not
+    # remove a newer association's directory.
     await ctx.access.db.execute(
-        """DELETE FROM library_document_directory
-           WHERE tenant=%s AND library=%s AND engine=%s AND item=%s""",
+        """DELETE FROM library_document_directory AS d
+           WHERE tenant=%s AND library=%s AND engine=%s AND item=%s
+             AND NOT EXISTS (SELECT 1 FROM pdf_generation g
+                WHERE (g.tenant,g.library,g.engine,g.item)=(d.tenant,d.library,d.engine,d.item)
+                  AND g.state IN ('active','building') AND g.git_predecessor IS NULL)""",
         doc.key,
     )
 

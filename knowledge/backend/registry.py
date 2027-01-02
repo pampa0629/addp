@@ -34,7 +34,7 @@ async def registered(app, config, tokens, port):
     # Check the private schema before advertising. Never create it or read business objects at startup.
     async with await psycopg.AsyncConnection.connect(config.dsn, connect_timeout=5) as db:
         await db.execute(
-            "SELECT l.owner_membership,m.membership,m.role,g.generation,g.parts,g.source_format,g.git_blob,g.git_link,p.revision,p.git_link,p.stopped_at,"
+            "SELECT l.owner_membership,m.membership,m.role,g.generation,g.parts,g.source_format,g.git_blob,g.git_link,g.git_predecessor,p.revision,p.git_link,p.stopped_at,"
             "b.directory,d.name,c.handle,c.state,c.expires_at,i.operation,i.endpoint_hash,i.task_uid,i.enqueued_at "
             "FROM library l, library_member m, pdf_generation g, library_document_directory b, "
             "library_directory d, knowledge_search_cursor c, knowledge_index_delivery i, knowledge_git_publication p WHERE false"

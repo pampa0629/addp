@@ -1782,6 +1782,99 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone((await self.call(2, "GET", current, 200)).json())
             await self.call(2, "POST", republish, 403)
 
+    async def test_git_refresh_keeps_publication_on_failure_and_retries_same_link(self):
+        with self.git_readme() as commit:
+            path = self.library + "/engines/4/items/9"
+            old = (await self.call(1, "POST", path + "/text-link", 201)).json()["generation"]
+            current = path + "/git-publication"
+            publication = (await self.call(1, "POST", path + "/generations/" + old + "/git-publication", 201)).json()
+            base = path + "/text-generations/" + old
+            commit(b"# Markdown updated")
+            with patch("flow.parse_index_parts", side_effect=ValueError("parser failed")):
+                await self.call(1, "POST", base + "/refresh?if_git_changed=true", 503)
+            self.assertEqual((await self.call(1, "GET", current, 200)).json(), publication)
+            self.assertEqual((await self.call(1, "GET", self.library + "/documents", 200)).json()["data"][0]["generation"], old)
+            await self.call(1, "GET", base + "/citations/0", 409)
+            page = await self.call(1, "POST", self.library + "/search/page", 200, json={"query": "Markdown"})
+            self.assertEqual(page.json()["data"], [])
+            self.assertTrue(page.json()["page"]["stale_index"])
+            self.allowed.remove(1)
+            await self.call(1, "GET", base + "/citations/0", 403)
+            self.allowed.add(1)
+            new = (await self.call(1, "POST", base + "/refresh?if_git_changed=true", 200)).json()["generation"]
+            self.assertNotEqual(new, old)
+            self.assertEqual((await self.call(1, "GET", current, 200)).json(), publication)
+            self.assertEqual([entry["text"] for entry in self.index.values()], ["# Markdown updated"])
+
+    async def test_git_refresh_late_writer_cannot_replace_a_relinked_file(self):
+        with self.git_readme() as commit:
+            path = self.library + "/engines/4/items/9"
+            old = (await self.call(1, "POST", path + "/text-link", 201)).json()["generation"]
+            base = path + "/text-generations/" + old
+            commit(b"# Markdown updated")
+            original = app.state.index.write
+            new = None
+
+            async def after_write(*args, **kwargs):
+                nonlocal new
+                await original(*args, **kwargs)
+                with patch.object(app.state.index, "write", original):
+                    rows = (await self.call(1, "GET", self.library + "/documents", 200)).json()["data"]
+                    self.assertEqual([(r["status"], r["generation"]) for r in rows], [("active", old)])
+                    await self.call(1, "DELETE", base, 204)
+                    new = (await self.call(1, "POST", path + "/text-link", 201)).json()["generation"]
+
+            with patch.object(app.state.index, "write", after_write):
+                await self.call(1, "POST", base + "/refresh", 409)
+            self.assertIsNotNone(new)
+            await self.call(1, "GET", path + "/text-generations/" + new + "/citations/0", 200)
+            self.assertEqual([entry["generation"] for entry in self.index.values()], [new.replace("-", "")])
+
+    async def test_git_refresh_competing_publish_and_late_unlink_preserve_winner(self):
+        with self.git_readme() as commit:
+            path = self.library + "/engines/4/items/9"
+            old = (await self.call(1, "POST", path + "/text-link", 201)).json()["generation"]
+            directory = (await self.call(1, "POST", self.library + "/directories", 201, json={"name": "docs"})).json()
+            await self.call(1, "PUT", path + "/directory", 200, json={"directory": int(directory["id"])})
+            base = path + "/text-generations/" + old
+            commit(b"# Markdown updated")
+            original = app.state.index.write
+            winner = None
+
+            async def after_write(*args, **kwargs):
+                nonlocal winner
+                await original(*args, **kwargs)
+                with patch.object(app.state.index, "write", original):
+                    winner = (await self.call(1, "POST", base + "/refresh", 200)).json()["generation"]
+
+            with patch.object(app.state.index, "write", after_write):
+                await self.call(1, "POST", base + "/refresh", 409)
+            self.assertIsNotNone(winner)
+            await self.call(1, "DELETE", base, 204)
+            rows = (await self.call(1, "GET", self.library + "/documents", 200)).json()["data"]
+            self.assertEqual([(r["generation"], r["directory"]) for r in rows], [(winner, directory["id"])])
+            self.assertEqual([entry["generation"] for entry in self.index.values()], [winner.replace("-", "")])
+            await self.call(1, "DELETE", path + "/text-generations/" + winner, 204)
+            await self.call(1, "DELETE", self.library + "/directories/" + directory["id"], 204)
+
+    async def test_git_refresh_final_denial_rolls_back_both_generations(self):
+        with self.git_readme() as commit:
+            path = self.library + "/engines/4/items/9"
+            old = (await self.call(1, "POST", path + "/text-link", 201)).json()["generation"]
+            base = path + "/text-generations/" + old
+            commit(b"# Markdown updated")
+            with patch.object(RequestAccess, "lock_publication", side_effect=PermissionError) as lock:
+                await self.call(1, "POST", base + "/refresh", 403)
+            lock.assert_awaited_once()
+            rows = await (await self.db.execute(
+                "SELECT generation,state,parts IS NULL,writer_open FROM pdf_generation ORDER BY state"
+            )).fetchall()
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0], (UUID(old), "active", False, False))
+            self.assertEqual(rows[1][1:], ("failed", True, False))
+            self.assertEqual([entry["generation"] for entry in self.index.values()], [old.replace("-", "")])
+            await self.call(1, "GET", base + "/citations/0", 409)
+
     async def test_git_editor_refresh_survives_original_maintainer_permission_loss(self):
         with self.git_readme() as commit:
             path = self.library + "/engines/4/items/9"
