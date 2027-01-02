@@ -14,12 +14,11 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from common_json import common_json_digest
+from document_snapshot import snapshot_hash
 
 if TYPE_CHECKING:
     from addp_common.client.service_token import OAuthServiceTokenSource
 
-SNAPSHOT_SCHEMA = "addp.document_text_snapshot/v2"
 OWNER = "knowledge"
 INDEX = "index"
 READ = "read"
@@ -35,19 +34,6 @@ class Projection:
     source_snapshot_hash: str
     rules: tuple[dict[str, Any], ...]
     expires_at: str | None
-
-
-def snapshot_hash(text: str, truncated: bool, parser_version: str, normalization_profile: str) -> str:
-    if not parser_version.strip() or not normalization_profile.strip():
-        raise PermissionError("document protection identity is incomplete")
-    payload = {
-        "schema": SNAPSHOT_SCHEMA,
-        "text": text,
-        "truncated": bool(truncated),
-        "parser_version": parser_version,
-        "normalization_profile": normalization_profile,
-    }
-    return "sha256:" + common_json_digest(payload, sort_keys=False)
 
 
 def _mask_parameters(decision: dict) -> tuple[int, int, str, int | None]:
