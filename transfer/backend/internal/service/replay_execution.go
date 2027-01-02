@@ -101,26 +101,26 @@ func (s *ExecutionEngineService) PrepareReplayExecution(
 
 func (s *ExecutionEngineService) executeBoundedReplay(ctx context.Context, task *models.TransferTask, executionID uint, executionConfig commonModels.JSONMap) error {
 	if s.systemClient == nil || s.replayRuntime == nil {
-		return s.failReplayExecution(executionID, ErrReplayRuntimeUnavailable)
+		return s.failReplayExecution(ctx, executionID, ErrReplayRuntimeUnavailable)
 	}
 	config, err := parseReplayExecutionConfig(executionConfig)
 	if err != nil {
-		return s.failReplayExecution(executionID, err)
+		return s.failReplayExecution(ctx, executionID, err)
 	}
 	if config.Replay.ApplyIdentity == task.ApplyIdentity {
-		return s.failReplayExecution(executionID, fmt.Errorf("bounded replay apply identity must differ from owner task apply identity"))
+		return s.failReplayExecution(ctx, executionID, fmt.Errorf("bounded replay apply identity must differ from owner task apply identity"))
 	}
 	if err := s.executionService.ValidateClaim(ctx, executionID); err != nil {
 		return err
 	}
 	spec, err := planner.ParseContinuousTaskSpec(config.TaskConfig)
 	if err != nil {
-		return s.failReplayExecution(executionID, fmt.Errorf("parse bounded replay owner task snapshot: %w", err))
+		return s.failReplayExecution(ctx, executionID, fmt.Errorf("parse bounded replay owner task snapshot: %w", err))
 	}
 	resolver := planner.BindEngineResolver(planner.NewSystemEngineResolver(s.systemClient), task.TenantID)
 	plan, err := planner.BuildReplayContinuousPlan(spec, config.Replay.Target, resolver)
 	if err != nil {
-		return s.failReplayExecution(executionID, fmt.Errorf("build bounded replay plan: %w", err))
+		return s.failReplayExecution(ctx, executionID, fmt.Errorf("build bounded replay plan: %w", err))
 	}
 	plan.CheckTopicRead = func(ctx context.Context) error {
 		lease, ok := execution.LeaseFromContext(ctx)
@@ -142,18 +142,18 @@ func (s *ExecutionEngineService) executeBoundedReplay(ctx context.Context, task 
 	}
 	result, err := s.replayRuntime.Run(ctx, plan, config.Replay.Ranges, config.Replay.ApplyIdentity, recordProgress)
 	if err != nil {
-		return s.failReplayExecution(executionID, err)
+		return s.failReplayExecution(ctx, executionID, err)
 	}
 	if err := s.executionService.UpdateMetrics(ctx, executionID, map[string]interface{}{
 		"records_read": result.RecordsRead, "records_written": result.RecordsWritten,
 	}); err != nil {
-		return s.failReplayExecution(executionID, err)
+		return s.failReplayExecution(ctx, executionID, err)
 	}
 	if err := s.updateReplayMetadata(ctx, executionID, map[string]interface{}{
 		"positions": result.Positions, "records_read": result.RecordsRead, "records_written": result.RecordsWritten,
 		"status": "success", "completed_at": time.Now().Format(time.RFC3339),
 	}); err != nil {
-		return s.failReplayExecution(executionID, err)
+		return s.failReplayExecution(ctx, executionID, err)
 	}
 	return s.executionService.FinishExecution(ctx, executionID, models.ExecutionStatusSuccess, nil, nil)
 }
@@ -175,11 +175,11 @@ func (s *ExecutionEngineService) updateReplayMetadata(ctx context.Context, execu
 	return s.executionService.UpdateExecution(ctx, executionID, map[string]interface{}{"metadata": map[string]interface{}{"replay": replayMetadata}})
 }
 
-func (s *ExecutionEngineService) failReplayExecution(executionID uint, executionErr error) error {
+func (s *ExecutionEngineService) failReplayExecution(ctx context.Context, executionID uint, executionErr error) error {
 	if executionErr == nil {
 		return nil
 	}
-	ctx := context.Background()
+	ctx = context.WithoutCancel(ctx)
 	if err := s.updateReplayMetadata(ctx, executionID, map[string]interface{}{
 		"status": "failed", "completed_at": time.Now().Format(time.RFC3339),
 	}); err != nil {

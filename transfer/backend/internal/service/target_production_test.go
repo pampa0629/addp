@@ -25,11 +25,11 @@ func TestBeginTargetProductionUsesActualCatalogBusinessPath(t *testing.T) {
 	if _, _, err := engine.beginTableTargetProduction(t.Context(), &task, &item, uint(item.ID), target, pipeline); err == nil {
 		t.Fatal("production intent admitted without owner lease")
 	}
-	bindExecutionServiceTestLease(t, db, svc, &item)
-	if _, _, err := engine.beginTableTargetProduction(t.Context(), &task, &item, uint(item.ID+1), target, pipeline); err == nil {
+	ctx := executionServiceTestContext(t, db, &item)
+	if _, _, err := engine.beginTableTargetProduction(ctx, &task, &item, uint(item.ID+1), target, pipeline); err == nil {
 		t.Fatal("production intent rebound to another execution")
 	}
-	locator, lease, err := engine.beginTableTargetProduction(t.Context(), &task, &item, uint(item.ID), target, pipeline)
+	locator, lease, err := engine.beginTableTargetProduction(ctx, &task, &item, uint(item.ID), target, pipeline)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,11 +52,10 @@ func TestMySQLProductionReceiptsKeepDatabaseAndCreationIdentity(t *testing.T) {
 	item := createExecutionServiceTestExecution(t, db, task, execution.ExecutionStatusRunning)
 	item.ExecutionID = uuid.NewString()
 	svc := NewExecutionService(db, execution.NewTaskExecutionRepository(db))
-	bindExecutionServiceTestLease(t, db, svc, &item)
+	ctx := executionServiceTestContext(t, db, &item)
 	engine := &ExecutionEngineService{executionService: svc}
 	pipeline := &executor.TableTransferExecutor{TargetNativePreparer: &mysql.MySQLPlugin{}}
 	target := executor.TableTargetPlan{EngineVersion: 1, Kind: executor.TableEndpointNative, Path: plugin.TabularItemPath(27, "database", "outdoor", "persons")}
-	ctx := t.Context()
 	locator, lease, err := engine.beginTableTargetProduction(ctx, &task, &item, uint(item.ID), target, pipeline)
 	if err != nil || locator == "" {
 		t.Fatal("missing MySQL production intent", err)
@@ -86,11 +85,11 @@ func TestProductionEvidenceSurvivesUpdatesAndRetry(t *testing.T) {
 	task := createExecutionServiceTestTask(t, db)
 	item := createExecutionServiceTestExecution(t, db, task, execution.ExecutionStatusRunning)
 	svc := NewExecutionService(db, execution.NewTaskExecutionRepository(db))
-	bindExecutionServiceTestLease(t, db, svc, &item)
+	ctx := executionServiceTestContext(t, db, &item)
 	if err := db.Model(&task).Updates(map[string]interface{}{"status": models.TaskStatusRunning, "last_execution_id": item.ExecutionID, "last_execution_status": execution.ExecutionStatusRunning}).Error; err != nil {
 		t.Fatal(err)
 	}
-	deniedCtx := execution.WithReadScopes(t.Context(), nil)
+	deniedCtx := execution.WithReadScopes(ctx, nil)
 	if err := svc.UpdateExecution(deniedCtx, uint(item.ID), map[string]interface{}{"records_written": int64(999)}); err == nil {
 		t.Fatal("locked update bypassed execution read scope")
 	}
@@ -108,16 +107,16 @@ func TestProductionEvidenceSurvivesUpdatesAndRetry(t *testing.T) {
 	if err := svc.taskRepo.RecordTargetPreparation(t.Context(), lease, locator, plugin.TableTargetPreparation{Disposition: plugin.TableTargetRecreated}); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.UpdateExecution(t.Context(), uint(item.ID), map[string]interface{}{"metadata": commonmodels.JSONMap{"outputs": map[string]interface{}{"row_count": 0}}, "checkpoint_offset": 1}); err != nil {
+	if err := svc.UpdateExecution(ctx, uint(item.ID), map[string]interface{}{"metadata": commonmodels.JSONMap{"outputs": map[string]interface{}{"row_count": 0}}, "checkpoint_offset": 1}); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.UpdateExecution(t.Context(), uint(item.ID), map[string]interface{}{"metadata": commonmodels.JSONMap{models.TargetProductionMetadataKey: nil}}); err == nil {
+	if err := svc.UpdateExecution(ctx, uint(item.ID), map[string]interface{}{"metadata": commonmodels.JSONMap{models.TargetProductionMetadataKey: nil}}); err == nil {
 		t.Fatal("generic update erased receipt")
 	}
-	if err := svc.FinishExecution(t.Context(), uint(item.ID), models.ExecutionStatusFailed, nil, commonmodels.JSONMap{models.TargetProductionMetadataKey: nil}); err == nil {
+	if err := svc.FinishExecution(ctx, uint(item.ID), models.ExecutionStatusFailed, nil, commonmodels.JSONMap{models.TargetProductionMetadataKey: nil}); err == nil {
 		t.Fatal("completion erased receipt")
 	}
-	if err := svc.FinishExecution(t.Context(), uint(item.ID), models.ExecutionStatusFailed, nil, commonmodels.JSONMap{"lineage_facts": map[string]interface{}{"test": true}}); err != nil {
+	if err := svc.FinishExecution(ctx, uint(item.ID), models.ExecutionStatusFailed, nil, commonmodels.JSONMap{"lineage_facts": map[string]interface{}{"test": true}}); err != nil {
 		t.Fatal(err)
 	}
 	var original execution.TaskExecution
@@ -140,7 +139,7 @@ func TestProductionEvidenceSurvivesUpdatesAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	retried.Status = execution.ExecutionStatusRunning
-	bindExecutionServiceTestLease(t, db, svc, &retried)
+	executionServiceTestContext(t, db, &retried)
 	retryLease, err := execution.LeaseFromExecution(retried)
 	if err != nil {
 		t.Fatal(err)

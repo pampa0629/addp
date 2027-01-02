@@ -74,12 +74,12 @@ func initialAuthorizationFixture(t *testing.T, db *gorm.DB) (*ExecutionService, 
 		}
 	})
 	svc := NewExecutionService(db, execution.NewTaskExecutionRepository(db))
-	bindExecutionServiceTestLease(t, db, svc, &item)
+	ctx := executionServiceTestContext(t, db, &item)
 	item.Metadata[models.ProductionAuthorizationMetadataKey] = models.InitialProductionAuthorization(&item, now)
 	if err := db.Model(&item).Update("metadata", item.Metadata).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.FinishExecution(t.Context(), uint(item.ID), models.ExecutionStatusSuccess, nil, nil); err != nil {
+	if err := svc.FinishExecution(ctx, uint(item.ID), models.ExecutionStatusSuccess, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	return svc, item

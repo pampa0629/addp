@@ -326,12 +326,12 @@ func (s *ExecutionEngineService) executeWatermarkIncrementalTask(ctx context.Con
 	if err != nil {
 		wrapped := fmt.Errorf("execute watermark incremental plan: %w", err)
 		if metrics != nil {
-			s.updateTableTransferMetrics(executionID, metrics.RecordsRead, metrics.RecordsWritten)
+			s.updateTableTransferMetrics(context.WithoutCancel(ctx), executionID, metrics.RecordsRead, metrics.RecordsWritten)
 		}
 		s.updateExecutionError(ctx, task, executionID, wrapped)
 		return wrapped
 	}
-	s.updateTableTransferMetrics(executionID, metrics.RecordsRead, metrics.RecordsWritten)
+	s.updateTableTransferMetrics(ctx, executionID, metrics.RecordsRead, metrics.RecordsWritten)
 	if err := s.executionService.UpdateExecution(ctx, executionID, map[string]interface{}{"metadata": map[string]interface{}{"execution_upper_bound": metrics.UpperBound}}); err != nil {
 		s.logger.Warn("failed to persist watermark upper bound", "error", err, "execution_id", executionID)
 	}
@@ -616,7 +616,7 @@ func (s *ExecutionEngineService) runCommonTableTransferData(
 	if err != nil {
 		wrapped := fmt.Errorf("execute common table transfer plan: %w", err)
 		if metrics != nil {
-			s.updateTableTransferMetrics(executionID, metrics.RecordsRead, metrics.RecordsWritten)
+			s.updateTableTransferMetrics(context.WithoutCancel(ctx), executionID, metrics.RecordsRead, metrics.RecordsWritten)
 		}
 		return buildResult, metrics, wrapped
 	}
@@ -625,8 +625,8 @@ func (s *ExecutionEngineService) runCommonTableTransferData(
 			return buildResult, metrics, fmt.Errorf("persist target commit: %w", err)
 		}
 	}
-	s.updateTableTransferMetrics(executionID, metrics.RecordsRead, metrics.RecordsWritten)
-	s.updateTableTargetRefs(executionID, metrics.TargetRefs)
+	s.updateTableTransferMetrics(ctx, executionID, metrics.RecordsRead, metrics.RecordsWritten)
+	s.updateTableTargetRefs(ctx, executionID, metrics.TargetRefs)
 
 	return buildResult, metrics, nil
 }
@@ -1161,12 +1161,12 @@ func (s *ExecutionEngineService) executeCommonRawCopyTask(ctx context.Context, t
 	if err != nil {
 		wrapped := fmt.Errorf("execute common raw copy plan: %w", err)
 		if metrics != nil {
-			s.updateRawCopyMetrics(executionID, metrics)
+			s.updateRawCopyMetrics(context.WithoutCancel(ctx), executionID, metrics)
 		}
 		s.updateExecutionError(ctx, task, executionID, wrapped)
 		return wrapped
 	}
-	s.updateRawCopyMetrics(executionID, metrics)
+	s.updateRawCopyMetrics(ctx, executionID, metrics)
 
 	if err := s.writeBoundedExecutionOutputs(ctx, executionID, spec.Target.Locator, spec.Target.ParentLocator, spec.Target.Name, metrics.RecordsWritten); err != nil {
 		s.updateExecutionError(ctx, task, executionID, err)
@@ -1226,12 +1226,12 @@ func (s *ExecutionEngineService) executeCommonEncodedRecordExportTask(ctx contex
 	if err != nil {
 		wrapped := fmt.Errorf("execute encoded record export plan: %w", err)
 		if metrics != nil {
-			s.updateEncodedRecordExportMetrics(executionID, metrics)
+			s.updateEncodedRecordExportMetrics(context.WithoutCancel(ctx), executionID, metrics)
 		}
 		s.updateExecutionError(ctx, task, executionID, wrapped)
 		return wrapped
 	}
-	s.updateEncodedRecordExportMetrics(executionID, metrics)
+	s.updateEncodedRecordExportMetrics(ctx, executionID, metrics)
 	lineageMetadata := s.transferLineageMetadata(ctx, task, executionID, spec.Source, spec.Target.Locator, spec.Target.ParentLocator, spec.Target.Name, spec.Target.Policy, nil)
 	if err := s.writeBoundedExecutionOutputs(ctx, executionID, spec.Target.Locator, spec.Target.ParentLocator, spec.Target.Name, metrics.RecordsWritten); err != nil {
 		s.updateExecutionError(ctx, task, executionID, err)
@@ -1417,8 +1417,7 @@ func (s *ExecutionEngineService) updateExecutionError(ctx context.Context, task 
 	// when the call carries a bounded execution lease.
 }
 
-func (s *ExecutionEngineService) updateTableTransferMetrics(executionID uint, recordsRead, recordsWritten int64) {
-	ctx := context.Background()
+func (s *ExecutionEngineService) updateTableTransferMetrics(ctx context.Context, executionID uint, recordsRead, recordsWritten int64) {
 	if err := s.executionService.UpdateMetrics(ctx, executionID, map[string]interface{}{
 		"records_read":    recordsRead,
 		"records_written": recordsWritten,
@@ -1427,7 +1426,7 @@ func (s *ExecutionEngineService) updateTableTransferMetrics(executionID uint, re
 	}
 }
 
-func (s *ExecutionEngineService) updateTableTargetRefs(executionID uint, refs []format.RelatedRef) {
+func (s *ExecutionEngineService) updateTableTargetRefs(ctx context.Context, executionID uint, refs []format.RelatedRef) {
 	if len(refs) == 0 {
 		return
 	}
@@ -1448,7 +1447,6 @@ func (s *ExecutionEngineService) updateTableTargetRefs(executionID uint, refs []
 	if len(payload) == 0 {
 		return
 	}
-	ctx := context.Background()
 	if err := s.executionService.UpdateExecution(ctx, executionID, map[string]interface{}{
 		"metadata": map[string]interface{}{
 			"target_refs": payload,
@@ -1458,11 +1456,10 @@ func (s *ExecutionEngineService) updateTableTargetRefs(executionID uint, refs []
 	}
 }
 
-func (s *ExecutionEngineService) updateRawCopyMetrics(executionID uint, metrics *executor.RawCopyMetrics) {
+func (s *ExecutionEngineService) updateRawCopyMetrics(ctx context.Context, executionID uint, metrics *executor.RawCopyMetrics) {
 	if metrics == nil {
 		return
 	}
-	ctx := context.Background()
 	if err := s.executionService.UpdateMetrics(ctx, executionID, map[string]interface{}{
 		"records_read":    metrics.RecordsRead,
 		"records_written": metrics.RecordsWritten,
@@ -1473,11 +1470,10 @@ func (s *ExecutionEngineService) updateRawCopyMetrics(executionID uint, metrics 
 	}
 }
 
-func (s *ExecutionEngineService) updateEncodedRecordExportMetrics(executionID uint, metrics *executor.EncodedRecordExportMetrics) {
+func (s *ExecutionEngineService) updateEncodedRecordExportMetrics(ctx context.Context, executionID uint, metrics *executor.EncodedRecordExportMetrics) {
 	if metrics == nil {
 		return
 	}
-	ctx := context.Background()
 	if err := s.executionService.UpdateMetrics(ctx, executionID, map[string]interface{}{
 		"records_read": metrics.RecordsRead, "records_written": metrics.RecordsWritten,
 		"bytes_read": metrics.BytesRead, "bytes_written": metrics.BytesWritten,

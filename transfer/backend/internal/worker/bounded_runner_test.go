@@ -11,11 +11,14 @@ import (
 	"github.com/addp/common/execution"
 	"github.com/addp/common/execution/executiontest"
 	"github.com/addp/transfer/internal/repository"
+	"github.com/addp/transfer/internal/service"
+	"github.com/google/uuid"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
-func TestBoundedRunnerPollsOncePerIdleInterval(t *testing.T) {
+func boundedRunnerDB(t *testing.T) *gorm.DB {
+	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -30,6 +33,11 @@ func TestBoundedRunnerPollsOncePerIdleInterval(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	return db
+}
+
+func TestBoundedRunnerPollsOncePerIdleInterval(t *testing.T) {
+	db := boundedRunnerDB(t)
 	const interval = 20 * time.Millisecond
 	runner := &BoundedRunner{
 		tasks: repository.NewTaskRepository(db), logger: slog.Default(),
@@ -127,5 +135,89 @@ func TestBoundedHeartbeatStopsOnLostParent(t *testing.T) {
 	var got execution.TaskExecution
 	if err := db.First(&got, row.ID).Error; err != nil || got.LeaseExpiresAt == nil || !got.LeaseExpiresAt.Equal(until) {
 		t.Fatal("child lease extended", err)
+	}
+}
+
+type heldAttemptEngine struct {
+	service.TaskExecutionEngine
+	started chan context.Context
+	release <-chan struct{}
+}
+
+func (e *heldAttemptEngine) ExecuteExecution(ctx context.Context, _ uint) error {
+	e.started <- ctx
+	<-e.release
+	return nil
+}
+
+// Both slots share an ExecutionService. Knowing the ID of a running execution
+// must not let another callback borrow the slot's lease.
+func TestBoundedRunnerRequiresCallingAttempt(t *testing.T) {
+	db := boundedRunnerDB(t)
+	svc := service.NewExecutionService(db, execution.NewTaskExecutionRepository(db))
+	hold, release := context.WithCancel(t.Context())
+	defer release()
+	engine := &heldAttemptEngine{started: make(chan context.Context), release: hold.Done()}
+	runner := &BoundedRunner{tasks: repository.NewTaskRepository(db), service: service.NewTaskService(db, engine, nil), executions: svc, logger: slog.Default(),
+		config: BoundedRunnerConfig{HeartbeatInterval: time.Minute, LeaseDuration: 2 * time.Minute}}
+	done := make(chan struct{}, 2)
+	start := func(slot string) (uint, context.Context) {
+		t.Helper()
+		item := execution.TaskExecution{TenantID: 7, ExecutionID: uuid.NewString(), Module: execution.ModuleTransfer, TaskType: execution.TaskTypeSync,
+			Source: execution.ModuleTransfer, TriggerType: execution.TriggerTypeManual, ExecutionBoundary: execution.ExecutionBoundaryBounded, Status: execution.ExecutionStatusPending}
+		if err := db.Create(&item).Error; err != nil {
+			t.Fatal(err)
+		}
+		run, lease, err := runner.tasks.ClaimNextBoundedExecution(t.Context(), slot, runner.config.LeaseDuration, &repository.BoundedCursor{},
+			func(context.Context, *execution.TaskExecution) (*time.Time, error) { return nil, nil })
+		if err != nil || run == nil || lease == nil || run.ID != item.ID {
+			t.Fatalf("claim %s: %v", slot, err)
+		}
+		go func() {
+			runner.executeClaimed(t.Context(), run, *lease, false)
+			done <- struct{}{}
+		}()
+		return uint(item.ID), <-engine.started
+	}
+	a, ctxA := start("a")
+	b, ctxB := start("b")
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+	}{{"other slot", ctxA}, {"missing", t.Context()}} {
+		name, ctx := tc.name, tc.ctx
+		if svc.ValidateClaim(ctx, b) == nil {
+			t.Errorf("%s lease allowed dispatch", name)
+		}
+		if svc.UpdateMetrics(ctx, b, map[string]any{"records_read": int64(91)}) == nil {
+			t.Errorf("%s lease allowed metrics", name)
+		}
+		if svc.UpdateExecution(ctx, b, map[string]any{"checkpoint_offset": int64(92)}) == nil {
+			t.Errorf("%s lease allowed checkpoint", name)
+		}
+		if svc.FinishIfRunning(ctx, b, nil) == nil {
+			t.Errorf("%s lease allowed completion", name)
+		}
+	}
+	for id, ctx := range map[uint]context.Context{a: ctxA, b: ctxB} {
+		if err := svc.ValidateClaim(ctx, id); err != nil {
+			t.Errorf("own claim: %v", err)
+		}
+	}
+	release()
+	<-done
+	<-done
+	var rows []execution.TaskExecution
+	if err := db.Find(&rows).Error; err != nil || len(rows) != 2 {
+		t.Fatalf("executions: %v count=%d", err, len(rows))
+	}
+	for _, row := range rows {
+		if row.Status != execution.ExecutionStatusSuccess || row.LeaseToken != nil || row.RecordsRead != nil || row.Metadata["checkpoint_offset"] != nil {
+			t.Errorf("unexpected result for %d: status=%s", row.ID, row.Status)
+		}
+		var events []execution.Event
+		if err := db.Where("execution_id = ?", row.ExecutionID).Order("id").Find(&events).Error; err != nil || len(events) != 2 || events[0].Kind != "started" || events[1].Kind != "completed" {
+			t.Errorf("expected one start and one completion for %d: %v count=%d", row.ID, err, len(events))
+		}
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync"
 	"time"
 
 	commonAPI "github.com/addp/common/api"
@@ -33,7 +32,6 @@ type ExecutionService struct {
 	taskExecutionRepo      *commonExecution.TaskExecutionRepository // 统一执行记录仓库
 	taskRepo               *repository.TaskRepository
 	logger                 *slog.Logger
-	activeLeases           sync.Map
 }
 
 func (s *ExecutionService) SetExportArtifactVerifier(verify func(context.Context, int64, string) (bool, error)) {
@@ -45,14 +43,6 @@ func (s *ExecutionService) ExportArtifactCurrent(ctx context.Context, tenant int
 		return false, dataprotection.ErrNotReady
 	}
 	return s.exportArtifactVerifier(ctx, tenant, executionID)
-}
-
-func (s *ExecutionService) BindBoundedLease(executionID uint, lease commonExecution.Lease) {
-	s.activeLeases.Store(executionID, lease)
-}
-
-func (s *ExecutionService) UnbindBoundedLease(executionID uint) {
-	s.activeLeases.Delete(executionID)
 }
 
 // NewExecutionService 创建执行服务
@@ -547,7 +537,7 @@ func (s *ExecutionService) finishLockedExecution(ctx context.Context, db *gorm.D
 		updates["error_details"] = errorDetails
 	}
 
-	if lease, ok := s.leaseForExecution(ctx, uint(execution.ID), execution.ExecutionID); ok {
+	if lease, ok := leaseForExecution(ctx, execution); ok {
 		return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			if _, err := commonExecution.LockActiveLease(ctx, tx, lease); err != nil {
 				return err
@@ -793,7 +783,7 @@ func (s *ExecutionService) GetExecutionStatistics(ctx context.Context, tenantID 
 // Publish the checkpoint, counters and event for one successful batch together.
 // Merge under the execution lock so concurrent production receipts survive.
 func (s *ExecutionService) recordBatchProgress(ctx context.Context, id uint, checkpoint map[string]interface{}, counters map[string]int64) error {
-	lease, ok := s.executionLease(ctx, id)
+	lease, ok := commonExecution.LeaseFromContext(ctx)
 	if !ok {
 		return fmt.Errorf("transfer event requires the active bounded lease")
 	}
@@ -826,8 +816,8 @@ func (s *ExecutionService) ValidateClaim(ctx context.Context, id uint) error {
 	if err != nil {
 		return err
 	}
-	lease, ok := s.leaseForExecution(ctx, id, execution.ExecutionID)
-	if !ok || execution.Module != commonExecution.ModuleTransfer || execution.TaskType != commonExecution.TaskTypeSync || execution.ExecutionBoundary != commonExecution.ExecutionBoundaryBounded {
+	lease, ok := leaseForExecution(ctx, execution)
+	if !ok || execution.TaskType != commonExecution.TaskTypeSync || execution.ExecutionBoundary != commonExecution.ExecutionBoundaryBounded {
 		return fmt.Errorf("transfer dispatch requires its active bounded lease")
 	}
 	return commonExecution.UpdateWithLease(ctx, s.db, lease, nil)
@@ -838,22 +828,14 @@ func (s *ExecutionService) updateExecutionFields(ctx context.Context, execution 
 }
 
 func (s *ExecutionService) updateExecutionFieldsInDB(ctx context.Context, db *gorm.DB, execution *commonExecution.TaskExecution, fields map[string]interface{}) error {
-	if lease, ok := s.leaseForExecution(ctx, uint(execution.ID), execution.ExecutionID); ok {
+	if lease, ok := leaseForExecution(ctx, execution); ok {
 		return commonExecution.UpdateWithLease(ctx, db, lease, fields)
 	}
 	return fmt.Errorf("transfer progress requires its active bounded lease")
 }
 
-func (s *ExecutionService) leaseForExecution(ctx context.Context, id uint, executionID string) (commonExecution.Lease, bool) {
-	lease, ok := s.executionLease(ctx, id)
-	return lease, ok && lease.ExecutionID == executionID
-}
-
-func (s *ExecutionService) executionLease(ctx context.Context, id uint) (commonExecution.Lease, bool) {
-	if lease, ok := commonExecution.LeaseFromContext(ctx); ok {
-		return lease, true
-	}
-	value, _ := s.activeLeases.Load(id)
-	lease, ok := value.(commonExecution.Lease)
-	return lease, ok
+// Only the caller's attempt may write back. An execution ID is not a lease.
+func leaseForExecution(ctx context.Context, item *commonExecution.TaskExecution) (commonExecution.Lease, bool) {
+	lease, ok := commonExecution.LeaseFromContext(ctx)
+	return lease, ok && item.Module == commonExecution.ModuleTransfer && lease.ExecutionID == item.ExecutionID && lease.TenantID == item.TenantID
 }

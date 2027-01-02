@@ -110,8 +110,6 @@ func (r *BoundedRunner) executeClaimed(ctx context.Context, run *commonExecution
 	defer r.active.Add(-1)
 
 	execCtx, cancel := context.WithCancel(commonExecution.ContextWithLease(ctx, lease))
-	r.executions.BindBoundedLease(executionID, lease)
-	defer r.executions.UnbindBoundedLease(executionID)
 	heartbeatDone := make(chan error, 1)
 	execCtx, canRenew := service.WithBoundedRenewal(execCtx, run, preflight)
 	go r.heartbeat(execCtx, cancel, lease, canRenew, heartbeatDone)

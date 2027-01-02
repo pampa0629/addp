@@ -102,7 +102,7 @@ func TestDispatchRequiresCommittedBoundedClaim(t *testing.T) {
 	if err != nil || claimed == nil {
 		t.Fatalf("claim: %v", err)
 	}
-	service.BindBoundedLease(uint(execution.ID), *lease)
+	ctx = commonExecution.ContextWithLease(ctx, *lease)
 	if err := service.ValidateClaim(ctx, uint(execution.ID)); err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestProgressEventsRequireCurrentLeaseAndDoNotStoreText(t *testing.T) {
 	if err := service.recordBatchProgress(ctx, uint(item.ID), map[string]interface{}{"version": "v1"}, counters); err == nil {
 		t.Fatal("unleased append succeeded")
 	}
-	bindExecutionServiceTestLease(t, db, service, &item)
+	ctx = executionServiceTestContext(t, db, &item)
 	if err := service.recordBatchProgress(ctx, uint(item.ID), map[string]interface{}{"version": "v1"}, counters); err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestProgressEventsRequireCurrentLeaseAndDoNotStoreText(t *testing.T) {
 	if len(stored.ErrorDetails) != 0 || stored.Metadata["execution_logs"] != nil {
 		t.Fatalf("unexpected text evidence: %#v", stored)
 	}
-	service.UnbindBoundedLease(uint(item.ID))
+	ctx = t.Context()
 	if err := service.recordBatchProgress(ctx, uint(item.ID), map[string]interface{}{"version": "v1"}, counters); err == nil {
 		t.Fatal("released worker append succeeded")
 	}
@@ -220,7 +220,6 @@ func TestRetryExecutionRejectsSchemaBlockedCDC(t *testing.T) {
 }
 
 func TestUpdateExecutionMergesMetadataAndDTOExposesIt(t *testing.T) {
-	ctx := context.Background()
 	db := newExecutionServiceTestDB(t)
 	task := createExecutionServiceTestTask(t, db)
 	execution := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
@@ -229,7 +228,7 @@ func TestUpdateExecutionMergesMetadataAndDTOExposesIt(t *testing.T) {
 		t.Fatalf("save execution metadata: %v", err)
 	}
 	service := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
-	bindExecutionServiceTestLease(t, db, service, &execution)
+	ctx := executionServiceTestContext(t, db, &execution)
 
 	err := service.UpdateExecution(ctx, uint(execution.ID), map[string]interface{}{
 		"metadata": map[string]interface{}{
@@ -321,12 +320,11 @@ func TestFinishErrorDetailsPreservesFailureCode(t *testing.T) {
 }
 
 func TestWriteBoundedExecutionOutputsPersistsCreatedTargetContract(t *testing.T) {
-	ctx := context.Background()
 	db := newExecutionServiceTestDB(t)
 	task := createExecutionServiceTestTask(t, db)
 	execution := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
 	executionService := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
-	bindExecutionServiceTestLease(t, db, executionService, &execution)
+	ctx := executionServiceTestContext(t, db, &execution)
 	engineService := &ExecutionEngineService{executionService: executionService}
 
 	if err := engineService.writeBoundedExecutionOutputs(
@@ -360,12 +358,11 @@ func TestWriteBoundedExecutionOutputsPersistsCreatedTargetContract(t *testing.T)
 }
 
 func TestWriteBoundedExecutionOutputsPersistsInfraCreatedTargetContract(t *testing.T) {
-	ctx := context.Background()
 	db := newExecutionServiceTestDB(t)
 	task := createExecutionServiceTestTask(t, db)
 	execution := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
 	executionService := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
-	bindExecutionServiceTestLease(t, db, executionService, &execution)
+	ctx := executionServiceTestContext(t, db, &execution)
 	engineService := &ExecutionEngineService{executionService: executionService}
 
 	if err := engineService.writeBoundedExecutionOutputs(
@@ -396,12 +393,11 @@ func TestWriteBoundedExecutionOutputsPersistsInfraCreatedTargetContract(t *testi
 }
 
 func TestTableProgressCallbackStoresResumeAndCommitMarkers(t *testing.T) {
-	ctx := context.Background()
 	db := newExecutionServiceTestDB(t)
 	task := createExecutionServiceTestTask(t, db)
 	execution := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
 	executionService := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
-	bindExecutionServiceTestLease(t, db, executionService, &execution)
+	ctx := executionServiceTestContext(t, db, &execution)
 	engineService := &ExecutionEngineService{
 		taskRepo:         repositoryForExecutionServiceTest(db),
 		executionService: executionService,
@@ -467,12 +463,11 @@ func TestTableProgressCallbackStoresResumeAndCommitMarkers(t *testing.T) {
 }
 
 func TestRawCopyProgressCallbackStoresByteMetricsAndContentCheckpoint(t *testing.T) {
-	ctx := context.Background()
 	db := newExecutionServiceTestDB(t)
 	task := createExecutionServiceTestTask(t, db)
 	execution := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
 	executionService := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
-	bindExecutionServiceTestLease(t, db, executionService, &execution)
+	ctx := executionServiceTestContext(t, db, &execution)
 	engineService := &ExecutionEngineService{
 		taskRepo:         repositoryForExecutionServiceTest(db),
 		executionService: executionService,
@@ -635,7 +630,7 @@ func createExecutionServiceTestExecution(t *testing.T, db *gorm.DB, task models.
 	return execution
 }
 
-func bindExecutionServiceTestLease(t *testing.T, db *gorm.DB, service *ExecutionService, execution *commonExecution.TaskExecution) {
+func executionServiceTestContext(t *testing.T, db *gorm.DB, execution *commonExecution.TaskExecution) context.Context {
 	t.Helper()
 	owner := "transfer-test-worker"
 	token := "00000000-0000-0000-0000-000000000001"
@@ -648,7 +643,11 @@ func bindExecutionServiceTestLease(t *testing.T, db *gorm.DB, service *Execution
 	if err := db.Save(execution).Error; err != nil {
 		t.Fatalf("save execution lease: %v", err)
 	}
-	service.BindBoundedLease(uint(execution.ID), commonExecution.Lease{ExecutionID: execution.ExecutionID, TenantID: execution.TenantID, Attempt: 1, Token: token, Owner: owner})
+	lease, err := commonExecution.LeaseFromExecution(*execution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return commonExecution.ContextWithLease(t.Context(), lease)
 }
 
 func TestWatermarkConfirmationAfterCancellation(t *testing.T) {
@@ -669,11 +668,9 @@ func TestWatermarkConfirmationAfterCancellation(t *testing.T) {
 			}
 			item.Metadata = models.JSONMap{"sync_state_id": state.ID, "fencing_token": state.FencingToken, "other": "kept"}
 			service := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
-			bindExecutionServiceTestLease(t, db, service, &item)
+			leaseCtx := executionServiceTestContext(t, db, &item)
 			id := uint(item.ID)
-			lease, _ := service.executionLease(t.Context(), id)
-			service.UnbindBoundedLease(id)
-			ctx, cancel := context.WithCancel(commonExecution.ContextWithLease(t.Context(), lease))
+			ctx, cancel := context.WithCancel(leaseCtx)
 			defer cancel()
 			confirm := func(n int64) error {
 				return service.confirmWatermarkBatch(ctx, id, &state, &commonPlugin.WatermarkCursor{Values: []string{fmt.Sprint(n)}}, n, n)
@@ -739,16 +736,16 @@ func TestFinishExecutionCommitsFactsOnlyWithCurrentLease(t *testing.T) {
 			item.Metadata = commonModels.JSONMap{"output_refs": "kept"}
 			item.SourceTaskID = nil
 			service := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
-			bindExecutionServiceTestLease(t, db, service, &item)
+			ctx := executionServiceTestContext(t, db, &item)
 			if leaseState == "unbound" {
-				service.UnbindBoundedLease(uint(item.ID))
+				ctx = t.Context()
 			}
 			if leaseState == "replaced" {
 				if err := db.Model(&item).Update("lease_token", "00000000-0000-0000-0000-000000000002").Error; err != nil {
 					t.Fatal(err)
 				}
 			}
-			err := service.FinishExecution(context.Background(), uint(item.ID), models.ExecutionStatusSuccess, nil, commonModels.JSONMap{"lineage_facts": map[string]interface{}{"schema_version": "v1"}})
+			err := service.FinishExecution(ctx, uint(item.ID), models.ExecutionStatusSuccess, nil, commonModels.JSONMap{"lineage_facts": map[string]interface{}{"schema_version": "v1"}})
 			if (err != nil) != loseLease {
 				t.Fatalf("finish error=%v loseLease=%v", err, loseLease)
 			}
@@ -787,8 +784,8 @@ func TestBoundedCompletionRetainsTypedLineageFailureWithoutPrivateText(t *testin
 			item := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
 			item.SourceTaskID = nil
 			svc := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
-			bindExecutionServiceTestLease(t, db, svc, &item)
-			if err := svc.FinishIfRunning(context.Background(), uint(item.ID), tc.cause); err != nil {
+			ctx := executionServiceTestContext(t, db, &item)
+			if err := svc.FinishIfRunning(ctx, uint(item.ID), tc.cause); err != nil {
 				t.Fatal(err)
 			}
 			var stored commonExecution.TaskExecution
@@ -824,8 +821,8 @@ func TestBoundedHeaderFailureRetainsTypedColumnsWithoutPrivateText(t *testing.T)
 			item := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
 			item.SourceTaskID = nil
 			svc := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
-			bindExecutionServiceTestLease(t, db, svc, &item)
-			if err := svc.FinishIfRunning(t.Context(), uint(item.ID), fmt.Errorf("private-sentinel: %w", tc.err)); err != nil {
+			ctx := executionServiceTestContext(t, db, &item)
+			if err := svc.FinishIfRunning(ctx, uint(item.ID), fmt.Errorf("private-sentinel: %w", tc.err)); err != nil {
 				t.Fatal(err)
 			}
 			var stored commonExecution.TaskExecution
@@ -862,12 +859,12 @@ func TestBoundedWriteFailurePersistsSafeDiagnosticAndTargetRisk(t *testing.T) {
 				t.Fatal(err)
 			}
 			svc := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
-			bindExecutionServiceTestLease(t, db, svc, &item)
+			ctx := executionServiceTestContext(t, db, &item)
 			cause := errors.New("private driver value SELECT password=credential")
 			err := commonPlugin.NewTableWriteError(code, cause)
 			err = commonPlugin.WithTableWriteField(err, 3, datatype.FieldTypeJSON)
 			err = fmt.Errorf("execute: %w", errors.Join(err, executor.ErrTargetMayHaveChanged))
-			if err := svc.FinishIfRunning(context.Background(), uint(item.ID), err); err != nil {
+			if err := svc.FinishIfRunning(ctx, uint(item.ID), err); err != nil {
 				t.Fatal(err)
 			}
 			var stored commonExecution.TaskExecution
@@ -932,8 +929,8 @@ func TestBoundedProtectionFailureRetainsBoundaryWithoutPrivateText(t *testing.T)
 			item := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
 			item.SourceTaskID = nil
 			svc := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
-			bindExecutionServiceTestLease(t, db, svc, &item)
-			if err := svc.FinishIfRunning(context.Background(), uint(item.ID), tc.cause); err != nil {
+			ctx := executionServiceTestContext(t, db, &item)
+			if err := svc.FinishIfRunning(ctx, uint(item.ID), tc.cause); err != nil {
 				t.Fatal(err)
 			}
 			var stored commonExecution.TaskExecution
@@ -977,10 +974,10 @@ func TestBatchProgressRollsBackOnEventFailure(t *testing.T) {
 	item := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
 	item.Metadata = commonModels.JSONMap{"output_refs": "kept"}
 	service := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
-	bindExecutionServiceTestLease(t, db, service, &item)
+	ctx := executionServiceTestContext(t, db, &item)
 	engine := &ExecutionEngineService{executionService: service}
 	progress := engine.tableProgressCallback(nil, uint(item.ID))
-	if err := progress(t.Context(), executor.TableProgressEvent{BatchIndex: 1, BatchRows: 2, RecordsRead: 2, RecordsWritten: 2}); err != nil {
+	if err := progress(ctx, executor.TableProgressEvent{BatchIndex: 1, BatchRows: 2, RecordsRead: 2, RecordsWritten: 2}); err != nil {
 		t.Fatal(err)
 	}
 	rejected := errors.New("event store unavailable")
@@ -991,7 +988,7 @@ func TestBatchProgressRollsBackOnEventFailure(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	err := progress(t.Context(), executor.TableProgressEvent{BatchIndex: 2, BatchRows: 3, RecordsRead: 5, RecordsWritten: 5})
+	err := progress(ctx, executor.TableProgressEvent{BatchIndex: 2, BatchRows: 3, RecordsRead: 5, RecordsWritten: 5})
 	if !errors.Is(err, rejected) {
 		t.Fatalf("event failure = %v", err)
 	}
@@ -1010,7 +1007,7 @@ func TestTableProgressWritesOnlyChangedTaskPercent(t *testing.T) {
 	task := createExecutionServiceTestTask(t, db)
 	item := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
 	service := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
-	bindExecutionServiceTestLease(t, db, service, &item)
+	ctx := executionServiceTestContext(t, db, &item)
 	engine := &ExecutionEngineService{executionService: service, taskRepo: repositoryForExecutionServiceTest(db)}
 	updates := 0
 	if err := db.Callback().Update().After("gorm:update").Register("test:task-updates", func(tx *gorm.DB) {
@@ -1022,11 +1019,11 @@ func TestTableProgressWritesOnlyChangedTaskPercent(t *testing.T) {
 	}
 	progress := engine.tableProgressCallback(&task, uint(item.ID))
 	for i := int64(1); i <= 120; i++ {
-		if err := progress(t.Context(), executor.TableProgressEvent{BatchIndex: i, BatchRows: 1, RecordsRead: i, RecordsWritten: i}); err != nil {
+		if err := progress(ctx, executor.TableProgressEvent{BatchIndex: i, BatchRows: 1, RecordsRead: i, RecordsWritten: i}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := progress(t.Context(), executor.TableProgressEvent{BatchIndex: 120, Final: true, RecordsRead: 120, RecordsWritten: 120}); err != nil {
+	if err := progress(ctx, executor.TableProgressEvent{BatchIndex: 120, Final: true, RecordsRead: 120, RecordsWritten: 120}); err != nil {
 		t.Fatal(err)
 	}
 	var count int64
@@ -1042,7 +1039,7 @@ func TestBatchProgressReadsExecutionOnceAndHonorsScope(t *testing.T) {
 	task := createExecutionServiceTestTask(t, db)
 	item := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
 	service := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
-	bindExecutionServiceTestLease(t, db, service, &item)
+	ctx := executionServiceTestContext(t, db, &item)
 	lease, err := commonExecution.LeaseFromExecution(item)
 	if err != nil {
 		t.Fatal(err)
@@ -1051,14 +1048,13 @@ func TestBatchProgressReadsExecutionOnceAndHonorsScope(t *testing.T) {
 	write := func(ctx context.Context, target uint) error {
 		return service.recordBatchProgress(ctx, target, map[string]any{"version": "v1"}, map[string]int64{"records_read": 12})
 	}
-	ctx := commonExecution.ContextWithLease(t.Context(), lease)
 	if write(commonExecution.WithReadScopes(ctx, nil), id) == nil || write(ctx, id+1) == nil {
 		t.Fatal("progress accepted an inaccessible execution")
 	}
 	stale := lease
 	stale.Attempt++
 	if write(commonExecution.ContextWithLease(t.Context(), stale), id) == nil {
-		t.Fatal("stale context lease fell back to the bound lease")
+		t.Fatal("progress accepted a stale context lease")
 	}
 	if err := db.Model(&item).Update("module", commonExecution.ModuleMeta).Error; err != nil {
 		t.Fatal(err)

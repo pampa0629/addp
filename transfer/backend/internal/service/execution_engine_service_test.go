@@ -381,8 +381,8 @@ func TestTriggerMetadataScanSubmitsEncodedTargetRefGroups(t *testing.T) {
 	}))
 	defer server.Close()
 
-	service, executionID := newProducedScanTestService(t, server.URL, "addp://engine/9/path/bucket/exports/roads.shp?type=object")
-	service.triggerMetadataScan(context.Background(),
+	service, executionID, ctx := newProducedScanTestService(t, server.URL, "addp://engine/9/path/bucket/exports/roads.shp?type=object")
+	service.triggerMetadataScan(ctx,
 		&models.TransferTask{TenantID: 7},
 		executionID,
 		planner.TableExportTaskSpec{Target: planner.EndpointSpec{Locator: "addp://engine/9/path/bucket/exports/roads.shp?type=object"}},
@@ -459,8 +459,8 @@ func TestTriggerRawCopyMetadataScanSubmitsSingleRefGroup(t *testing.T) {
 	}))
 	defer server.Close()
 
-	service, executionID := newProducedScanTestService(t, server.URL, "addp://engine/9/path/backup/report.pdf?type=file")
-	service.triggerRawCopyMetadataScan(context.Background(),
+	service, executionID, ctx := newProducedScanTestService(t, server.URL, "addp://engine/9/path/backup/report.pdf?type=file")
+	service.triggerRawCopyMetadataScan(ctx,
 		&models.TransferTask{TenantID: 7},
 		executionID,
 		planner.RawCopyTaskSpec{Target: planner.EndpointSpec{Locator: "addp://engine/9/path/backup/report.pdf?type=file"}},
@@ -471,12 +471,11 @@ func TestTriggerRawCopyMetadataScanSubmitsSingleRefGroup(t *testing.T) {
 }
 
 func TestUpdateMetadataScanExecutionPersistsScanExecutionID(t *testing.T) {
-	ctx := context.Background()
 	db := newExecutionServiceTestDB(t)
 	task := createExecutionServiceTestTask(t, db)
 	execution := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
 	executionService := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
-	bindExecutionServiceTestLease(t, db, executionService, &execution)
+	ctx := executionServiceTestContext(t, db, &execution)
 	service := &ExecutionEngineService{
 		executionService: executionService,
 		logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -523,15 +522,13 @@ func TestProductionDeepScanPersistsAcceptedChildWithoutClaimingCompletion(t *tes
 			}))
 			defer server.Close()
 			target := planner.EndpointSpec{ParentLocator: "addp://engine/9/path/public?type=schema", Name: "roads"}
-			svc, id := newProducedScanTestService(t, server.URL, "addp://engine/9/path/public/roads?type=table")
+			svc, id, ctx := newProducedScanTestService(t, server.URL, "addp://engine/9/path/public/roads?type=table")
 			parent, err := svc.executionService.taskExecutionRepo.GetByID(t.Context(), int64(id), 7)
 			if err != nil {
 				t.Fatal(err)
 			}
-			parent.ExecutionID = uuid.NewString()
-			bindExecutionServiceTestLease(t, svc.executionService.db, svc.executionService, parent)
 			parentID = parent.ExecutionID
-			svc.submitProductionDeepScan(t.Context(), &models.TransferTask{TenantID: 7}, parent, target)
+			svc.submitProductionDeepScan(ctx, &models.TransferTask{TenantID: 7}, parent, target)
 			run, err := svc.executionService.GetExecutionByExecutionID(t.Context(), parentID, 7)
 			if err != nil {
 				t.Fatal(err)
@@ -551,14 +548,12 @@ func TestProductionDeepScanFailureRetainsSafePendingFeedback(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":"private-secret"}`))
 	}))
 	defer server.Close()
-	svc, id := newProducedScanTestService(t, server.URL, "addp://engine/9/path/public/roads?type=table")
+	svc, id, ctx := newProducedScanTestService(t, server.URL, "addp://engine/9/path/public/roads?type=table")
 	parent, err := svc.executionService.taskExecutionRepo.GetByID(t.Context(), int64(id), 7)
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent.ExecutionID = uuid.NewString()
-	bindExecutionServiceTestLease(t, svc.executionService.db, svc.executionService, parent)
-	svc.submitProductionDeepScan(t.Context(), &models.TransferTask{TenantID: 7}, parent, planner.EndpointSpec{})
+	svc.submitProductionDeepScan(ctx, &models.TransferTask{TenantID: 7}, parent, planner.EndpointSpec{})
 	run, err := svc.executionService.GetExecutionByExecutionID(t.Context(), parent.ExecutionID, 7)
 	if err != nil {
 		t.Fatal(err)
@@ -817,7 +812,7 @@ func TestEncodedRecordManagerInfraExportCommitsStableOutputAndFinishesSuccess(t 
 		t.Fatal(err)
 	}
 	executionService := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
-	bindExecutionServiceTestLease(t, db, executionService, &execution)
+	ctx := executionServiceTestContext(t, db, &execution)
 	engineService := &ExecutionEngineService{
 		taskRepo:         repositoryForExecutionServiceTest(db),
 		executionService: executionService,
@@ -831,7 +826,7 @@ func TestEncodedRecordManagerInfraExportCommitsStableOutputAndFinishesSuccess(t 
 		planner.NewInfraEngineResolver(planner.InfraEngineConfig{ObjectArea: targetPlugin}),
 	)
 
-	if err := engineService.executeCommonEncodedRecordExportTask(t.Context(), &task, uint(execution.ID), spec, resolver); err != nil {
+	if err := engineService.executeCommonEncodedRecordExportTask(ctx, &task, uint(execution.ID), spec, resolver); err != nil {
 		t.Fatalf("executeCommonEncodedRecordExportTask() error = %v", err)
 	}
 	if !targetPlugin.deletedBeforeWrite || string(targetPlugin.content) != "{\"userInfo\":{\"phone\":\"136****4499\"}}\n" {
@@ -1049,20 +1044,21 @@ func TestTransferMultiQueryLineageRetainsEveryDeclaredPort(t *testing.T) {
 	}
 }
 
-func newProducedScanTestService(t *testing.T, baseURL, locator string) (*ExecutionEngineService, uint) {
+func newProducedScanTestService(t *testing.T, baseURL, locator string) (*ExecutionEngineService, uint, context.Context) {
 	t.Helper()
 	db := newExecutionServiceTestDB(t)
 	task := createExecutionServiceTestTask(t, db)
 	exec := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
 	service := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
-	bindExecutionServiceTestLease(t, db, service, &exec)
+	exec.ExecutionID = uuid.NewString()
+	ctx := executionServiceTestContext(t, db, &exec)
 	engineService := &ExecutionEngineService{executionService: service, metaClient: newExecutionTestMetaClient(baseURL), logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	if locator != "" {
-		if err := engineService.writeBoundedExecutionOutputs(context.Background(), uint(exec.ID), locator, "", "", 1); err != nil {
+		if err := engineService.writeBoundedExecutionOutputs(ctx, uint(exec.ID), locator, "", "", 1); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return engineService, uint(exec.ID)
+	return engineService, uint(exec.ID), ctx
 }
 
 func (p *managerInfraExportArea) Put(_ context.Context, _ string, r io.Reader, _ int64, _ string) error {
