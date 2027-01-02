@@ -179,10 +179,6 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 	}
 
 	isDeepScan := strings.EqualFold(scanDepth, "deep")
-	if d.detectionErr != nil {
-		s.log.Warn("提取复合数据项信息失败", "path", dirPath, "error", d.detectionErr)
-		failures.Add(dirPath, d.detectionErr)
-	}
 	applyDetection(d.detection)
 	if d.detection != nil && d.detection.Exclusive {
 		reconcileScannedDirectory()
