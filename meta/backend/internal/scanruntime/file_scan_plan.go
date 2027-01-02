@@ -25,7 +25,6 @@ type fileDirectoryPlan struct {
 	ignored                                 []plugin.EngineCatalogEntry
 	listingErr                              error
 	detection                               *metaitem.DetectionResult
-	detectionErr                            error
 }
 
 type fileScanPlan struct {
@@ -154,13 +153,14 @@ func (s *FilesystemCatalogRuntime) prepareFileScanWithCatalogPaths(ctx context.C
 		plan.progress.Operation("identifying", d.path)
 		// Git grants cover single versioned leaves. Directory composition claims
 		// use physical paths and would combine files across independent refs.
+		var detectionErr error
 		if resource.EngineType != "git" {
 			detectionReader := scanflow.ContentReaderForDepth(reader, depth)
 			structureReader := modelStructureReader(resource, reader, depth)
 			if isRoot || d.containsLake {
 				candidates := scanflow.FileCatalogNonExclusiveCandidateSet(resource.ID, d.path, d.files, d.subdirs)
 				candidates.StructureReader = structureReader
-				d.detection, d.detectionErr = scanflow.ResolveNonExclusiveContentCandidates(ctx, detectionReader, conn, resource.ID, candidates)
+				d.detection, detectionErr = scanflow.ResolveNonExclusiveContentCandidates(ctx, detectionReader, conn, resource.ID, candidates)
 			} else {
 				var files []metaitem.StorageFileRef
 				var dirs []metaitem.StorageDirectoryRef
@@ -169,16 +169,17 @@ func (s *FilesystemCatalogRuntime) prepareFileScanWithCatalogPaths(ctx context.C
 					files, dirs, err = plan.recursive(d)
 				}
 				if err != nil {
-					d.detectionErr = err
+					detectionErr = err
 				} else {
 					candidates := scanflow.FileCatalogDirectoryCandidateSet(resource.ID, d.path, d.files, d.subdirs, files, dirs)
 					candidates.StructureReader = structureReader
-					d.detection, d.detectionErr = scanflow.ResolveContentCandidates(ctx, detectionReader, conn, resource.ID, candidates)
+					d.detection, detectionErr = scanflow.ResolveContentCandidates(ctx, detectionReader, conn, resource.ID, candidates)
 				}
 			}
 		}
-		if d.detectionErr != nil {
-			plan.complete = false
+		if detectionErr != nil {
+			// Never publish residual leaves or reconcile a partially observed composition.
+			return detectionErr
 		}
 
 		if d.detection != nil && d.detection.Exclusive {

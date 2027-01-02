@@ -48,7 +48,9 @@ func (d *commonDataItemResolver) ResolveItems(ctx context.Context, input Directo
 		return result, nil
 	}
 	if initialResolved.Exclusive {
-		appendResolvedCommonItems(ctx, input, initialResolved, result)
+		if err := appendResolvedCommonItems(ctx, input, initialResolved, result); err != nil {
+			return nil, err
+		}
 		if result.Exclusive {
 			return result, nil
 		}
@@ -71,7 +73,9 @@ func (d *commonDataItemResolver) ResolveItems(ctx context.Context, input Directo
 	if err != nil {
 		return nil, err
 	}
-	appendResolvedCommonItems(ctx, input, resolved, result)
+	if err := appendResolvedCommonItems(ctx, input, resolved, result); err != nil {
+		return nil, err
+	}
 	return result, nil
 }
 
@@ -106,9 +110,9 @@ func resolveCommonItems(dirPath string, files []StorageFileRef, allowWholeScope,
 	})
 }
 
-func appendResolvedCommonItems(ctx context.Context, input DirectoryResolveInput, resolved *dataitem.ResolveResult, result *DetectionResult) {
+func appendResolvedCommonItems(ctx context.Context, input DirectoryResolveInput, resolved *dataitem.ResolveResult, result *DetectionResult) error {
 	if resolved == nil || result == nil {
-		return
+		return nil
 	}
 	for _, item := range resolved.Items {
 		if item.Layout == format.LayoutSingle && !input.Options.IncludeSingleResources {
@@ -123,7 +127,10 @@ func appendResolvedCommonItems(ctx context.Context, input DirectoryResolveInput,
 			itemAttributes = attrs
 		}
 		if item.Layout == format.LayoutWhole && item.DataType == datatype.Model3D {
-			attrs, ok := scopeModel3DAttributes(ctx, input, item)
+			attrs, ok, err := scopeModel3DAttributes(ctx, input, item)
+			if err != nil {
+				return err
+			}
 			if !ok {
 				continue
 			}
@@ -156,26 +163,38 @@ func appendResolvedCommonItems(ctx context.Context, input DirectoryResolveInput,
 			result.Claims[path] = true
 		}
 	}
+	return nil
 }
 
-func scopeModel3DAttributes(ctx context.Context, input DirectoryResolveInput, item dataitem.ResolvedItem) (map[string]interface{}, bool) {
-	if input.ContentReader == nil {
-		return nil, false
+func scopeModel3DAttributes(ctx context.Context, input DirectoryResolveInput, item dataitem.ResolvedItem) (map[string]interface{}, bool, error) {
+	source, refs := sceneSource(input, item)
+	if source == nil {
+		return nil, false, nil
 	}
 	formatType := format.NormalizeFormat(item.Format)
 	if formatType == format.FormatUnknown {
-		return nil, false
+		return nil, false, nil
 	}
 	provider, err := format.GetScopeModel3DInfoProvider(formatType)
 	if err != nil {
-		return nil, false
+		return nil, false, nil
 	}
-	reader := contentadapter.NewMappedReader(input.ContentReader, input.ConnInfo, func(ref contentio.Ref) (plugin.EngineCatalogPath, error) {
+	reader := contentadapter.NewMappedReader(source, input.ConnInfo, func(ref contentio.Ref) (plugin.EngineCatalogPath, error) {
 		return resolveCatalogPath(input.EngineID, ref.Path, input.EngineCatalogPathFor), nil
 	}, plugin.ReadOptions{})
-	info, err := provider.DescribeModel3DScope(ctx, reader, contentio.NewRef(item.ScopePath, contentio.RoleScope), nil)
+	manifest := &sceneManifestReader{Reader: reader, refs: refs}
+	info, err := provider.DescribeModel3DScope(ctx, manifest, contentio.NewRef(item.ScopePath, contentio.RoleScope), nil)
+	if manifest.readErr != nil {
+		return nil, false, manifest.readErr
+	}
+	if ctx.Err() != nil {
+		return nil, false, ctx.Err()
+	}
 	if err != nil || info == nil {
-		return nil, false
+		return nil, false, nil
+	}
+	if input.ContentReader == nil {
+		return nil, true, nil
 	}
 	if info.Model3D != nil && info.Model3D.SizeBytes == nil && item.SizeBytes != nil && *item.SizeBytes > 0 {
 		info.Model3D.SizeBytes = item.SizeBytes
@@ -188,9 +207,9 @@ func scopeModel3DAttributes(ctx context.Context, input DirectoryResolveInput, it
 		metaattr.MergeStandardAttributes(attrs, metaattr.FormatInfoAttributes(string(formatType), info.FormatInfo))
 	}
 	if len(attrs) == 0 {
-		return nil, false
+		return nil, false, nil
 	}
-	return attrs, true
+	return attrs, true, nil
 }
 
 func scopePointCloudAttributes(ctx context.Context, input DirectoryResolveInput, item dataitem.ResolvedItem) (map[string]interface{}, bool) {

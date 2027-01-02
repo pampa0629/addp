@@ -181,3 +181,27 @@ def test_incomplete_templates_keep_inventory_without_guessing_geometry(tmp_path,
     result = gim.inspect(archive(tmp_path, [(p, v.replace(before, after)) for p, v in line_rows()]), True)
     assert len(result["inventory"]) == 2
     assert all("parts" not in d for d in result["details"].values())
+
+
+def test_local_layout_is_content_only_and_independent_of_template(tmp_path):
+    rows = line_rows()
+    rows[4] = (rows[4][0], rows[4][1] + b"\nGROUP1=x.cbm")
+    rows.extend([("Cbm/x.cbm", b"ENTITYNAME=F4System\nGROUPTYPE=TOWER\nBLHA=1.001,1.999,6,4\nTOWER=z.cbm"),
+                 ("Cbm/z.cbm", b"ENTITYNAME=TOWER_DEVICE")])
+    raw = archive(tmp_path, rows)
+    response = request(raw, "gim_inventory")
+    assert response.status_code == 200
+    details = response.json["result"]["details"]
+    assert details[gim._object_id("cbm/t.cbm")]["offset_dm"] == [0, 0, 0]
+    assert details[gim._object_id("cbm/z.cbm")]["offset_dm"] == [-1112, 1112, 30]
+    assert b"offset_dm" not in request(raw).data
+    assert all(key not in response.data for key in [b"BLHA", b"1.001", b"1.999", b".cbm"])
+    history = app.test_client().get("/api/executions/" + response.json["execution_id"])
+    assert history.status_code == 200 and b"offset_dm" not in history.data
+
+
+def test_layout_does_not_guess_overlaps_or_distant_positions():
+    origin = (0, 179.999, 10, 0)
+    assert gim._local_offsets({"a": origin, "b": (0, -179.999, 11, 0)})["b"] == (2224, 0, 10)
+    for other in [(0, 179.999, 10, 1), (4, 179.999, 10, 0), (0, 90, 10, 0)]:
+        assert not gim._local_offsets({"a": origin, "b": other})
