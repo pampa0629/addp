@@ -6,6 +6,7 @@ import (
 
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/execution/executiontest"
+	"github.com/addp/common/models"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
@@ -20,7 +21,9 @@ func TestInheritOrchestratorActor(t *testing.T) {
 	}
 	by := 41
 	principalID, membershipID, authorizationVersion := int64(41), int64(51), int64(6)
+	token := "00000000-0000-4000-8000-000000000001"
 	parent := &commonExecution.TaskExecution{
+		ExecutionConfig: models.JSONMap{"private": "config"}, Metadata: models.JSONMap{"private": "detail"}, LeaseToken: &token,
 		TenantID: 7, ExecutionID: "11111111-1111-4111-8111-111111111111",
 		Module: commonExecution.ModuleOrchestrator, TaskType: commonExecution.TaskTypeOrchestration, Source: commonExecution.ModuleOrchestrator,
 		Status: commonExecution.ExecutionStatusRunning, TriggerType: commonExecution.TriggerTypeManual,
@@ -31,10 +34,28 @@ func TestInheritOrchestratorActor(t *testing.T) {
 		t.Fatalf("create parent: %v", err)
 	}
 
+	// Observe the row as read, before CopyActorOrigin discards unrelated fields.
+	observed := false
+	if err := db.Callback().Query().After("gorm:query").Register("test:parent-projection", func(tx *gorm.DB) {
+		row, ok := tx.Statement.Dest.(*commonExecution.TaskExecution)
+		if !ok || tx.RowsAffected != 1 {
+			return
+		}
+		observed = true
+		if row.LeaseToken != nil || row.ExecutionConfig != nil || row.Metadata != nil {
+			t.Error("parent origin lookup loaded private execution fields")
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	parentID := parent.ExecutionID
 	child := &commonExecution.TaskExecution{TenantID: 7, Source: commonExecution.ModuleOrchestrator, ParentExecutionID: &parentID}
 	if err := db.Transaction(func(tx *gorm.DB) error { return commonExecution.InheritOrchestratorActor(tx, child) }); err != nil {
 		t.Fatalf("inherit actor: %v", err)
+	}
+	if !observed {
+		t.Fatal("parent origin query was not observed")
 	}
 	if child.ActorPrincipalID == nil || *child.ActorPrincipalID != principalID ||
 		child.ActorTenantMembershipID == nil || *child.ActorTenantMembershipID != membershipID ||
@@ -42,7 +63,7 @@ func TestInheritOrchestratorActor(t *testing.T) {
 		child.TriggeredBy == nil || *child.TriggeredBy != int(principalID) {
 		t.Fatalf("child actor facts were not inherited: %#v", child)
 	}
-	for _, field := range []map[string]interface{}{{"triggered_by": nil}, {"triggered_by": 42}, {"task_type": "workflow"}} {
+	for _, field := range []map[string]interface{}{{"triggered_by": nil}, {"triggered_by": 42}, {"task_type": "workflow"}, {"module": "transfer"}, {"status": "failed"}} {
 		if err := db.Model(&commonExecution.TaskExecution{}).Where("id = ?", parent.ID).Updates(field).Error; err != nil {
 			t.Fatal(err)
 		}

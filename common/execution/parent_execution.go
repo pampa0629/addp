@@ -25,11 +25,14 @@ func InheritOrchestratorActor(tx *gorm.DB, execution *TaskExecution) error {
 		return err
 	}
 
+	// A child owner only needs the parent type and actor facts. The unique
+	// execution_id lookup needs no ordering by the private row ID.
 	var parent TaskExecution
 	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
+		Select("tenant_id", "task_type", "triggered_by", "actor_principal_id", "actor_tenant_membership_id", "issued_authorization_version").
 		Where("tenant_id = ? AND execution_id = ? AND module = ? AND status = ?",
 			execution.TenantID, parentExecutionID, ModuleOrchestrator, ExecutionStatusRunning).
-		First(&parent).Error; err != nil {
+		Take(&parent).Error; err != nil {
 		return fmt.Errorf("orchestration parent execution is unavailable: %w", err)
 	}
 	if parent.TaskType != TaskTypeOrchestration {
