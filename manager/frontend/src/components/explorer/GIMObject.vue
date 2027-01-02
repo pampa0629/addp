@@ -1,7 +1,7 @@
 <template>
   <section class="object" :aria-label="tr('details')">
     <div class="top">
-      <el-button link type="primary" @click="$emit('back')">← {{ tr('back') }}</el-button>
+      <el-button link type="primary" @click="$emit('back')">← {{ tr(fromLine ? 'backLine' : 'back') }}</el-button>
       <span>{{ tr('id') }} · {{ row.id }}</span>
     </div>
     <div class="layout" :class="{ model: parts }">
@@ -55,7 +55,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import GIMTower from './GIMTower.vue'
-const props = defineProps({ row: { type: Object, required: true }, rows: { type: Array, required: true } })
+const props = defineProps({ fromLine: Boolean, row: { type: Object, required: true }, rows: { type: Array, required: true } })
 defineEmits(['back', 'open'])
 const { t } = useI18n()
 const tr = (key, params) => t('manager.gim.' + key, params || {})

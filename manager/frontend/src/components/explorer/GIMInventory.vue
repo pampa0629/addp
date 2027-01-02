@@ -15,11 +15,19 @@
     </header>
     <el-alert v-if="summary.missing_child_count" type="warning" :closable="false"
       :title="t('manager.gim.missing', { count: summary.missing_child_count })" />
-    <GIMObject v-if="selected" :key="selected.id" :row="selected" :rows="rows" @open="open" @back="selected = null" />
-    <template v-else>
+    <GIMObject v-if="selected" :from-line="line" :key="selected.id" :row="selected" :rows="rows" @open="open" @back="selected = null" />
+    <div v-if="!selected && (scope || available)" class="controls">
+      <el-radio-group v-if="available" v-model="line" size="small" :aria-label="t('manager.gim.view')">
+        <el-radio-button :value="false">{{ t('manager.gim.inventory') }}</el-radio-button>
+        <el-radio-button :value="true">{{ t('manager.gim.line') }}</el-radio-button>
+      </el-radio-group>
       <div v-if="scope" class="scope">
         <el-tag closable @close="navigate({})">{{ scope.label }}</el-tag>
       </div>
+    </div>
+    <GIMLine v-if="line" v-show="!selected" :key="scope?.section + '/' + scope?.strain"
+      :layout="layout" :total="counts.tower" @open="open" />
+    <template v-else-if="!selected">
       <div class="controls">
         <el-radio-group v-model="kind" :aria-label="t('manager.gim.title')">
           <el-radio-button v-for="type in ['tower', 'wire']" :key="type" :value="type">
@@ -52,11 +60,14 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Operation } from '@element-plus/icons-vue'
+import GIMLine from './GIMLine.vue'
+import { lineLayout } from './gimLine.js'
 import GIMObject from './GIMObject.vue'
 
 const props = defineProps({ data: { type: Object, required: true } })
 const { t } = useI18n()
 const limit = 20
+const line = ref(false)
 const kind = ref('tower')
 const search = ref('')
 const page = ref(1)
@@ -114,6 +125,7 @@ function navigate(node) {
     label: [t('manager.gim.section', { n: node.section + 1 }),
       node.strain == null ? '' : t('manager.gim.strain', { n: node.strain + 1 })].filter(Boolean).join(' / ')
   }
+  if (!available.value || node.type) line.value = false
   selected.value = null
   search.value = ''
   page.value = 1
@@ -124,6 +136,8 @@ const scoped = computed(() => {
   return !node ? rows.value : rows.value.filter(row => row.detail?.paths?.some(([section, strain]) =>
     node.section === section && (node.strain == null || node.strain === strain)))
 })
+const layout = computed(() => lineLayout(scoped.value))
+const available = computed(() => layout.value.towers.size >= 2)
 const counts = computed(() => ({ tower: scoped.value.filter(r => r.kind === 'tower').length,
   wire: scoped.value.filter(r => r.kind === 'wire').length }))
 const filtered = computed(() => {
@@ -133,7 +147,10 @@ const filtered = computed(() => {
 const pageRows = computed(() => filtered.value.slice((page.value - 1) * limit, page.value * limit))
 watch([search, kind], () => { page.value = 1 })
 watch(kind, () => { search.value = '' })
-watch(rows, () => navigate({}), { immediate: true })
+watch(rows, () => {
+  line.value = false
+  navigate({})
+}, { immediate: true })
 </script>
 
 <style scoped>

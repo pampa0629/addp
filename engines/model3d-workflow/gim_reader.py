@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import struct
@@ -253,6 +254,28 @@ def _tower_parts(raw, height):
     return rods
 
 
+def _local_offsets(points):
+    """Local schematic only. Never export the origin, BLHA or a map CRS."""
+    if len(points) < 2:
+        return {}
+    lat, lon, height, _ = points[min(points)]
+    scale = math.pi * 6371000 / 180
+    east = scale * math.cos(math.radians(lat))
+    offsets = {}
+    for key, (b, l, h, _) in points.items():
+        dx = math.remainder(l - lon, 360) * east
+        dy = (b - lat) * scale
+        # Keep the tangent approximation local, including near the poles.
+        if abs(math.remainder(l - lon, 360)) > 5 or max(abs(dx), abs(dy)) > 100000:
+            return {}
+        offsets[key] = (round(dx * 10), round(dy * 10), round((h - height) * 10))
+    # Coincident positions cannot be picked independently at this precision.
+    counts = {}
+    for position in offsets.values():
+        counts[position] = counts.get(position, 0) + 1
+    return {key: value for key, value in offsets.items() if counts[value] == 1}
+
+
 def _details(nodes, first, seen, families, files, towers, wires):
     paths = _line_paths(nodes, first)
     parents = {}
@@ -278,7 +301,7 @@ def _details(nodes, first, seen, families, files, towers, wires):
                     if len(hits) <= 1:
                         hits.update(devices if len(devices) == 1 else {None})
 
-    details, cache = {}, {}
+    details, cache, locations = {}, {}, {}
     remaining = 32768
     work = 32 << 20
     path_budget = 65536
@@ -305,6 +328,9 @@ def _details(nodes, first, seen, families, files, towers, wires):
             if group not in string_counts:
                 continue
             detail["strings"] = string_counts[group]
+            point = _blha(meta.get("BLHA"))
+            if point and anchors[point] == {obj}:
+                locations[obj] = point
             try:
                 name = _template(files, meta, fields[obj])
                 height = float(props["NOMINALHEIGHT"]) * 1000
@@ -342,6 +368,10 @@ def _details(nodes, first, seen, families, files, towers, wires):
                 ends.append(_object_id(next(iter(hits))))
             if len(ends) == 2:
                 detail["ends"] = ends
+    offsets = _local_offsets(locations)
+    if len(offsets) >= 2:
+        for obj, offset in offsets.items():
+            details[_object_id(obj)]["offset_dm"] = offset
     return details
 
 def _inventory(nodes, families, towers, wires):

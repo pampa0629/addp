@@ -148,12 +148,35 @@ func Inventory(ctx context.Context, host *models.Engine, input io.Reader, towers
 // source SECTION and STRAINSECTION indices. Ends are independently checked
 // model references, never substitutions for the original declared tower numbers.
 type ObjectDetail struct {
-	Paths    [][]int     `json:"paths"`
-	Strings  *int        `json:"strings,omitempty"`
-	Parts    *TowerParts `json:"parts,omitempty"`
-	Type     string      `json:"type,omitempty"`
-	Declared []string    `json:"declared,omitempty"`
-	Ends     []string    `json:"ends,omitempty"`
+	OffsetDM *LocalOffset `json:"offset_dm,omitempty"` // Local east, north and relative height in decimetres.
+	Paths    [][]int      `json:"paths"`
+	Strings  *int         `json:"strings,omitempty"`
+	Parts    *TowerParts  `json:"parts,omitempty"`
+	Type     string       `json:"type,omitempty"`
+	Declared []string     `json:"declared,omitempty"`
+	Ends     []string     `json:"ends,omitempty"`
+}
+
+// LocalOffset is one complete triplet. Decoding JSON directly into [3]int
+// would pad short arrays and silently discard extra coordinates.
+type LocalOffset [3]int
+
+func (v *LocalOffset) UnmarshalJSON(data []byte) error {
+	var values []*int
+	if json.Unmarshal(data, &values) != nil || len(values) != 3 {
+		return errInventory
+	}
+	for i, n := range values {
+		limit := 1000000
+		if i == 2 {
+			limit = 400000
+		}
+		if n == nil || *n < -limit || *n > limit {
+			return errInventory
+		}
+		v[i] = *n
+	}
+	return nil
 }
 
 // TowerParts carries independent pairs of XYZ endpoints in template millimetres.
@@ -180,6 +203,7 @@ func attachDetails(rows []map[string]any, raw any) error {
 			towers[row["id"].(string)] = true
 		}
 	}
+	positions := map[LocalOffset]bool{}
 	paths, segments := 0, 0
 	for _, row := range rows {
 		id := row["id"].(string)
@@ -197,6 +221,12 @@ func attachDetails(rows []map[string]any, raw any) error {
 			if d.Ends != nil || d.Type != "" || d.Declared != nil || d.Strings != nil && (*d.Strings < 0 || *d.Strings > 65536) {
 				return errInventory
 			}
+			if v := d.OffsetDM; v != nil {
+				if positions[*v] {
+					return errInventory
+				}
+				positions[*v] = true
+			}
 			if d.Parts != nil {
 				for _, part := range [][]int{d.Parts.Body, d.Parts.Legs, d.Parts.Feet} {
 					segments += len(part) / 6
@@ -211,7 +241,7 @@ func attachDetails(rows []map[string]any, raw any) error {
 				}
 			}
 		} else {
-			if d.Parts != nil || d.Strings != nil || !slices.Contains([]string{"", "ground", "jumper", "conductor"}, d.Type) {
+			if d.OffsetDM != nil || d.Parts != nil || d.Strings != nil || !slices.Contains([]string{"", "ground", "jumper", "conductor"}, d.Type) {
 				return errInventory
 			}
 			if d.Ends != nil && (len(d.Ends) != 2 || !towers[d.Ends[0]] || !towers[d.Ends[1]]) {
