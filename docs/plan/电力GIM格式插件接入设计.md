@@ -1,6 +1,6 @@
 # 电力 GIM 格式插件接入设计
 
-**待评审 · 尚未接入产品**　建议把电力 GIM 作为系统格式插件，复用受管 Model3D Workflow。一个原件登记为一个三维数据项。工程树、对象清册、相对位置和三维部件共用这个源的读取权限。先验证输电线路单文件的识别和摘要，再开放对象浏览与三维快显。
+**接入方向已确认 · 尚未接入产品**　将电力 GIM 作为系统格式插件，复用受管 Model3D Workflow。一个原件登记为一个三维数据项。工程树、对象清册、相对位置和三维部件共用这个源的读取权限。先验证输电线路单文件的识别和摘要，再开放对象浏览与三维快显。
 
 用户选中一基杆塔时，应该能看到实例属性、单独列出的模板参数、相连的导线和地线，并定位到同一版本的三维构件。若缺少几何或坐标依据，页面仍能说明已读到什么、缺什么、依据是什么。
 
@@ -17,6 +17,12 @@
 证据来自[线路测试资料](https://gitee.com/cangyundashuju/gimviewer/tree/fef3fc33e5d32a6d71285de18b52a7a3002a21fa/Assets/StreamingAssets/TestData)、[变电组件资料](https://github.com/Daniel-Starr/Tool/tree/f6c94d9067ec0a4486c8ff4d62822c596d9528f5/output)和[固定版解析核心](https://github.com/bamboosjtu/gim_viewer/tree/c58eff12affdea2e20d73b92cb9b3681883f30ba)。工程资料只在本地研究，代码许可不能代替数据授权。仓库回归使用自行构造的最小夹具。
 
 在 ADDP `686d9726a7` 上逐个运行 [Model3D 静态校验](../../engines/model3d-workflow/glb_validation.py)的 `validate_glb(basic_static=True)` 及 [Common GLB](../../common/format/plugins/glb/) 的 `ReadModel3DComposition`、`DescribeModel3D`，两套检查各通过 13/13，外部引用均为零。输入是原型生成的 GLB。该检查未经过 GIM 上传、受管转换、源授权、产物发布或 Manager 页面。
+
+### 如何区分节点、对象和几何
+
+[可运行的工程模型通用读取示例](../guide/engineering-model-reader/README.md)把工程层级、对象清册、属性、关系、局部位置和几何反查分开。只保留节点会丢实例。第一套变电组件中有三组各 25 个实例分别共享相同的节点集合，按节点集合去重会丢 72 个实例，按导出的整行内容去重（排除行号）仍会丢 63 个。应在导出前保留解析器提供的实例标识和出现上下文。
+
+本地用同一读取器按每页 37 条回读，线路与两套变电组件分别保留 1,130、4,904、6,711 个实例。线路起点和终点保留 376 条有方向的关联。13 个原型 GLB 的 112 个网格节点可反查所属实例，未验证每个杆件的独立拾取。另用 [IFC4 夹具](../../business/fixtures/manager/addp_online_model_fixture.ifc) 和隔离的 IfcOpenShell 0.8.4 读取一个工程和一个构件，构件几何含 8 个顶点、12 个三角面。夹具未声明空间包含关系，构件仅在全量清册出现。示例未将 IfcOpenShell 引为产品依赖。
 
 ## 2. 现有模块怎样分工
 
@@ -67,7 +73,7 @@ sequenceDiagram
 3. **Deep 摘要** 候选操作 `gim_inspect` 在同一源版本内读取引用图，统计节点、实例、关系、缺件、冲突和可解释范围。复用一次任务内的解包结果，跨请求不复用未核实的临时目录。只提交校验通过的摘要，失败时清除失效事实，不回填猜测值。
 4. **精确边界** 首期建议只验证 NFS 单文件。按[扫描深度与授权事实](../spec/扫描深度与授权事实.md)和[组成授权](../spec/authorization/数据项与组成授权.md)单独核对 Meta 投影、[Common 文件组成](../../common/dataitem/authorizationfacts/file_composition.go)和 System 消费。现有模型格式清单未含 GIM。只有证明整份输入限于一个精确源文件时才允许办理该边界。缺失的包内几何可报告局部不可预览，要求包外读取或无法证明边界时阻断内容访问。不能临时读取相邻 IFC、目录或外部 URL。
 
-按[三维模型规范](../spec/builtin-formats/三维模型与场景.md)，确认后建议保存 `item.layout=single`、`item.data_type=model_3d`、`item.format=gim`。通用 `type_info.model_3d` 只填源可证明的大小、单位、轴向等。工程节点数量不等同于渲染节点数量。私有 `format_info.gim` 只放有界摘要，例如下列合成示例。完整属性、设备标识、原始路径、GLB 和临时 URL 均不进入摘要。
+按[三维模型规范](../spec/builtin-formats/三维模型与场景.md)，确认后建议保存 `item.layout=single`、`item.data_type=model_3d`、`item.format=gim`。模型类别沿用 IFC 的 `type_info.model_3d.model_kind=bim_model`，不新增顶层类型。大小、单位、轴向只填源可证明的值。工程节点数量不等同于渲染节点数量。私有 `format_info.gim` 只放有界摘要，例如下列合成示例。完整属性、设备标识、原始路径、GLB 和临时 URL 均不进入摘要。
 
 ```json
 {

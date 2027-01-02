@@ -207,7 +207,7 @@ Catalog 管编目与责任，专业事实和最终访问裁决归对应 Owner。
 - [Manager 三维模型、点云与高斯泼溅预览说明](../manager/docs/三维模型、点云与高斯泼溅预览说明.md)
 - [Model3D Workflow](../engines/model3d-workflow/README.md)
 - [PointCloud Workflow](../engines/pointcloud-workflow/README.md)
-- [电力 GIM 格式插件接入设计（待评审）](plan/电力GIM格式插件接入设计.md)
+- [电力 GIM 格式插件接入设计](plan/电力GIM格式插件接入设计.md) · [工程模型通用读取示例](guide/engineering-model-reader/README.md)
 - [三维与点云后续路线](plan/common-format格式完善矩阵.md#三维点云与高斯后续路线)
 
 ## 数据类型与格式主题
