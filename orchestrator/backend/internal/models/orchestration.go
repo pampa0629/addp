@@ -311,12 +311,13 @@ func (r *StepResults) Scan(value interface{}) error {
 
 // StepResult 单个步骤结果
 type StepResult struct {
-	Phase     string                 `json:"phase,omitempty"`
-	ErrorCode string                 `json:"error_code,omitempty"`
-	Status    string                 `json:"status"` // "success"/"failed"
-	Result    map[string]interface{} `json:"result"`
-	Error     string                 `json:"error,omitempty"`
-	StartedAt time.Time              `json:"started_at"`
-	EndedAt   time.Time              `json:"ended_at"`
-	Duration  int64                  `json:"duration"` // 毫秒
+	TransferDispatch *execution.TransferDispatch `json:"transfer_dispatch,omitempty" swaggerignore:"true"`
+	Phase            string                      `json:"phase,omitempty"`
+	ErrorCode        string                      `json:"error_code,omitempty"`
+	Status           string                      `json:"status"` // "success"/"failed"
+	Result           map[string]interface{}      `json:"result"`
+	Error            string                      `json:"error,omitempty"`
+	StartedAt        time.Time                   `json:"started_at"`
+	EndedAt          time.Time                   `json:"ended_at"`
+	Duration         int64                       `json:"duration"` // 毫秒
 }

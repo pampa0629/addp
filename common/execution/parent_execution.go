@@ -49,6 +49,9 @@ func InheritOrchestratorActor(tx *gorm.DB, execution *TaskExecution) error {
 		return fmt.Errorf("orchestration parent execution is unavailable: %w", err)
 	}
 	if transfer {
+		if err := bindTransferDispatch(tx, execution); err != nil {
+			return err
+		}
 		// A blocking lock can outlast the lease. Sample time after acquiring it.
 		now, err := DatabaseNow(tx)
 		if err != nil {

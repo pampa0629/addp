@@ -14,6 +14,7 @@ import (
 	"github.com/addp/common/dataitem/authorizationfacts/factstest"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/execution"
+	"github.com/addp/common/execution/executiontest"
 	"github.com/addp/common/models"
 	"github.com/addp/system/internal/iam"
 	"github.com/google/uuid"
@@ -135,9 +136,25 @@ func exerciseTransferDestinations(t *testing.T, db *gorm.DB, s *Service, actor A
 				LeaseToken: &lease.Token, LeaseOwner: &owner, LeaseExpiresAt: &until,
 				ExecutionConfig: models.JSONMap{"runtime": map[string]any{"boundary": "bounded"}, "load": map[string]any{"mode": "snapshot"}, "source": source, "target": target},
 			}
+			var params map[string]any
+			run.Metadata = models.JSONMap{}
 			if tc.explicit {
-				run.Metadata = models.JSONMap{"execution_inputs": map[string]any{"target_locator": locator(tc.path)}}
+				params = map[string]any{"target_locator": locator(tc.path)}
+				run.Metadata["execution_inputs"] = params
 			}
+			dispatch, err := execution.NewTransferDispatch(execution.Lease{TenantID: parent.TenantID, ExecutionID: parent.ExecutionID, Attempt: 1}, "manual", tc.name, 1, params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dispatch.ChildID = lease.ExecutionID
+			run.Metadata["dispatch_id"] = dispatch.ID
+			step := func(current, phase, receipt string) {
+				t.Helper()
+				if err := db.Model(&execution.TaskExecution{}).Where("execution_id=?", parent.ExecutionID).Updates(map[string]any{"current_step": current, "metadata": executiontest.TransferStep(dispatch, phase, receipt)}).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			step(tc.name, "dispatching", "")
 			if err := db.Transaction(func(tx *gorm.DB) error { return execution.InheritOrchestratorActor(tx, &run) }); err != nil {
 				t.Fatal(err)
 			}
@@ -188,6 +205,20 @@ func exerciseTransferDestinations(t *testing.T, db *gorm.DB, s *Service, actor A
 			if _, err := ea.AuthorizeEngineAccess(ctx, access); err != nil {
 				t.Fatal("consume", err)
 			}
+			step(tc.name, "waiting", lease.ExecutionID)
+			if _, err := ea.AuthorizeEngineAccess(ctx, access); err != nil {
+				t.Fatal("waiting for this child", err)
+			}
+			for _, bad := range []struct{ current, phase, child string }{{tc.name, "waiting", uuid.NewString()}, {"next", "dispatching", ""}, {tc.name, "terminal", lease.ExecutionID}} {
+				step(bad.current, bad.phase, bad.child)
+				if got, err := ea.AuthorizeEngineAccess(ctx, access); got != nil || !errors.Is(err, commonapi.ErrForbidden) {
+					t.Fatal("obsolete step allowed credentials", err)
+				}
+				if got, err := s.CheckTransferTableWrite(ctx, actor, req); got != nil || !errors.Is(err, commonapi.ErrForbidden) {
+					t.Fatal("obsolete step allowed write", err)
+				}
+			}
+			step(tc.name, "waiting", lease.ExecutionID)
 			narrowed := access
 			narrowed.RequiredEffects = []string{"read"}
 			if got, err := ea.AuthorizeEngineAccess(ctx, narrowed); got != nil || !errors.Is(err, commonapi.ErrForbidden) {

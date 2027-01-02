@@ -667,10 +667,14 @@ func TestProviderExecuteTaskUsesStandardExecutionShape(t *testing.T) {
 	router.POST("/tasks/:task_type/:id/execute", NewTaskHandler(taskSvc).ProviderExecuteTask)
 
 	parentExecutionID := "00000000-0000-4000-8000-000000000001"
+	dispatch, err := commonExecution.NewTransferDispatch(commonExecution.Lease{TenantID: 7, ExecutionID: parentExecutionID, Attempt: 1}, "manual", "load", 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	owner, token, deadline := "orchestrator-worker", "00000000-0000-4000-8000-000000000002", time.Now().Add(time.Minute)
 	principalID, membershipID, authorizationVersion := int64(41), int64(51), int64(6)
 	if err := commonExecution.NewTaskExecutionRepository(db).Create(context.Background(), &commonExecution.TaskExecution{
-		TenantID: 7, ExecutionID: parentExecutionID,
+		CurrentStep: &dispatch.StepID, Metadata: executiontest.TransferStep(dispatch, "dispatching", ""), TenantID: 7, ExecutionID: parentExecutionID,
 		Module: commonExecution.ModuleOrchestrator, TaskType: commonExecution.TaskTypeOrchestration,
 		Source: commonExecution.ModuleOrchestrator, Status: commonExecution.ExecutionStatusRunning,
 		TriggerType: commonExecution.TriggerTypeManual,
@@ -680,8 +684,9 @@ func TestProviderExecuteTaskUsesStandardExecutionShape(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create parent execution: %v", err)
 	}
+	dispatchID := dispatch.ID
 	post := func(trigger string) *httptest.ResponseRecorder {
-		body := fmt.Sprintf(`{"trigger_type":%q,"source":"orchestrator","parent_execution_id":%q}`, trigger, parentExecutionID)
+		body := fmt.Sprintf(`{"trigger_type":%q,"source":"orchestrator","parent_execution_id":%q,"dispatch_id":%q}`, trigger, parentExecutionID, dispatchID)
 		req := httptest.NewRequest(http.MethodPost, "/tasks/sync/1/execute", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
@@ -711,6 +716,27 @@ func TestProviderExecuteTaskUsesStandardExecutionShape(t *testing.T) {
 	if err := db.Model(&commonExecution.TaskExecution{}).Where("execution_id=?", parentExecutionID).Update("lease_expires_at", deadline).Error; err != nil {
 		t.Fatal(err)
 	}
+	for _, bad := range []string{"", "invalid", "00000000-0000-0000-0000-000000000000"} {
+		dispatchID = bad
+		if w := post("manual"); w.Code != 400 {
+			t.Fatal("invalid dispatch status", w.Code)
+		}
+	}
+	dispatchID = dispatch.ChildID
+	if w := post("manual"); w.Code != 403 {
+		t.Fatal("wrong dispatch status", w.Code)
+	}
+	dispatchID = dispatch.ID
+	// A failure after inserting the child must roll back consumption.
+	if err := db.Exec("CREATE TRIGGER transfer.abort_claim BEFORE UPDATE ON transfer_tasks BEGIN SELECT RAISE(ABORT,'rollback'); END").Error; err != nil {
+		t.Fatal(err)
+	}
+	if w := post("manual"); w.Code == 202 {
+		t.Fatal("failed claim returned accepted")
+	}
+	if err := db.Exec("DROP TRIGGER transfer.abort_claim").Error; err != nil {
+		t.Fatal(err)
+	}
 	w := post("manual")
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("status = %d, want %d, body=%s", w.Code, http.StatusAccepted, w.Body.String())
@@ -737,6 +763,33 @@ func TestProviderExecuteTaskUsesStandardExecutionShape(t *testing.T) {
 	}
 	if stored.Status != models.TaskStatusRunning {
 		t.Fatalf("task status = %s, want running", stored.Status)
+	}
+	if resp.ExecutionID != dispatch.ChildID {
+		t.Fatal("wrong child receipt")
+	}
+	if err := db.Model(&stored).Update("status", models.TaskStatusIdle).Error; err != nil {
+		t.Fatal(err)
+	}
+	if w := post("manual"); w.Code != 403 {
+		t.Fatal("late replay status", w.Code)
+	}
+	second, err := commonExecution.NewTransferDispatch(commonExecution.Lease{TenantID: 7, ExecutionID: parentExecutionID, Attempt: 1}, "manual", "second", task.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&commonExecution.TaskExecution{}).Where("execution_id=?", parentExecutionID).Updates(map[string]any{"current_step": second.StepID, "metadata": executiontest.TransferStep(second, "dispatching", "")}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if w := post("manual"); w.Code != 403 {
+		t.Fatal("cross-step replay status", w.Code)
+	}
+	dispatchID = second.ID
+	if w := post("manual"); w.Code != 202 || !strings.Contains(w.Body.String(), second.ChildID) {
+		t.Fatal("second identical step failed", w.Code)
+	}
+	var count int64
+	if err := db.Model(&commonExecution.TaskExecution{}).Where("parent_execution_id=?", parentExecutionID).Count(&count).Error; err != nil || count != 2 {
+		t.Fatal("unexpected child count", count, err)
 	}
 }
 

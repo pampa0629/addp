@@ -254,15 +254,19 @@ func TestTargetOverrideRequiresOrchestratorParent(t *testing.T) {
 	parameters := map[string]interface{}{"target_locator": "addp://engine/9/path/public/staging?type=table"}
 	if _, err := taskService.StartTaskWithExecutionParameters(
 		context.Background(), task.ID, 7, 9, commonExecution.TriggerTypeManual,
-		commonExecution.ModuleTransfer, nil, parameters,
+		commonExecution.ModuleTransfer, nil, "", parameters,
 	); err == nil || !strings.Contains(err.Error(), "Orchestrator parent") {
 		t.Fatalf("StartTaskWithExecutionParameters() error = %v, want Orchestrator parent rejection", err)
 	}
 	parentExecutionID := uuid.NewString()
 	owner, token, until := "orchestrator-worker", uuid.NewString(), time.Now().Add(time.Minute)
+	dispatch, err := commonExecution.NewTransferDispatch(commonExecution.Lease{TenantID: 7, ExecutionID: parentExecutionID, Attempt: 1}, "scheduled", "load", task.ID, parameters)
+	if err != nil {
+		t.Fatal(err)
+	}
 	actorPrincipalID, actorMembershipID, authorizationVersion := int64(91), int64(92), int64(3)
 	if err := db.Create(&commonExecution.TaskExecution{
-		TenantID: 7, ExecutionID: parentExecutionID, Module: commonExecution.ModuleOrchestrator,
+		CurrentStep: &dispatch.StepID, Metadata: executiontest.TransferStep(dispatch, "dispatching", ""), TenantID: 7, ExecutionID: parentExecutionID, Module: commonExecution.ModuleOrchestrator,
 		TaskType: commonExecution.TaskTypeOrchestration, Source: commonExecution.ModuleOrchestrator,
 		Status: commonExecution.ExecutionStatusRunning, ExecutionBoundary: commonExecution.ExecutionBoundaryBounded,
 		TriggerType: commonExecution.TriggerTypeScheduled,
@@ -272,9 +276,14 @@ func TestTargetOverrideRequiresOrchestratorParent(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("create Orchestrator parent execution: %v", err)
 	}
+	for _, invalid := range []map[string]any{nil, {"target_locator": "addp://engine/9/path/public/wrong?type=table"}} {
+		if run, err := taskService.StartTaskWithExecutionParameters(t.Context(), task.ID, 7, 9, "scheduled", "orchestrator", &parentExecutionID, dispatch.ID, invalid); run != nil || !errors.Is(err, commonAPI.ErrForbidden) {
+			t.Fatalf("altered target admitted: %v", err)
+		}
+	}
 	execution, err := taskService.StartTaskWithExecutionParameters(
 		context.Background(), task.ID, 7, 9, commonExecution.TriggerTypeScheduled,
-		commonExecution.ModuleOrchestrator, &parentExecutionID,
+		commonExecution.ModuleOrchestrator, &parentExecutionID, dispatch.ID,
 		parameters,
 	)
 	if err != nil {

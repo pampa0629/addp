@@ -537,6 +537,7 @@ func (h *TaskHandler) GetDeadLetter(c *gin.Context) {
 
 // ProviderExecuteRequest 是 TaskProvider 标准执行请求。
 type ProviderExecuteRequest struct {
+	DispatchID        string                 `json:"dispatch_id" binding:"required"`
 	TriggerType       string                 `json:"trigger_type"`
 	Source            string                 `json:"source"`
 	ParentExecutionID string                 `json:"parent_execution_id"`
@@ -573,7 +574,7 @@ func (h *TaskHandler) ProviderGetTask(c *gin.Context) {
 
 // ProviderExecuteTask 使用 TaskProvider 标准协议启动 Transfer 任务。
 // @Summary 执行 TaskProvider Transfer 任务 | Execute TaskProvider Transfer task
-// @Description 仅接受 addp-orchestrator 以父 execution 血缘触发；请求必须提供 source=orchestrator 和 parent_execution_id。允许目标覆盖的任务可通过可选 target_locator 覆盖本次执行目标。| Only accepts addp-orchestrator execution-lineage invocation; source=orchestrator and parent_execution_id are required. Target-overridable tasks may receive an optional target_locator for this execution.
+// @Description 仅接受 addp-orchestrator 调用，须提供 source=orchestrator、parent_execution_id 和当前步骤的一次性 dispatch_id。可选 target_locator 必须与本次派发一致。| Only addp-orchestrator may submit with source=orchestrator, parent_execution_id and the current step’s single-use dispatch_id. Optional target_locator must match the dispatch.
 // @Tags         TaskProvider
 // @Accept json
 // @Produce json
@@ -581,6 +582,7 @@ func (h *TaskHandler) ProviderGetTask(c *gin.Context) {
 // @Param id path int true "任务ID | Task ID"
 // @Param request body ProviderExecuteRequest true "TaskProvider 执行请求 | TaskProvider execution request"
 // @Success 202 {object} ProviderExecuteResponse "执行记录 | Execution"
+// @Failure 403 {object} map[string]string "派发无效或已受理 | Invalid or consumed dispatch"
 // @Failure 400 {object} map[string]string "参数错误 | Bad request"
 // @Failure 500 {object} map[string]string "服务器错误 | Server error"
 // @x-addp-auth-mode "permission"
@@ -614,6 +616,10 @@ func (h *TaskHandler) ProviderExecuteTask(c *gin.Context) {
 		commonAPI.BadRequestError(c, err.Error())
 		return
 	}
+	if !commonExecution.ValidDispatchID(req.DispatchID) {
+		commonAPI.BadRequestError(c, "invalid dispatch_id")
+		return
+	}
 	source := commonExecution.ModuleOrchestrator
 	parentExecutionID := &parentID
 
@@ -634,7 +640,7 @@ func (h *TaskHandler) ProviderExecuteTask(c *gin.Context) {
 		return
 	}
 
-	execution, err := h.taskService.StartTaskWithExecutionParameters(c.Request.Context(), id, tenantID, userID, triggerType, source, parentExecutionID, req.Parameters)
+	execution, err := h.taskService.StartTaskWithExecutionParameters(c.Request.Context(), id, tenantID, userID, triggerType, source, parentExecutionID, req.DispatchID, req.Parameters)
 	if err != nil {
 		respondTaskServiceError(c, err)
 		return

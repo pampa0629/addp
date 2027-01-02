@@ -92,27 +92,30 @@ func (e *Executor) Advance(ctx context.Context, lease execution.Lease) error {
 			}
 		}
 		result = models.StepResult{Status: "running", Phase: "dispatching", StartedAt: time.Now().UTC()}
-		results[id] = result
 		dispatchCtx := ctx
 		var stage *httptrace.ExecutionStage
 		if step.Provider == execution.ModuleDevelop && step.TaskType == execution.TaskTypeQuery {
 			dispatchCtx, stage = startExecutionStage(ctx, item, httptrace.PhaseDispatch)
 			defer stage.EndExecution(item.ExecutionID, httptrace.OutcomeRejected)
 		}
-		if err := e.executionService.updateStepResults(dispatchCtx, lease, results, id, stage.Reference()); err != nil {
-			return err
-		}
 		params, err := e.resolveTemplateReferences(step.Parameters, results)
+		if err == nil && step.Provider == execution.ModuleTransfer && step.TaskType == execution.TaskTypeSync {
+			result.TransferDispatch, err = execution.NewTransferDispatch(lease, item.TriggerType, id, step.TaskID, params)
+		}
 		if err != nil {
 			stage.EndExecution(item.ExecutionID, httptrace.OutcomeFailed)
 			return e.failStep(ctx, lease, id, results, result, "orchestrator.execution.binding_invalid")
+		}
+		results[id] = result
+		if err := e.executionService.updateStepResults(dispatchCtx, lease, results, id, stage.Reference()); err != nil {
+			return err
 		}
 		timeout := time.Duration(step.Timeout) * time.Second
 		if timeout <= 0 {
 			timeout = 5 * time.Minute
 		}
 		submissionContext, cancel := context.WithDeadline(dispatchCtx, result.StartedAt.Add(timeout))
-		submitted, err := e.dispatchStep(plan.Production != nil, submissionContext, step, params, result.StartedAt, item.ExecutionID, item.TriggerType, item.TenantID)
+		submitted, err := e.dispatchStep(plan.Production != nil, result.TransferDispatch, submissionContext, step, params, result.StartedAt, item.ExecutionID, item.TriggerType, item.TenantID)
 		cancel()
 		if err != nil {
 			stage.EndExecution(item.ExecutionID, httptrace.OutcomeFailed)
