@@ -168,6 +168,7 @@ func observeManagerPreviewTimings(c *gin.Context) {
 }
 
 // ObserveCurrentSource godoc
+// @Description Git 历史读取须传入单一精确文件及 git_history_engine_version，限普通用户和有效历史授权。 | For Git history pass one exact file and git_history_engine_version. Requires an ordinary user and a current history grant.
 // @Summary 观察当前用户的精确源读取授权 | Observe current precise source read authorization for a user
 // @Description 当前 Tenant 第一方或 OAuth API User，以及精确 manager audience 和唯一 data.preview Scope 的真实委托凭据；固定检查 manager.data_item.read，身份与完整源规则共用只读快照。不开放 Service、Resource Ticket 或其它 System API，无 Grant 整体拒绝，不接收自报身份、execution 或 Permission | Current Tenant first-party or OAuth API User, or a real delegated credential with exact manager audience and sole data.preview scope. Fixed manager.data_item.read and complete source rules share one read-only snapshot. Service, Resource Ticket and other System APIs remain unavailable; missing Grants reject the entire set; caller identity, execution and Permission are not accepted
 // @Description 成功仅为当次源规则观察，不是完整 Allow、访问令牌或可缓存凭据。此独立观察支持源离线时核查 Grant；PG 实际预览和剖析结果须使用 Manager 专用可信交接入口。本接口不访问源端或 Catalog | Success is a point-in-time source observation, not a complete Allow, access token or cacheable credential. It supports checking Grants while sources are offline; actual PG preview and profile-result reads require the dedicated Manager handoff. This endpoint accesses neither the source nor Catalog
@@ -183,17 +184,21 @@ func observeManagerPreviewTimings(c *gin.Context) {
 // @x-addp-required-permissions ["manager.data_item.read"]
 // @Router /engine-access/read-observations/current-source [post]
 func (h *EngineAccessSourceReadCheckHandler) ObserveCurrentSource(c *gin.Context) {
-	h.check(c, h.service.ObserveCurrentSourceRead)
+	h.check(c, true, h.service.ObserveCurrentSourceRead)
 }
 
-func (h *EngineAccessSourceReadCheckHandler) check(c *gin.Context, check func(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)) {
+func (h *EngineAccessSourceReadCheckHandler) check(c *gin.Context, managerPreview bool, check func(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)) {
 	var request engineaccess.SourceReadCheckRequest
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 512<<10)
 	if c.Request.URL.RawQuery != "" || commonapi.BindOptionalJSONStrict(c, &request) != nil || len(request.Targets) == 0 || len(request.Targets) > 200 {
 		respondIAMError(c, commonapi.ErrBadRequest)
 		return
 	}
-	if request.ExpectedSource != nil {
+	if request.GitHistoryEngineVersion != nil && !managerPreview {
+		respondIAMError(c, commonapi.ErrBadRequest)
+		return
+	}
+	if request.ExpectedSource != nil || request.GitHistoryEngineVersion != nil {
 		current, ok := middleware.IAMAuthContextFromGin(c)
 		if !ok || current.Principal.Type != "user" || (current.Token.Type != middleware.IAMTokenTypeFirstPartyAccess && current.Token.Type != middleware.IAMTokenTypeOAuthAccess) {
 			respondIAMError(c, commonapi.ErrForbidden)
@@ -229,7 +234,7 @@ func (h *EngineAccessSourceReadCheckHandler) check(c *gin.Context, check func(co
 // @x-addp-required-permissions ["develop.task.read","develop.data_read.execute"]
 // @Router /engine-access/read-checks/develop-workflow-result [post]
 func (h *EngineAccessSourceReadCheckHandler) CheckDevelopWorkflowResult(c *gin.Context) {
-	h.check(c, h.service.CheckDevelopWorkflowResultRead)
+	h.check(c, false, h.service.CheckDevelopWorkflowResultRead)
 }
 
 // CheckTransferTopic godoc
@@ -246,7 +251,7 @@ func (h *EngineAccessSourceReadCheckHandler) CheckDevelopWorkflowResult(c *gin.C
 // @x-addp-required-permissions ["transfer.task.execute"]
 // @Router /engine-access/read-checks/transfer-topic [post]
 func (h *EngineAccessSourceReadCheckHandler) CheckTransferTopic(c *gin.Context) {
-	h.check(c, h.service.CheckTransferTopicRead)
+	h.check(c, false, h.service.CheckTransferTopicRead)
 }
 
 // CheckTransferTopicExecution godoc
@@ -296,7 +301,7 @@ func (h *EngineAccessSourceReadCheckHandler) CheckTransferTopicExecution(c *gin.
 // @x-addp-required-permissions ["transfer.task.create"]
 // @Router /engine-access/read-checks/transfer-field-recommendation [post]
 func (h *EngineAccessSourceReadCheckHandler) CheckTransferFieldRecommendation(c *gin.Context) {
-	h.check(c, h.service.CheckTransferFieldRecommendationRead)
+	h.check(c, false, h.service.CheckTransferFieldRecommendationRead)
 }
 
 // OpenTransferFieldConnection godoc
@@ -414,7 +419,7 @@ func (h *EngineAccessSourceReadCheckHandler) CheckServiceMapRecipient(c *gin.Con
 // @x-addp-required-permissions ["service.definition.publish"]
 // @Router /engine-access/read-checks/service-map-publish [post]
 func (h *EngineAccessSourceReadCheckHandler) CheckServiceMapPublish(c *gin.Context) {
-	h.check(c, h.service.CheckServiceMapPublishRead)
+	h.check(c, false, h.service.CheckServiceMapPublishRead)
 }
 
 // CheckManagerParquetContent godoc

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,15 @@ var (
 // never this client's Service token. Success is not a reusable access lease.
 func (c *SystemServiceClient) ObserveCurrentSourceRead(ctx context.Context, credential string, targets []plugin.EngineCatalogPath) error {
 	return c.checkSourceRead(ctx, credential, targets, "/api/v1/system/engine-access/read-observations/current-source", true)
+}
+
+// ObserveGitHistoryRead requires the current user, exact live file and engine generation.
+func (c *SystemServiceClient) ObserveGitHistoryRead(ctx context.Context, credential string, target plugin.EngineCatalogPath, version int64) error {
+	targets := []plugin.EngineCatalogPath{target}
+	return c.checkSourceReadRequest(ctx, credential, targets, "/api/v1/system/engine-access/read-observations/current-source", false, struct {
+		Targets []plugin.EngineCatalogPath `json:"targets"`
+		Version string                     `json:"git_history_engine_version"`
+	}{targets, strconv.FormatInt(version, 10)})
 }
 
 func (c *SystemServiceClient) checkSourceRead(ctx context.Context, credential string, targets []plugin.EngineCatalogPath, path string, delegated bool) error {

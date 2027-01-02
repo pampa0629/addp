@@ -15,6 +15,7 @@ import (
 	"github.com/addp/common/client"
 	"github.com/addp/common/dataitem/authorizationfacts"
 	engineplugin "github.com/addp/common/engine/plugin"
+	gitplugin "github.com/addp/common/engine/plugins/git"
 	"github.com/addp/system/internal/engineaccess"
 	"github.com/addp/system/internal/iam"
 	"github.com/addp/system/internal/middleware"
@@ -28,6 +29,7 @@ type sourceReadCheckFixture struct {
 	incomplete     bool
 	credential     string
 	expectedSource bool
+	historyVersion int64
 }
 
 func (f *sourceReadCheckFixture) CheckManagerParquetRead(_ context.Context, tenantID int64, request client.ManagerParquetReadCheckRequest) (*engineaccess.SourceReadCheck, error) {
@@ -57,6 +59,9 @@ func (f *sourceReadCheckFixture) ObserveCurrentSourceRead(ctx context.Context, c
 	}
 	if credential != expected || len(request.Targets) != 1 || request.Targets[0].EngineID != 12 {
 		return nil, errors.New("unexpected trusted consumer input")
+	}
+	if f.historyVersion != 0 && (request.GitHistoryEngineVersion == nil || *request.GitHistoryEngineVersion != f.historyVersion) {
+		return nil, errors.New("missing history engine version")
 	}
 	if f.expectedSource && (request.ExpectedSource == nil || request.ExpectedSource.Validate() != nil) {
 		return nil, errors.New("expected source missing")
@@ -100,6 +105,45 @@ func sourceReadCheckRouter(t *testing.T, f *sourceReadCheckFixture, current auth
 		t.Fatal(err)
 	}
 	return router
+}
+
+func TestGitHistoryReadRoute(t *testing.T) {
+	target := gitplugin.FilePath(gitplugin.RefPath(12, []string{"team"}, "repo", "branch", "main"), "README.md")
+	fixture := &sourceReadCheckFixture{historyVersion: 8}
+	server := httptest.NewServer(sourceReadCheckRouter(t, fixture, sourceReadCheckAuth()))
+	defer server.Close()
+	consumer := client.NewSystemServiceClient(server.URL, nil, server.Client())
+	if err := consumer.ObserveGitHistoryRead(t.Context(), "addp_at_test", target, 8); err != nil || fixture.calls != 1 {
+		t.Fatalf("Manager history check: %v, calls=%d", err, fixture.calls)
+	}
+	body, err := json.Marshal(map[string]any{"targets": []engineplugin.EngineCatalogPath{target}, "git_history_engine_version": "8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		route, credential string
+		status            int
+	}{
+		{"/read-observations/current-source", "addp_dat_test", 403},
+		{"/read-checks/transfer-topic", "addp_at_test", 400},
+	} {
+		current := sourceReadCheckAuth()
+		if tc.credential == "addp_dat_test" {
+			current.Token.Type = middleware.IAMTokenTypeDelegatedAccess
+			current.Client.Audiences, current.Client.ScopeMode, current.Client.Scopes = []string{"manager"}, "restricted", []string{"data.preview"}
+			current.Delegation = &auth.DelegationFacts{DelegatedByClientID: *current.Client.ClientID, AgentRunID: "run", ToolCallID: "call"}
+		} else {
+			current.Authorization.RoleAssignments[0].Permissions = []string{"transfer.task.execute"}
+		}
+		denied := &sourceReadCheckFixture{credential: tc.credential}
+		request := httptest.NewRequest("POST", "/api/v1/system/engine-access"+tc.route, strings.NewReader(string(body)))
+		request.Header.Set("Authorization", "Bearer "+tc.credential)
+		response := httptest.NewRecorder()
+		sourceReadCheckRouter(t, denied, current).ServeHTTP(response, request)
+		if response.Code != tc.status || denied.calls != 0 {
+			t.Fatalf("%s: status=%d calls=%d", tc.route, response.Code, denied.calls)
+		}
+	}
 }
 
 func TestManagedFileExpectedSourceRouteRejectsDelegatesAndMachines(t *testing.T) {

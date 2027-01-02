@@ -15,6 +15,7 @@ import (
 // effective-access verdict. Only direct relations have a withdrawal RequestID;
 // account observations expose each source's anchor inside Inspection.Sources.
 type SourceGrantRelation struct {
+	VersionScope    string                 `json:"version_scope,omitempty"`
 	RequestID       *uuid.UUID             `json:"request_id,omitempty" swaggertype:"string"`
 	CatalogPath     json.RawMessage        `json:"catalog_path" swaggertype:"object"`
 	ItemFingerprint string                 `json:"item_fingerprint,omitempty"`
@@ -37,7 +38,7 @@ active AS MATERIALIZED (
  AND (g.expires_at IS NULL OR g.expires_at > now.at)
  AND NOT EXISTS (SELECT 1 FROM system.engine_access_grant_revocations r WHERE r.request_id = g.request_id)
 ), relations AS (
- SELECT item_fingerprint, node_recursive, (array_agg(catalog_path ORDER BY granted_at DESC, request_id DESC))[1] AS catalog_path, recipient_type, recipient_id, action, count(*) AS grant_count,
+ SELECT item_fingerprint, node_recursive, (array_agg(catalog_path ORDER BY granted_at DESC, request_id DESC))[1] AS catalog_path, recipient_type, recipient_id, action, max(version_scope) AS version_scope, count(*) AS grant_count,
  CASE WHEN bool_or(expiry_mode = 'until_revoked') THEN 'until_revoked' ELSE 'at_time' END AS expiry_mode,
  CASE WHEN bool_or(expiry_mode = 'until_revoked') THEN NULL ELSE max(expires_at) END AS expires_at,
  CASE WHEN count(DISTINCT approval_mode) = 1 THEN min(approval_mode) ELSE 'mixed' END AS approval_mode,

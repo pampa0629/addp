@@ -481,7 +481,7 @@ func checkHistoricalGitRead(t *testing.T, db *gorm.DB, user userProvenance, tena
 	query := strings.ReplaceAll(currentSourceReadRulesSQL, "system.engine_access_grants", "historical_grants")
 	query = strings.Replace(query, "WITH input", `WITH historical_grants AS (
   SELECT g.request_id,g.tenant_id,g.engine_id,g.recipient_type,g.recipient_id,g.node_recursive,g.catalog_path,
-         g.action,g.granted_at,g.expires_at,g.expiry_mode,?::text AS item_fingerprint,?::text AS boundary_hash
+         g.version_scope,g.action,g.granted_at,g.expires_at,g.expiry_mode,?::text AS item_fingerprint,?::text AS boundary_hash
   FROM system.engine_access_grants g WHERE g.request_id=?
  ), input`, 1)
 	fp, hash := bindings[0].PreviousGitIdentity()

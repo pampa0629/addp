@@ -45,6 +45,7 @@ func (s *Service) WithIndependentTargetVerifier(verifier IndependentTargetVerifi
 // SourceGrantView exposes issuance/revocation history, not an access verdict.
 // Do not expose the operator's historical authorization version as a credential.
 type SourceGrantView struct {
+	VersionScope          string           `json:"version_scope,omitempty" enums:"current,history"`
 	CreatorOriginID       *uuid.UUID       `json:"creator_origin_id,omitempty" swaggertype:"string"`
 	RequestID             uuid.UUID        `json:"request_id"`
 	GrantedAt             time.Time        `json:"granted_at"`
@@ -76,7 +77,7 @@ type SourceGrantView struct {
 }
 
 func sourceGrantView(row *sourceGrant) SourceGrantView {
-	return SourceGrantView{CreatorOriginID: row.CreatorOriginID, RequestID: row.RequestID, GrantedAt: row.GrantedAt, ApprovalMode: row.ApprovalMode,
+	return SourceGrantView{VersionScope: row.VersionScope, CreatorOriginID: row.CreatorOriginID, RequestID: row.RequestID, GrantedAt: row.GrantedAt, ApprovalMode: row.ApprovalMode,
 		CatalogRequestID: row.CatalogRequestID, EngineID: row.EngineID, CatalogPath: row.CatalogPath, NodeRecursive: row.NodeRecursive,
 		ItemFingerprint: row.ItemFingerprint, BoundaryHash: row.BoundaryHash, FileComposition: row.FileComposition, ScopeBoundary: row.ScopeBoundary, MetadataTarget: row.MetadataTarget,
 		RecipientType: row.RecipientType, RecipientID: row.RecipientID, Action: row.Action,
@@ -87,6 +88,7 @@ func sourceGrantView(row *sourceGrant) SourceGrantView {
 }
 
 type CreateIndependentGrantInput struct {
+	VersionScope               string
 	ConfirmDropGrant           bool
 	Actor                      Actor
 	EngineID                   int64
@@ -103,6 +105,14 @@ type CreateIndependentGrantInput struct {
 }
 
 func prepareIndependentGrant(input CreateIndependentGrantInput) (*sourceGrant, error) {
+	if input.VersionScope == "current" {
+		input.VersionScope = ""
+	}
+	if input.VersionScope != "" && (input.VersionScope != "history" || input.Action != shared.SourceAccessRead ||
+		(input.NodeRecursive == nil && !authorizationfacts.IsGitFileTarget(input.CatalogPath)) ||
+		(input.NodeRecursive != nil && !authorizationfacts.NodeIdentityMatchesEngine("git", input.CatalogPath))) {
+		return nil, commonapi.ErrBadRequest
+	}
 	// Confirmation belongs to this specific grant, never to a later DDL execution.
 	if input.ConfirmDropGrant != (input.Action == "drop") {
 		return nil, commonapi.ErrBadRequest
@@ -133,7 +143,7 @@ func prepareIndependentGrant(input CreateIndependentGrantInput) (*sourceGrant, e
 		return nil, commonapi.ErrBadRequest
 	}
 	reason := strings.TrimSpace(input.Reason)
-	return &sourceGrant{RequestID: input.RequestID, ApprovalMode: approvalModeIndependent,
+	return &sourceGrant{VersionScope: input.VersionScope, RequestID: input.RequestID, ApprovalMode: approvalModeIndependent,
 		TenantID: input.Actor.TenantID, EngineID: input.EngineID, CatalogPath: path,
 		ItemFingerprint: input.ItemFingerprint, BoundaryHash: input.ExpectedBoundaryHash, NodeRecursive: cloneBool(input.NodeRecursive),
 		RecipientType: input.RecipientType, RecipientID: input.RecipientID, Action: input.Action,
@@ -151,7 +161,7 @@ func sameIndependentGrant(a, b *sourceGrant) bool {
 		a.RequestID == b.RequestID && a.TenantID == b.TenantID && a.EngineID == b.EngineID && equalJSON(a.CatalogPath, b.CatalogPath) &&
 		a.ItemFingerprint == b.ItemFingerprint && (a.BoundaryHash == b.BoundaryHash || sameWriteConfirmation(a, b)) && sameOptionalBool(a.NodeRecursive, b.NodeRecursive) &&
 		a.RecipientType == b.RecipientType && a.RecipientID == b.RecipientID &&
-		a.Action == b.Action && a.OperatorPrincipalID == b.OperatorPrincipalID && a.OperatorMembershipID == b.OperatorMembershipID &&
+		(a.VersionScope == "history") == (b.VersionScope == "history") && a.Action == b.Action && a.OperatorPrincipalID == b.OperatorPrincipalID && a.OperatorMembershipID == b.OperatorMembershipID &&
 		a.Reason != nil && b.Reason != nil && *a.Reason == *b.Reason &&
 		shared.EqualSharingExpiry(a.ExpiryMode, a.ExpiresAt, b.ExpiryMode, b.ExpiresAt)
 }
@@ -281,6 +291,9 @@ func (s *Service) createIndependentGrant(ctx context.Context, input CreateIndepe
 				if err != nil {
 					return err
 				}
+				if row.VersionScope == "history" && (engine.EngineType != "git" || tx.db.Dialector.Name() != "postgres") {
+					return commonapi.ErrBadRequest
+				}
 				if (engine.EngineType == "iceberg_rest" || engine.EngineType == "redis") && row.NodeRecursive != nil && len(input.CatalogPath.Segments) == 1 && !*row.NodeRecursive {
 					return commonapi.ErrBadRequest
 				}
@@ -329,7 +342,7 @@ func (s *Service) createIndependentGrant(ctx context.Context, input CreateIndepe
 				ModuleName: "system", EntityType: "engine_access_grant", EntityID: row.RequestID.String(),
 				Details: map[string]any{"request_id": row.RequestID, "engine_id": row.EngineID, "approval_mode": row.ApprovalMode,
 					"catalog_path": input.CatalogPath, "node_recursive": row.NodeRecursive, "recipient_type": row.RecipientType, "recipient_id": row.RecipientID,
-					"action": row.Action, "confirm_drop_grant": input.ConfirmDropGrant, "expiry_mode": row.ExpiryMode, "expires_at": row.ExpiresAt, "reason": *row.Reason},
+					"action": row.Action, "version_scope": row.VersionScope, "confirm_drop_grant": input.ConfirmDropGrant, "expiry_mode": row.ExpiryMode, "expires_at": row.ExpiresAt, "reason": *row.Reason},
 			}); err != nil {
 				return err
 			}

@@ -346,6 +346,17 @@ func exercisePersistentNodeGrants(t *testing.T, db *gorm.DB, service *Service, o
 			}
 		}
 		read(readme, false)
+		engine, err := repo.engine(ctx, actor.TenantID, int64(base.EngineID), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		history := func(path plugin.EngineCatalogPath, want bool) {
+			t.Helper()
+			result, err := gitService.ObserveCurrentSourceRead(session, credential, SourceReadCheckRequest{Targets: []plugin.EngineCatalogPath{path}, GitHistoryEngineVersion: &engine.Version})
+			if want && (err != nil || result == nil) || !want && (!errors.Is(err, commonapi.ErrForbidden) || result != nil) {
+				t.Fatalf("Git history %v want %t got %+v err=%v", path, want, result, err)
+			}
+		}
 		recursive := true
 		command := CreateIndependentGrantInput{Actor: actor, EngineID: int64(base.EngineID), RequestID: uuid.New(), CatalogPath: scope, NodeRecursive: &recursive,
 			RecipientType: "user", RecipientID: user.PrincipalID, Action: shared.SourceAccessRead, ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: "Git repository scope"}
@@ -359,6 +370,14 @@ func exercisePersistentNodeGrants(t *testing.T, db *gorm.DB, service *Service, o
 			t.Fatal(err)
 		}
 		read(readme, true)
+		if grant.VersionScope != "current" {
+			t.Fatalf("unexpected default scope %q", grant.VersionScope)
+		}
+		history(readme, false)
+		command.VersionScope = "history"
+		if _, err := gitService.CreateIndependentGrant(ctx, command); !errors.Is(err, ErrIndependentGrantConflict) {
+			t.Fatalf("version replay: %v", err)
+		}
 		read(gitplugin.FilePath(ref, "docs/new.md"), true)
 		read(gitplugin.FilePath(gitplugin.RefPath(base.EngineID, ns, "other", gitplugin.KindBranch, "feature/api"), "README.md"), false)
 		if _, err := gitService.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: command.EngineID, RequestID: grant.RequestID, Reason: "Withdraw repository access"}); err != nil {
@@ -373,7 +392,9 @@ func exercisePersistentNodeGrants(t *testing.T, db *gorm.DB, service *Service, o
 				t.Fatal(err)
 			}
 			read(readme, true)
+			history(readme, true)
 			waitForSourceGrantExpiry(t, ctx, db, expiry)
+			history(readme, false)
 			read(readme, false)
 			var revoked int64
 			if err := db.Table("system.engine_access_grant_revocations").Where("request_id=?", input.RequestID).Count(&revoked).Error; err != nil || revoked != 0 {
@@ -406,10 +427,16 @@ func exercisePersistentNodeGrants(t *testing.T, db *gorm.DB, service *Service, o
 			t.Fatal(err)
 		}
 		read(readme, true)
+		history(readme, true)
+		engine.Version++
+		history(readme, false)
+		engine.Version--
 		read(gitplugin.FilePath(ref, "docs/new.md"), false)
+		history(gitplugin.FilePath(ref, "docs/new.md"), false)
 		if _, err := gitService.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: command.EngineID, RequestID: exact.RequestID, Reason: "Withdraw Git file access"}); err != nil {
 			t.Fatal(err)
 		}
+		history(readme, false)
 		read(readme, false)
 		checkExpiry(command)
 	})
