@@ -22,7 +22,7 @@ func (w dropBindingAck) Write(b []byte) (int, error) {
 }
 
 func TestOnlineAdmission(t *testing.T) {
-	for _, phase := range []string{"success", "deny", "cancel", "digest", "change-user", "version", "revoke", "ack-lost"} {
+	for _, phase := range []string{"success", "deny", "cancel", "digest", "change-user", "version", "revoke", "replace-directory", "ack-lost"} {
 		t.Run(phase, func(t *testing.T) {
 			db, batch, raw, schema := plannedFixture(t, 2)
 			_, digest, err := execution.ParseKnowledgeBatch(raw)
@@ -52,6 +52,13 @@ func TestOnlineAdmission(t *testing.T) {
 			}
 			if (result == nil) != (phase == "success") || errors.Is(result, ErrBindingAckLost) != (phase == "ack-lost") {
 				t.Fatal("unexpected binding outcome", result)
+			}
+			if phase == "replace-directory" {
+				var replaced bool
+				must(t, db.Raw("SELECT id<>1 FROM library_directory WHERE name='资料'").Row().Scan(&replaced))
+				if !replaced || !errors.Is(result, ErrScope) {
+					t.Fatal("expected replacement to invalidate binding", result)
+				}
 			}
 			var job execution.TaskExecution
 			must(t, executions(db).Where("source_task_id=?", batch).First(&job).Error)

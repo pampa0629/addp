@@ -22,7 +22,6 @@ func publicationFixture(t *testing.T, ttl time.Duration) (*gorm.DB, publicationS
 		must(t, err)
 		must(t, db.Exec(string(raw)).Error)
 	}
-	must(t, db.Exec("INSERT INTO library_directory(tenant,library,name) VALUES(7,1,'资料')").Error)
 	a := startDocument(t, db, ttl, time.Minute)
 	r, err := a.ReserveDocument(t.Context(), db, 910)
 	must(t, err)

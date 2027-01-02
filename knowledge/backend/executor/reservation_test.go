@@ -27,7 +27,7 @@ func startDocument(t *testing.T, db *gorm.DB, ttl, validity time.Duration) *Atte
 	now, err := execution.DatabaseNow(db)
 	must(t, err)
 	g.ExpiresAt = now.Add(validity)
-	must(t, Bind(ctx, db, g))
+	must(t, Bind(ctx, db, g, [][]int64{{1}}))
 	a, err := ClaimNext(ctx, db, 7, "worker", ttl)
 	must(t, err)
 	if a == nil {

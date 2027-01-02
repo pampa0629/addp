@@ -79,7 +79,7 @@ func runHandoff(t *testing.T, stage string) {
 		item_states=jsonb_build_object(?::text,'pending') WHERE batch=?`, digest, key, key, id).Error)
 	p, err := Prepare(ctx, db, 7, raw)
 	must(t, err)
-	must(t, Bind(ctx, db, grant(p)))
+	must(t, Bind(ctx, db, grant(p), [][]int64{{1}}))
 	a, err := ClaimNext(ctx, db, 7, "test", time.Minute)
 	must(t, err)
 	if a == nil {
@@ -170,8 +170,8 @@ func runHandoff(t *testing.T, stage string) {
 		if stage == "stage-expired" {
 			stopAt = 10 // first lease check after the external write
 		}
-		if publishing && stage != "stage-no-directory" {
-			must(t, db.Exec("INSERT INTO library_directory(tenant,library,name) VALUES(7,1,'资料')").Error)
+		if stage == "stage-no-directory" {
+			must(t, db.Exec("DELETE FROM library_directory").Error)
 		}
 		probe(stage, stopAt)
 		if stage == "stage-no-directory" {

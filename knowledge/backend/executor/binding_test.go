@@ -91,6 +91,7 @@ func postgresDB(t *testing.T) *gorm.DB {
 	must(t, execution.EnsureStore(db))
 	must(t, db.Exec("INSERT INTO library(tenant,name,owner_membership) VALUES(7,'test',8)").Error)
 	must(t, db.Exec("INSERT INTO library_member VALUES(7,1,1,'editor')").Error)
+	must(t, db.Exec("INSERT INTO library_directory(tenant,library,name) VALUES(7,1,'资料')").Error)
 	return db
 }
 
@@ -157,21 +158,21 @@ func TestBatchTransactions(t *testing.T) {
 	g := grant(p)
 	bad := g
 	bad.Pending.Digest = strings.Repeat("0", 64)
-	if Bind(ctx, db, bad) == nil || Bind(actor(t.Context(), "32"), db, g) == nil {
+	if Bind(ctx, db, bad, [][]int64{{1}}) == nil || Bind(actor(t.Context(), "32"), db, g, [][]int64{{1}}) == nil {
 		t.Fatal("admitted wrong origin or scope")
 	}
 	bad = g
 	bad.ExpiresAt = time.Now().Add(-time.Minute)
-	if Bind(ctx, db, bad) == nil {
+	if Bind(ctx, db, bad, [][]int64{{1}}) == nil {
 		t.Fatal("admitted expired reference")
 	}
 	must(t, db.Exec("UPDATE library_member SET role='viewer'").Error)
-	if !errors.Is(Bind(ctx, db, g), ErrScope) {
+	if !errors.Is(Bind(ctx, db, g, [][]int64{{1}}), ErrScope) {
 		t.Fatal("admitted revoked editor")
 	}
 	must(t, db.Exec("UPDATE library_member SET role='editor'").Error)
-	must(t, Bind(ctx, db, g))
-	if Bind(ctx, db, g) == nil {
+	must(t, Bind(ctx, db, g, [][]int64{{1}}))
+	if Bind(ctx, db, g, [][]int64{{1}}) == nil {
 		t.Fatal("rebound grant")
 	}
 	if a, err := ClaimNext(ctx, db, 8, "worker", time.Minute); err != nil || a != nil {
@@ -301,7 +302,7 @@ func TestCancellationAndExpiry(t *testing.T) {
 	}
 	t.Run("cancel during claim", func(t *testing.T) {
 		p := create(t)
-		must(t, Bind(ctx, db, grant(p)))
+		must(t, Bind(ctx, db, grant(p), [][]int64{{1}}))
 		if CloseUnstarted(ctx, db, p) == nil {
 			t.Fatal("closed without cancellation")
 		}
@@ -331,7 +332,7 @@ func TestCancellationAndExpiry(t *testing.T) {
 		now, err := execution.DatabaseNow(db)
 		must(t, err)
 		g.ExpiresAt = now.Add(2 * time.Second)
-		must(t, Bind(ctx, db, g))
+		must(t, Bind(ctx, db, g, [][]int64{{1}}))
 		err = blockedClaim(t, db, p, func(tx *gorm.DB) {
 			must(t, tx.Exec("SELECT pg_sleep_until(?)", g.ExpiresAt).Error)
 		})
@@ -350,7 +351,7 @@ func TestQueueIgnoresNewlyLinkedDocument(t *testing.T) {
 		_, raw := seed(t, db, item)
 		p, err := Prepare(ctx, db, 7, raw)
 		must(t, err)
-		must(t, Bind(ctx, db, grant(p)))
+		must(t, Bind(ctx, db, grant(p), [][]int64{{1}}))
 		last = p
 	}
 	// A separate online request started linking the first document after binding.
@@ -366,5 +367,41 @@ func TestQueueIgnoresNewlyLinkedDocument(t *testing.T) {
 		if next, err := ClaimNext(ctx, db, 7, "worker", time.Minute); err != nil || next != nil {
 			t.Fatal("claimed an existing document", err)
 		}
+	}
+}
+
+func TestConfirmedDirectoryChains(t *testing.T) {
+	db := postgresDB(t)
+	p := Pending{Actor: Actor{Tenant: 7}, Library: 1}
+	must(t, db.Exec(`INSERT INTO library_directory(tenant,library,parent,name)
+		VALUES (7,1,1,'子目录'),(7,1,NULL,'其他')`).Error)
+	docs := []execution.KnowledgeDocument{
+		{RelativePath: "a.txt"}, {RelativePath: "资料/b.txt"},
+		{RelativePath: "资料/子目录/c.txt"}, {RelativePath: "资料/子目录/d.txt"},
+	}
+	chains := [][]int64{{}, {1}, {1, 2}, {1, 2}}
+	tx := db.Begin()
+	must(t, tx.Error)
+	defer tx.Rollback()
+	must(t, lockDirectories(tx, p, docs, chains))
+	// A concurrent rename or replacement must wait for binding to finish.
+	for _, id := range []int{1, 2} {
+		err := db.Exec("SELECT id FROM library_directory WHERE id=? FOR UPDATE NOWAIT", id).Error
+		var pg interface{ SQLState() string }
+		if !errors.As(err, &pg) || pg.SQLState() != "55P03" {
+			t.Fatal("confirmation did not lock a directory", id, err)
+		}
+	}
+	must(t, tx.Rollback().Error)
+	for _, wrong := range [][][]int64{
+		chains[1:], {{1}, {1}, {1, 2}, {1, 2}}, {{}, {1}, {1, 2}, {1, 3}}, {{}, {1}, {1, 2}, {1, 1}},
+	} {
+		if !errors.Is(lockDirectories(db, p, docs, wrong), ErrScope) {
+			t.Fatal("accepted inconsistent directory evidence")
+		}
+	}
+	must(t, db.Exec("UPDATE library_directory SET parent=3 WHERE id=2").Error)
+	if !errors.Is(lockDirectories(db, p, docs, chains), ErrScope) {
+		t.Fatal("accepted a moved child directory")
 	}
 }

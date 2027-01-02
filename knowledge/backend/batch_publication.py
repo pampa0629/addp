@@ -29,8 +29,8 @@ class Publication:
         record = claim.record
         plan = record.plan
         directories = await BatchStore(db, record.tenant, record.library).resolve_directories(plan)
-        parts = next(entry.path_parts for entry in plan.entries if entry.item == item)
-        self.directory = [directories[parts[:n]] for n in range(1, len(parts))]
+        entry = next(entry for entry in plan.entries if entry.item == item)
+        self.directory = entry.directory_chain(directories)
 
     async def commit(self, db, claim: BatchClaim, delivery: Delivery, parts, binding):
         if self.directory is None or delivery.receipt is None:

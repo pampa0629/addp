@@ -22,7 +22,6 @@ func plannedFixture(t *testing.T, size int) (*gorm.DB, string, []byte, string) {
 	raw, err := os.ReadFile("../migrations/000008_index_delivery.sql")
 	must(t, err)
 	must(t, db.Exec(string(raw)).Error)
-	must(t, db.Exec("INSERT INTO library_directory(tenant,library,name) VALUES(7,1,'资料')").Error)
 	id, _ := seed(t, db, 910)
 	config, _, _ := manifest(id, 910)
 	config.Entries = nil
@@ -57,7 +56,11 @@ func runnerFixture(t *testing.T, size int) (*gorm.DB, Pending, string) {
 	ctx := actor(t.Context(), "31")
 	p, err := Prepare(ctx, db, 7, raw)
 	must(t, err)
-	must(t, Bind(ctx, db, grant(p)))
+	directories := make([][]int64, size)
+	for i := range directories {
+		directories[i] = []int64{1}
+	}
+	must(t, Bind(ctx, db, grant(p), directories))
 	return db, p, schema
 }
 
