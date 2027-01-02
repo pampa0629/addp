@@ -93,6 +93,27 @@ class Settings:
         )
 
 
+def configured_reader(config):
+    binary = Path(config.reader)
+    if (
+        not binary.is_absolute()
+        or not binary.is_file()
+        or not os.access(binary, os.X_OK)
+        or not 1 <= config.port <= 65535
+    ):
+        raise RuntimeError("missing PDF reader")
+    return partial(
+        read_pdf,
+        [str(binary)],
+        str(binary.parent),
+        {
+            "ADDP_DOCREADER_ADDRESS": f"127.0.0.1:{config.port}",
+            "GRPC_TLS_ENABLED": "false",
+            "GRPC_AUTH_TOKEN": os.getenv("GRPC_AUTH_TOKEN", ""),
+        },
+    )
+
+
 @asynccontextmanager
 async def lifespan(app):
     config = Settings.load()
@@ -116,24 +137,7 @@ async def lifespan(app):
     else:
         app.state.source_reader = UnavailableSourceReader()
     if config.manager_url or config.source_url:
-        binary = Path(config.reader)
-        if (
-            not binary.is_absolute()
-            or not binary.is_file()
-            or not os.access(binary, os.X_OK)
-            or not 1 <= config.port <= 65535
-        ):
-            raise RuntimeError("missing PDF reader")
-        app.state.parser = partial(
-            read_pdf,
-            [str(binary)],
-            str(binary.parent),
-            {
-                "ADDP_DOCREADER_ADDRESS": f"127.0.0.1:{config.port}",
-                "GRPC_TLS_ENABLED": "false",
-                "GRPC_AUTH_TOKEN": os.getenv("GRPC_AUTH_TOKEN", ""),
-            },
-        )
+        app.state.parser = configured_reader(config)
     async with AsyncExitStack() as stack:
         app.state.index = SearchIndex(config.search_url, config.search_key, config.dimensions)
         await stack.enter_async_context(app.state.index.client)
