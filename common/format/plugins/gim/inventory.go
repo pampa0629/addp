@@ -95,9 +95,14 @@ var (
 	errInventory       = errors.New("invalid GIM inventory")
 )
 
+type InventoryResult struct {
+	Rows    []map[string]any
+	Strings *StringLibrary
+}
+
 // Inventory returns allowlisted family fields and validated project details.
 // The ID is local to a source version, not an independent item or grant.
-func Inventory(ctx context.Context, host *models.Engine, input io.Reader, towers, wires int64) ([]map[string]any, error) {
+func Inventory(ctx context.Context, host *models.Engine, input io.Reader, towers, wires int64) (*InventoryResult, error) {
 	result, _, err := invoke(ctx, host, input, InventoryOperator)
 	if err != nil {
 		return nil, err
@@ -143,7 +148,11 @@ func Inventory(ctx context.Context, host *models.Engine, input io.Reader, towers
 			return nil, err
 		}
 	}
-	return rows, nil
+	library, err := stringLibrary(result["gim_strings"], rows)
+	if err != nil {
+		return nil, err
+	}
+	return &InventoryResult{Rows: rows, Strings: library}, nil
 }
 
 // ObjectDetail is transient content bound to one verified source. Paths are
@@ -164,10 +173,13 @@ type ObjectDetail struct {
 
 // WireAttachment keeps instance placement and template evidence separate.
 type WireAttachment struct {
-	Name     string       `json:"name"`
-	Anchor   *LocalPoint  `json:"anchor_mm"`
-	Template *LocalPoint  `json:"template_mm,omitempty"`
-	Tips     []LocalPoint `json:"tips_mm"`
+	Coincident []string     `json:"coincident,omitempty"`
+	Assembly   string       `json:"assembly,omitempty"`
+	Basis      Placement    `json:"basis,omitempty"`
+	Name       string       `json:"name"`
+	Anchor     *LocalPoint  `json:"anchor_mm"`
+	Template   *LocalPoint  `json:"template_mm,omitempty"`
+	Tips       []LocalPoint `json:"tips_mm"`
 }
 
 type LocalPoint [3]int
@@ -189,6 +201,16 @@ func validAttachments(d ObjectDetail) bool {
 	for _, end := range d.Attachments {
 		if !mountPattern.MatchString(end.Name) || end.Anchor == nil || len(end.Tips) < 1 || len(end.Tips) > 8 {
 			return false
+		}
+		if len(end.Coincident) > 0 {
+			if len(end.Coincident) > 8 || end.Template == nil || *end.Template == *end.Anchor {
+				return false
+			}
+			for i, name := range end.Coincident {
+				if !mountPattern.MatchString(name) || name == end.Name || i > 0 && end.Coincident[i-1] >= name {
+					return false
+				}
+			}
 		}
 		for i, tip := range end.Tips {
 			if slices.Contains(end.Tips[:i], tip) {

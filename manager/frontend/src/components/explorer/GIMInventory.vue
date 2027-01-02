@@ -15,7 +15,7 @@
     </header>
     <el-alert v-if="summary.missing_child_count" type="warning" :closable="false"
       :title="t('manager.gim.missing', { count: summary.missing_child_count })" />
-    <GIMObject v-if="selected" :from-line="line" :key="selected.id" :row="selected" :rows="rows" @open="open" @back="selected = null" />
+    <GIMObject v-if="selected" :library="data.gim_strings" :from-line="line" :key="selected.id" :row="selected" :rows="rows" @open="open" @back="selected = null" />
     <div v-if="!selected && (scope || available)" class="controls">
       <el-radio-group v-if="available" v-model="line" size="small" :aria-label="t('manager.gim.view')">
         <el-radio-button :value="false">{{ t('manager.gim.inventory') }}</el-radio-button>

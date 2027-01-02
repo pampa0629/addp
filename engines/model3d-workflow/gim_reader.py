@@ -176,12 +176,14 @@ def _line_paths(nodes, first):
     return paths
 
 
+_UNIT = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
+
+
 def _template(files, group, device):
     # Only the direct, identity-transform, equal-foot configuration is supported.
-    unit = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
     if tuple(map(float, group.get("MODLEG", "").split(","))) != (0, 0, 0, 0):
         return None
-    if tuple(map(float, device["TRANSFORMMATRIX"].split(","))) != unit:
+    if tuple(map(float, device["TRANSFORMMATRIX"].split(","))) != _UNIT:
         return None
     target = _reference("dev", device["OBJECTMODELPOINTER"], ".dev")
     for directory, suffix in (("phm", ".phm"), ("mod", ".mod")):
@@ -190,7 +192,7 @@ def _template(files, group, device):
         obj = _fields(files[target])
         if directory == "phm" and obj.get("DEVICETYPE") != "TOWER":
             return None
-        if obj["SOLIDMODELS.NUM"] != "1" or tuple(map(float, obj["TRANSFORMMATRIX0"].split(","))) != unit:
+        if obj["SOLIDMODELS.NUM"] != "1" or tuple(map(float, obj["TRANSFORMMATRIX0"].split(","))) != _UNIT:
             return None
         target = _reference(directory, obj["SOLIDMODEL0"], suffix)
     return target
@@ -272,10 +274,15 @@ def _tower_parts(raw, height):
         except (ValueError, OverflowError):
             pos = None
         mounts[tag] = pos if tag not in mounts and pos and max(map(abs, pos)) <= 500000 else None
-    return rods, mounts
+    # Exact matches in this one template are evidence only, not remappings.
+    colocated = {}
+    for name, point in mounts.items():
+        if point and re.fullmatch(r"[\w+()-]{1,32}", name):
+            colocated.setdefault(point, []).append(name)
+    return rods, mounts, colocated
 
 
-def _translation_mm(text):
+def _pose(text):
     """Last row of a rigid instance matrix. Its translation is in metres."""
     try:
         m = tuple(map(float, text.split(",")))
@@ -291,7 +298,119 @@ def _translation_mm(text):
         for j, b in enumerate(axes[:i + 1]):
             if abs(sum(x * y for x, y in zip(a, b)) - int(i == j)) > 1e-5:
                 return None
-    return tuple(round(x * 1000) for x in m[12:15])
+    return [x for axis in axes for x in axis] + [x * 1000 for x in m[12:15]]
+
+
+def _translation_mm(text):
+    pose = _pose(text)
+    return tuple(round(x) for x in pose[9:]) if pose else None
+
+
+def _indexed_mesh(raw):
+    """Only binary STL vertex data. Do not forward headers, attributes or normals."""
+    if not raw or len(raw) < 84:
+        return None
+    count = struct.unpack_from("<I", raw, 80)[0]
+    if not 0 < count <= 65536 or len(raw) != 84 + 50 * count:
+        return None
+    vertices, points, indices = {}, bytearray(), bytearray()
+    for i in range(count):
+        for offset in (12, 24, 36):
+            xyz = struct.unpack_from("<3f", raw, 84 + i * 50 + offset)
+            if xyz not in vertices:
+                if len(vertices) >= 65536 or not all(abs(x) <= 100000 for x in xyz):
+                    return None
+                vertices[xyz] = len(vertices)
+                points.extend(struct.pack("<3f", *xyz))
+            indices.extend(struct.pack("<H", vertices[xyz]))
+    if len(vertices) < 3:
+        return None
+    return {"xyz": base64.b64encode(points).decode("ascii"),
+            "indices": base64.b64encode(indices).decode("ascii")}
+
+
+def _solid_fields(raw):
+    if not raw or len(raw) > 65536:
+        return {}
+    fields = {}
+    for line in raw.decode("utf-8-sig").splitlines():
+        key, _, value = line.partition("=")
+        key = key.strip().upper()
+        if key in {"DEVICETYPE", "SOLIDMODELS.NUM"} or re.fullmatch(r"(SOLIDMODEL|TRANSFORMMATRIX)[0-9]+", key):
+            if key in fields or len(value) > 512:
+                return {}
+            fields[key] = value.strip()
+    return fields
+
+
+def _string_library(files, requests):
+    """A fixed STRING -> device -> PHM -> STL chain, scoped to verified wire ends."""
+    meshes, assemblies, cache = {}, {}, {}
+    budget = 196608
+    fields = {}
+
+    def model(key):
+        if key not in fields:
+            fields[key] = _solid_fields(files.get(key))
+        return fields[key]
+
+    def build(key):
+        nonlocal budget
+        source = model(key)
+        if source.get("DEVICETYPE") != "STRING":
+            return None
+        count = int(source["SOLIDMODELS.NUM"])
+        if not 1 <= count <= 128 or len(source) != 2 + 2 * count:
+            return None
+        parts, triangles = [], 0
+        for i in range(count):
+            item = model(_reference("dev", source[f"SOLIDMODEL{i}"], ".dev"))
+            if item.get("DEVICETYPE") not in {"INSULATOR", "FITTINGS"} or len(item) != 4:
+                return None
+            physical = model(_reference("phm", item["SOLIDMODEL0"], ".phm"))
+            # Non-identity nested transforms require a separate profile.
+            for node in (item, physical):
+                if node.get("SOLIDMODELS.NUM") != "1" or tuple(map(float, node["TRANSFORMMATRIX0"].split(","))) != _UNIT:
+                    return None
+            if len(physical) != 3:
+                return None
+            name = _reference("mod", physical["SOLIDMODEL0"], ".stl")
+            if not name or name not in files:
+                return None
+            mesh = _object_id(name)
+            n = (len(files[name]) - 84) // 50
+            triangles += n
+            if triangles > 262144:
+                return None
+            if mesh not in cache:
+                if len(cache) >= 128 or n > budget:
+                    return None
+                budget -= max(n, 0)
+                cache[mesh] = _indexed_mesh(files[name])
+            pose = _pose(source[f"TRANSFORMMATRIX{i}"])
+            if not cache[mesh] or not pose:
+                return None
+            parts.append({"kind": item["DEVICETYPE"].lower(), "mesh": mesh, "pose": pose})
+        return parts
+
+    for key, instances in sorted(requests.items()):
+        if len(assemblies) >= 32:
+            break
+        try:
+            parts = build(key)
+        except (KeyError, ValueError, OverflowError):
+            continue
+        if not parts:
+            continue
+        identifier = _object_id(key)
+        assemblies[identifier] = parts
+        for part in parts:
+            meshes[part["mesh"]] = cache[part["mesh"]]
+        for end, pose in instances:
+            end["assembly"] = identifier
+            end["basis"] = pose[:9]
+    if assemblies:
+        return {"meshes": meshes, "assemblies": assemblies}
 
 
 def _attachments(wire, refs, slots, templates):
@@ -311,9 +430,14 @@ def _attachments(wire, refs, slots, templates):
         if None in tips or len(set(tips)) != count:
             return None
         end = {"name": label, "anchor_mm": anchor, "tips_mm": tips}
-        template = templates.get(tower, {}).get(label)
-        if template:
-            end["template_mm"] = template
+        if tower in templates:
+            mounts, colocated = templates[tower]
+            template = mounts.get(label)
+            if template:
+                end["template_mm"] = template
+                names = colocated.get(anchor)
+                if anchor != template and names and len(names) <= 8:
+                    end["coincident"] = sorted(names)
         result.append(end)
     return result
 
@@ -340,10 +464,10 @@ def _local_offsets(points):
     return {key: value for key, value in offsets.items() if counts[value] == 1}
 
 
-def _details(nodes, first, seen, families, files, towers, wires):
+def _details(nodes, first, seen, families, files, towers, wires, requests):
     paths = _line_paths(nodes, first)
     parents = {}
-    anchors, strings, string_counts, slots = {}, {}, {}, {}
+    anchors, strings, string_counts, slots, instances = {}, {}, {}, {}, {}
     fields = {k: _fields(files[k]) for k in seen if nodes[k][0] == "F4SYSTEM" or k in towers or k in wires}
     for group in seen:
         if nodes[group][0] != "F4SYSTEM":
@@ -370,7 +494,12 @@ def _details(nodes, first, seen, families, files, towers, wires):
                             or not re.fullmatch(r"[\w+()-]{1,32}", label)):
                         slots[child] = None
                     else:
-                        anchor = _translation_mm(_fields(files[child]).get("TRANSFORMMATRIX", ""))
+                        device = _fields(files[child])
+                        pose = _pose(device.get("TRANSFORMMATRIX", ""))
+                        target = _reference("dev", device.get("OBJECTMODELPOINTER"), ".dev")
+                        if pose and target:
+                            instances[child] = (target, pose)
+                        anchor = tuple(round(x) for x in pose[9:]) if pose else None
                         slots[child] = (next(iter(devices)), label, anchor) if anchor else None
 
     details, cache, locations, templates = {}, {}, {}, {}
@@ -416,11 +545,11 @@ def _details(nodes, first, seen, families, files, towers, wires):
                     work -= len(files[name])
                     cache[key] = _tower_parts(files[name], height)
                 if cache[key]:
-                    parts, mounts = cache[key]
+                    parts, mounts, colocated = cache[key]
                     count = sum(len(p) for p in parts.values()) // 6
                     if count <= remaining:
                         detail["parts"] = parts
-                        templates[obj] = mounts
+                        templates[obj] = mounts, colocated
                         remaining -= count
             except (KeyError, ValueError, OverflowError):
                 # A missing or unsupported template never substitutes a different height.
@@ -449,6 +578,10 @@ def _details(nodes, first, seen, families, files, towers, wires):
                 attachments = _attachments(fields[obj], refs, slots, templates)
                 if attachments:
                     detail["attachments"] = attachments
+                    for ref, end in zip(refs, attachments):
+                        if ref in instances:
+                            key, pose = instances[ref]
+                            requests.setdefault(key, []).append((end, pose))
     offsets = _local_offsets(locations)
     if len(offsets) >= 2:
         for obj, offset in offsets.items():
@@ -499,8 +632,13 @@ def _summary(nodes, families, inventory, resources):
             if entity == "F4SYSTEM" and tag.startswith("TOWER") and nodes[child][0] == "TOWER_DEVICE":
                 towers.add(child)
     if inventory:
-        return {"inventory": _inventory(nodes, families, towers, wires),
-                "details": _details(nodes, first, seen, families, resources, towers, wires)}
+        requests = {}
+        result = {"inventory": _inventory(nodes, families, towers, wires),
+                  "details": _details(nodes, first, seen, families, resources, towers, wires, requests)}
+        library = _string_library(resources, requests)
+        if library:
+            result["gim_strings"] = library
+        return result
     return dict(node_count=len(seen), edge_count=edges, missing_child_count=missing,
                 tower_count=len(towers), wire_count=len(wires))
 
@@ -528,7 +666,7 @@ def inspect(data, inventory=False):
             family = inventory and key.startswith("cbm/") and key.endswith(".fam")
             resource = inventory and ((key.startswith("dev/") and key.endswith(".dev")) or
                                       (key.startswith("phm/") and key.endswith(".phm")) or
-                                      (key.startswith("mod/") and key.endswith(".mod")))
+                                      (key.startswith("mod/") and key.endswith((".mod", ".stl"))))
             if cbm or family:
                 _budget(entry.size <= 65536)
             actual = 0

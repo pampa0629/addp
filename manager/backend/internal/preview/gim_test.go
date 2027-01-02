@@ -39,7 +39,19 @@ func TestGIMInventoryRequiresExactCurrentRead(t *testing.T) {
 			if json.NewDecoder(r.Body).Decode(&payload) != nil || payload.BinaryPayload == nil || string(payload.BinaryPayload.Data) != "fixture" || payload.BinaryPayload.Name != "" || len(payload.Params) != 0 {
 				t.Error("invalid inventory input")
 			}
-			fmt.Fprint(w, `{"status":"success","result":{"outcome":"matched","inventory":[{"id":"0000000000000001","kind":"tower","values":["N27","36","42"]}]}}`)
+			fmt.Fprint(w, `{"status":"success","result":{"outcome":"matched","inventory":[
+                {"id":"0000000000000001","kind":"tower","values":["N27","36","42"]},
+                {"id":"0000000000000002","kind":"wire","values":["B","",""]}],
+                "details":{"0000000000000001":{"paths":[]},"0000000000000002":{
+                  "paths":[],"ends":["0000000000000001","0000000000000001"],"attachments":[
+                    {"name":"a","anchor_mm":[0,0,100],"tips_mm":[[0,0,20]],
+                     "assembly":"0000000000000003","basis":[1,0,0,0,1,0,0,0,1]},
+                    {"name":"b","anchor_mm":[10,0,100],"tips_mm":[[10,0,20]]}
+                  ]}},
+                "gim_strings":{
+                  "assemblies":{"0000000000000003":[{"kind":"insulator","mesh":"0000000000000004","pose":[1,0,0,0,1,0,0,0,1,0,0,0]}]},
+                  "meshes":{"0000000000000004":{"xyz":"AAAAAAAAAAAAAAAAAACgQQAAAAAAAAAAAAAAAAAAoEEAAAAA","indices":"AAABAAIA"}}
+                }}}`)
 		default:
 			t.Error(r.URL.Path)
 			w.WriteHeader(404)
@@ -61,7 +73,7 @@ func TestGIMInventoryRequiresExactCurrentRead(t *testing.T) {
 	tenant := uint(7)
 	version := fmt.Sprintf("%x", sha256.Sum256(p.content))
 	var summary map[string]any
-	if err := json.Unmarshal([]byte(`{"envelope":"GIMPKGT","project_kind":"line","expanded_bytes":128,"file_count":5,"cbm_count":4,"node_count":4,"edge_count":3,"missing_child_count":0,"tower_count":1,"wire_count":0}`), &summary); err != nil {
+	if err := json.Unmarshal([]byte(`{"envelope":"GIMPKGT","project_kind":"line","expanded_bytes":128,"file_count":5,"cbm_count":4,"node_count":4,"edge_count":3,"missing_child_count":0,"tower_count":1,"wire_count":1}`), &summary); err != nil {
 		t.Fatal(err)
 	}
 	summary["source_sha256"] = version
@@ -89,8 +101,11 @@ func TestGIMInventoryRequiresExactCurrentRead(t *testing.T) {
 			return
 		}
 		data := got.Data.(*models.TablePreview)
-		if got.PreviewType != "model_3d" || data.PreviewKind != "gim_inventory" || data.ItemMeta == nil || len(data.Rows) != 1 || data.Rows[0]["label"] != "N27" {
-			t.Fatalf("invalid result %+v", got)
+		if got.PreviewType != "model_3d" || data.PreviewKind != "gim_inventory" || data.ItemMeta == nil || len(data.Rows) != 2 || data.Rows[0]["label"] != "N27" {
+			t.Fatal("invalid inventory")
+		}
+		if data.GIMStrings == nil || len(data.GIMStrings.Assemblies) != 1 || len(data.GIMStrings.Meshes) != 1 {
+			t.Fatal("missing string model")
 		}
 	}
 	run(ErrSourceAuthorizationRequired, false, 0)

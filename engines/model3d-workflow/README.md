@@ -8,6 +8,8 @@
 
 成功响应的 `result.outcome` 为 `matched`、`not_matched`、`unsupported` 或 `limit_exceeded`。匹配时，摘要算子返回 `result.summary`，清册算子返回 `result.inventory`。清册按工程引用去重，每条返回版本内 ID、种类和三个固定字段。`result.details` 按相同 ID 关联线路段和耐张段索引、原始塔号、经坐标和挂串共同验证的端点或杆塔模板中心线。杆塔可选的 `offset_dm` 仅含局部东、北和相对高度三个分米整数，不含地理原点。对应的 `axis_mdeg` 给出局部纵轴的角度。线记录可带 `attachments`，按模型端点次序列出挂串位置、同名模板挂点和逐根分裂子线的端点，以塔位局部毫米表示。保留原始 `k_value`，不计算弧垂。中心线按塔身、塔腿、塔脚分组，每六个整数表示一根杆件的两端 XYZ 毫米坐标。缺少有效几何时省略整组模型。执行历史不保留清册和详情。进程不可用或超时分别返回 HTTP 503 或 504。系统依赖支持 7z 的 libarchive 和 Python 绑定 libarchive-c，缺少依赖时不公布这三个算子。已有宿主在 System 更新后需以原有 `addp-model3d` 身份重新注册，才能进入格式能力清单。
 
+`gim_inventory` 可在 `result.gim_strings` 中返回同次清册共享的挂串模型。线端的 `assembly` 引用 `assemblies`，`basis` 给出实例三个局部轴的九个分量，平移取 `anchor_mm`。装配中的部件按源序号排列，含 `kind`（`insulator` 或 `fittings`）、`mesh` 和 `pose`（九个轴分量及毫米平移 XYZ）。`meshes` 中的 `xyz` 为小端 float32 毫米顶点，`indices` 为小端 uint16 三角形索引，两者均用 Base64 编码。只返回网格数据，不返回 STL 头、文件名和外部地址。详见 [GIM 读取范围与预算](../../docs/spec/builtin-formats/三维模型与场景.md#gim)。
+
 ## 倾斜摄影重建
 
 `photogrammetry_reconstruct` 是首期单塔体照片闭环。输入为一个照片目录，目录成员使用 `jpg`、`jpeg` 或 `png`，输出为新建的自包含 GLB。算子沿用 workflow access plan 的目录读取和文件新建授权，不能覆盖已有结果。当前输出使用局部坐标和逐顶点颜色，先完成 COLMAP CPU 稀疏重建、OpenMVS 稠密点云、网格清理和颜色回填，再由现有 `glb_to_html` 算子导出离线网页。没有 GCP、RTK 或已核验的尺度控制点时，结果不宣称测量级地理配准。
