@@ -24,6 +24,7 @@ import (
 	metaRepo "github.com/addp/meta/internal/repository"
 	"github.com/addp/meta/internal/scanresource"
 	"github.com/addp/meta/internal/scanruntime"
+	"gorm.io/gorm"
 )
 
 type gimScanSource struct{ fileFactsScanProvider }
@@ -61,31 +62,7 @@ func TestGIMScanToExactRead(t *testing.T) {
 	}()
 	var unmatched, untrusted atomic.Bool
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/api/v1/system/runtime/engine-descriptors":
-			fmt.Fprintf(w, `{"page":1,"page_size":100,"total":1,"data":[{"id":9,"managed_model3d":%t,"is_builtin":true,"engine_type":"model3d_workflow","connection_status":"online","lifecycle_state":"active","runtime_endpoint":{"host":"127.0.0.1","port":%d,"protocol":"http"},"capabilities":{"schema_version":"engine.capabilities/v1","engine_type":"model3d_workflow","engine_family":"workflow","compute":{"workflow":{"supported":true,"runtime_api":"addp.workflow/v1","dynamic_operators":true}}}}]}`, !untrusted.Load(), r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr).Port)
-		case "/api/operators":
-			fmt.Fprint(w, `{"operators":[{"name":"gim_probe","engine_type":"model3d_workflow","execution_modes":["direct"],"effects":["read"]},{"name":"gim_inspect","engine_type":"model3d_workflow","execution_modes":["direct"],"effects":["read"]}]}`)
-		case "/api/operators/gim_probe/invoke":
-			calls.Add(1)
-			if unmatched.Load() {
-				fmt.Fprint(w, `{"status":"success","result":{"outcome":"not_matched"}}`)
-				return
-			}
-			fmt.Fprint(w, `{"status":"success","result":{"outcome":"matched"}}`)
-		case "/api/operators/gim_inspect/invoke":
-			calls.Add(1)
-			fmt.Fprint(w, `{"status":"success","result":{"outcome":"matched","summary":{"envelope":"GIMPKGT","project_kind":"line","expanded_bytes":128,"file_count":5,"cbm_count":4,"node_count":4,"edge_count":3,"missing_child_count":0,"tower_count":1,"wire_count":0}}}`)
-		default:
-			t.Errorf("unexpected endpoint %s", r.URL.Path)
-			w.WriteHeader(404)
-		}
-	}))
-	defer server.Close()
-	rt := scanruntime.NewRuntimes(db, slog.New(slog.NewTextHandler(io.Discard, nil)), metaRepo.NewScanRepository(db), nil)
-	rt.SetContainerInspector(NewWorkflowContainerInspector(NewEngineService(db, client.NewSystemServiceClient(server.URL, gimScanToken{}, server.Client()))))
+	rt := gimScanRuntime(t, db, &unmatched, &untrusted, &calls)
 	ctx := scanresource.WithCollectionReadCheck(t.Context(), func(context.Context, *commonModels.Engine) error { return nil })
 	ctx = scanresource.WithMetadataRefreshScope(ctx, &authorization.MetadataRefreshScope{Query: authorization.MetadataRefreshQuery{Kind: "node"}, Ranges: []authorization.MetadataRefreshRange{{Node: &authorization.SourceNodeScope{Target: plugin.FileDirectoryPath(71, "models"), Recursive: true}}}})
 	scan := func(ctx context.Context, depth string) error {
@@ -161,4 +138,110 @@ func TestGIMScanToExactRead(t *testing.T) {
 		t.Fatalf("stale GIM %+v", rejected)
 	}
 	prove(false)
+}
+
+func gimScanRuntime(t *testing.T, db *gorm.DB, unmatched, untrusted *atomic.Bool, calls *atomic.Int32) *scanruntime.Runtimes {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/system/runtime/engine-descriptors":
+			fmt.Fprintf(w, `{"page":1,"page_size":100,"total":1,"data":[{"id":9,"managed_model3d":%t,"is_builtin":true,"engine_type":"model3d_workflow","connection_status":"online","lifecycle_state":"active","runtime_endpoint":{"host":"127.0.0.1","port":%d,"protocol":"http"},"capabilities":{"schema_version":"engine.capabilities/v1","engine_type":"model3d_workflow","engine_family":"workflow","compute":{"workflow":{"supported":true,"runtime_api":"addp.workflow/v1","dynamic_operators":true}}}}]}`, !untrusted.Load(), r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr).Port)
+		case "/api/operators":
+			fmt.Fprint(w, `{"operators":[{"name":"gim_probe","engine_type":"model3d_workflow","execution_modes":["direct"],"effects":["read"]},{"name":"gim_inspect","engine_type":"model3d_workflow","execution_modes":["direct"],"effects":["read"]}]}`)
+		case "/api/operators/gim_probe/invoke":
+			calls.Add(1)
+			if unmatched.Load() {
+				fmt.Fprint(w, `{"status":"success","result":{"outcome":"not_matched"}}`)
+				return
+			}
+			fmt.Fprint(w, `{"status":"success","result":{"outcome":"matched"}}`)
+		case "/api/operators/gim_inspect/invoke":
+			calls.Add(1)
+			fmt.Fprint(w, `{"status":"success","result":{"outcome":"matched","summary":{"envelope":"GIMPKGT","project_kind":"line","expanded_bytes":128,"file_count":5,"cbm_count":4,"node_count":4,"edge_count":3,"missing_child_count":0,"tower_count":1,"wire_count":0}}}`)
+		default:
+			t.Errorf("unexpected endpoint %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	t.Cleanup(server.Close)
+	rt := scanruntime.NewRuntimes(db, slog.New(slog.NewTextHandler(io.Discard, nil)), metaRepo.NewScanRepository(db), nil)
+	rt.SetContainerInspector(NewWorkflowContainerInspector(NewEngineService(db, client.NewSystemServiceClient(server.URL, gimScanToken{}, server.Client()))))
+	return rt
+}
+
+func TestGIMMinIOObjectScan(t *testing.T) {
+	db := metatest.OpenMetadataDB(t)
+	tenant := uint(7)
+	const name = "assets/models/grid.GIM"
+	provider := &wholeFactsProvider{kind: "minio", id: 71, object: true, files: map[string][]byte{name: []byte("fixture")}}
+	previous, err := plugin.Get("minio")
+	plugin.Register(provider)
+	t.Cleanup(func() {
+		plugin.Unregister("minio")
+		if err == nil {
+			plugin.Register(previous)
+		}
+	})
+	engine := &commonModels.Engine{ID: 71, TenantID: &tenant, EngineType: "minio"}
+	var unmatched, untrusted atomic.Bool
+	var calls atomic.Int32
+	rt := gimScanRuntime(t, db, &unmatched, &untrusted, &calls)
+	ctx := scanresource.WithCollectionReadCheck(t.Context(), func(context.Context, *commonModels.Engine) error { return nil })
+	ctx = scanresource.WithMetadataRefreshScope(ctx, &authorization.MetadataRefreshScope{Query: authorization.MetadataRefreshQuery{Kind: "node"}, Ranges: []authorization.MetadataRefreshRange{{Node: &authorization.SourceNodeScope{Target: plugin.ObjectDirectoryPath(71, "assets", "models"), Recursive: true}}}})
+	scan := func(ctx context.Context, depth string, force bool) error {
+		_, err := rt.ObjectCatalog.ScanPaths(ctx, engine, tenant, []string{name}, nil, depth, force, nil)
+		return err
+	}
+	item := func() models.MetaItem {
+		t.Helper()
+		var got models.MetaItem
+		if err := db.Where("engine_id=? AND tenant_id=? AND full_name=?", 71, tenant, name).First(&got).Error; err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if err := scan(ctx, "basic", true); err != nil {
+		t.Fatal(err)
+	}
+	initial := item()
+	if initial.ItemType != "object" || jsonmap.String(initial.Attributes, "item", "format") != "gim" || gim.ValidFacts(initial.Attributes) || provider.reads != 0 {
+		t.Fatal("invalid basic candidate")
+	}
+	if err := scan(t.Context(), "deep", true); err == nil || provider.reads != 0 {
+		t.Fatalf("unscoped scan err=%v reads=%d", err, provider.reads)
+	}
+	if err := scan(ctx, "deep", false); err != nil {
+		t.Fatal(err)
+	}
+	deep := item()
+	if deep.ID != initial.ID || deep.ScannedDepth != "deep" || !gim.ValidFacts(deep.Attributes) || jsonmap.String(deep.Attributes, "storage", "engine_type") != "minio" || jsonmap.String(deep.Attributes, "storage", "physical_path") != name || jsonmap.String(deep.Attributes, "storage", "content_hash") != fmt.Sprintf("%x", sha256.Sum256(provider.files[name])) || provider.reads != 1 || calls.Load() != 2 {
+		t.Fatalf("invalid object scan: depth=%s reads=%d calls=%d valid=%t", deep.ScannedDepth, provider.reads, calls.Load(), gim.ValidFacts(deep.Attributes))
+	}
+	if err := scan(ctx, "deep", false); err != nil || provider.reads != 1 || calls.Load() != 2 {
+		t.Fatalf("unchanged confirmed object should not be reopened: %v", err)
+	}
+	// Earlier MinIO scans could mark an object deep without inspecting GIM.
+	delete(deep.Attributes, "format_info")
+	if err := db.Model(&deep).Update("attributes", deep.Attributes).Error; err != nil {
+		t.Fatal(err)
+	}
+	if gim.ValidFacts(item().Attributes) {
+		t.Fatal("legacy object retained a summary")
+	}
+	if err := scan(ctx, "deep", false); err != nil {
+		t.Fatal(err)
+	}
+	if repaired := item(); repaired.ID != deep.ID || !gim.ValidFacts(repaired.Attributes) || provider.reads != 2 || calls.Load() != 4 {
+		t.Fatalf("unchanged legacy object skipped: reads=%d calls=%d", provider.reads, calls.Load())
+	}
+	unmatched.Store(true)
+	provider.files[name] = []byte("invalid")
+	if err := scan(ctx, "deep", true); err != nil {
+		t.Fatal(err)
+	}
+	rejected := item()
+	if rejected.ID != initial.ID || jsonmap.String(rejected.Attributes, "item", "format") != "unknown" || len(jsonmap.Section(rejected.Attributes, "format_info.gim")) != 0 || calls.Load() != 5 {
+		t.Fatal("invalid content retained GIM facts")
+	}
 }

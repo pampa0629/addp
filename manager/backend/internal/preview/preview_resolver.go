@@ -1439,7 +1439,8 @@ func (req *PreviewResolverRequest) requiresMinIOObjectCheck() bool {
 		return false
 	}
 	attrs := req.MetadataAttributes()
-	return req.IsMinIOSingleParquet() || formatNameFromMetaAttributes(attrs) == string(format.FormatGeoJSON)
+	name := formatNameFromMetaAttributes(attrs)
+	return req.IsMinIOSingleParquet() || name == string(format.FormatGeoJSON) || name == string(format.FormatGIM)
 }
 
 func (req *PreviewResolverRequest) IsMinIOSingleParquet() bool {

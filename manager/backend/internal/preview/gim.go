@@ -3,7 +3,6 @@ package preview
 import (
 	"bytes"
 	"context"
-	"reflect"
 	"time"
 
 	"github.com/addp/common/engine/plugin"
@@ -19,16 +18,17 @@ func (r *PreviewResolver) previewGIM(ctx context.Context, req *PreviewResolverRe
 	item := req.MetaItem
 	target := source.ProviderPath
 	if req.CheckModelInventoryRead == nil || req.TenantID == nil || *req.TenantID == 0 || req.Engine.TenantID == nil ||
-		*req.Engine.TenantID != *req.TenantID || req.Engine.EngineType != "nfs" || req.Engine.Version <= 0 ||
+		*req.Engine.TenantID != *req.TenantID || req.Engine.Version <= 0 ||
 		req.Locator.EngineID != req.Engine.ID || item == nil || item.ID == 0 || item.TenantID != *req.TenantID ||
-		item.EngineID != req.Engine.ID || item.ItemType != "file" || item.FullName != req.ItemFullName || source.PhysicalPath != item.FullName ||
-		!reflect.DeepEqual(target, plugin.FileItemPath(req.Engine.ID, item.FullName)) ||
+		item.EngineID != req.Engine.ID || item.ItemType != req.ItemType || item.FullName != req.ItemFullName || source.PhysicalPath != item.FullName ||
+		!gim.MatchesSource(req.Engine.ID, req.Engine.EngineType, item.ItemType, item.FullName, plugin.GetString(plugin.ConnectionInfo(req.Engine.ConnectionInfo), "bucket"), target) ||
 		item.Fingerprint != req.ItemFingerprint || req.ItemFingerprint != commonModels.GenerateItemFingerprint(req.Engine.ID, item.FullName) ||
 		req.GridSlice != nil || req.TrajectorySelection != nil || source.ChildName != "" || source.RefPath != "" || source.NestedChildPath != "" {
 		return nil, ErrSourceAuthorizationRequired
 	}
 	attrs := source.Attributes
-	if source.ScannedDepth != "deep" || itemDataTypeFromMetaAttributes(attrs) != "model_3d" || itemLayoutFromMetaAttributes(attrs) != "single" ||
+	if source.ScannedDepth != "deep" || jsonmap.String(attrs, "storage", "engine_type") != req.Engine.EngineType ||
+		jsonmap.String(attrs, "storage", "physical_path") != item.FullName || itemDataTypeFromMetaAttributes(attrs) != "model_3d" || itemLayoutFromMetaAttributes(attrs) != "single" ||
 		jsonmap.Section(attrs, "item.format_plugin") != nil || !gim.ValidFacts(attrs) {
 		return nil, ErrPreviewSourceRefreshRequired
 	}
