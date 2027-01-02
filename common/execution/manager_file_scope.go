@@ -13,7 +13,8 @@ func ManagerFileSourceEngineType(engineType string) bool {
 // Background work must still use ManagerFileSourceComposition.
 func ManagerCurrentFileSourceComposition(engineType string, composition *authorizationfacts.FileCompositionBoundary) bool {
 	if composition != nil && composition.Format == "gim" {
-		return engineType == "nfs" && composition.DataType() == "model_3d" && len(composition.Refs) == 1 && composition.Validate(composition.Refs[0].Target.EngineID) == nil
+		primary, err := composition.PrimaryTarget()
+		return err == nil && engineType != "" && composition.ExactReadEngine(primary.Segments[len(primary.Segments)-1].Term) == engineType
 	}
 	if engineType == "ftp" && composition.FTPReadable() && composition.DataType() != "model_3d" {
 		primary, err := composition.PrimaryTarget()

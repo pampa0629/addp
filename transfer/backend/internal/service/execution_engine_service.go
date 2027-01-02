@@ -1513,7 +1513,7 @@ func (s *ExecutionEngineService) tableProgressCallback(task *models.TransferTask
 		}); err != nil {
 			return fmt.Errorf("record batch progress: %w", err)
 		}
-		report(runningProgress(event.BatchIndex))
+		report(ctx, runningProgress(event.BatchIndex))
 		return nil
 	}
 }
@@ -1545,7 +1545,7 @@ func (s *ExecutionEngineService) rawCopyProgressCallback(task *models.TransferTa
 		if event.Final {
 			progress = 100
 		}
-		report(progress)
+		report(ctx, progress)
 		return nil
 	}
 }
@@ -1574,20 +1574,20 @@ func (s *ExecutionEngineService) encodedRecordExportProgressCallback(task *model
 		if event.Final {
 			progress = 100
 		}
-		report(progress)
+		report(ctx, progress)
 		return nil
 	}
 }
 
 // Execution counters and checkpoints advance every batch. The task only
 // displays a percentage, which can stay at 99 for many batches.
-func (s *ExecutionEngineService) taskProgressReporter(task *models.TransferTask) func(float64) {
+func (s *ExecutionEngineService) taskProgressReporter(task *models.TransferTask) func(context.Context, float64) {
 	last := -1.0
-	return func(progress float64) {
+	return func(ctx context.Context, progress float64) {
 		if task == nil || task.ID == 0 || progress == last {
 			return
 		}
-		if err := s.taskRepo.UpdateProgress(task.ID, progress); err != nil {
+		if err := s.taskRepo.UpdateProgress(ctx, task.ID, progress); err != nil {
 			s.logger.Warn("failed to update task progress", "error", err, "task_id", task.ID, "progress", progress)
 			return
 		}

@@ -475,7 +475,9 @@ Console 公开路由与 System standalone 路由使用同一模块内 path 和 q
 
 ### GIM 单文件授权
 
-PostgreSQL 000381 更新 `system.valid_source_file_composition`，只接受一个扩展名为 `.gim`（忽略大小写）、角色为 `model` 的必需主文件。System 对 [GIM](../../docs/spec/builtin-formats/三维模型与场景.md#gim) 继续限制为 NFS 单文件精确读取，目录授权只允许导航。迁移不新增权限、不改角色，也不回填或改写已有授权。
+PostgreSQL 000381 更新 `system.valid_source_file_composition`，只接受一个扩展名为 `.gim`（忽略大小写）、角色为 `model` 的必需主文件。000382 在同一组成约束下增加单对象路径，保留 KML、KMZ 等格式的文件限制。两次迁移不新增权限、不改角色，也不回填或改写已有授权。
+
+[GIM](../../docs/spec/builtin-formats/三维模型与场景.md#gim) 的同步清册读取只接受 NFS 文件或 MinIO 对象。Meta 必须已深扫并确认当前原件，System 按引擎类型、数据项指纹和组成边界核对精确的 `read`。目录、桶和前缀授权只允许导航，不能代替单项授权。上传记录本身不作为读取依据，后台转换也不继承这项权限。
 
 ### Knowledge 批量索引
 
