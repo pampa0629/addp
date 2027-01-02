@@ -167,8 +167,8 @@ async def visible_meta_items(meta, item_ids):
     return result
 
 
-async def require_library_member(db, tenant: int, library: int, member: int, write: bool, *, lock=False):
-    """Knowledge role only. Lock both the owner and any matching member at publication."""
+async def require_library_member(db, tenant: int, library: int, member: int, write: bool, *, lock=False) -> bool:
+    """Require membership and report whether the current library role allows edits."""
     if type(member) is not int or member <= 0:
         raise PermissionError
     hold = "FOR SHARE" if lock else ""
@@ -181,8 +181,12 @@ async def require_library_member(db, tenant: int, library: int, member: int, wri
             (member, tenant, library),
         )
     ).fetchone()
-    if not row or (row[0] != member and (row[1] is None or (write and row[1] != "editor"))):
+    if not row or (row[0] != member and row[1] is None):
         raise PermissionError
+    editable = row[0] == member or row[1] == "editor"
+    if write and not editable:
+        raise PermissionError
+    return editable
 
 
 async def protect_document_parts(protection, tenant, fingerprint, parts, action, parser_version, normalization_profile):
@@ -216,7 +220,7 @@ class RequestAccess:
         self.protection = protection
         self.last_protection_metadata = None
 
-    async def require_permission(self, permission, *additional):
+    async def require_permission(self, permission, *additional) -> AuthorizationContext:
         current = await authenticate(self.settings.system_url, self._token)
         if (current.tenant_id, current.tenant_membership_id, current.principal_id) != (
             self.user.tenant_id,
@@ -224,10 +228,15 @@ class RequestAccess:
             self.user.principal_id,
         ) or not allows_permissions(current, (permission, *additional)):
             raise PermissionError
+        return current
 
-    async def library(self, library, write, *additional):
-        await self.require_permission(KNOWLEDGE_LIBRARY_UPDATE if write else KNOWLEDGE_LIBRARY_READ, *additional)
-        await require_library_member(self.db, self.user.tenant_id, library, self.user.tenant_membership_id, write)
+    async def library(self, library, write, *additional) -> bool:
+        """Require the requested access and report current index maintenance eligibility."""
+        current = await self.require_permission(KNOWLEDGE_LIBRARY_UPDATE if write else KNOWLEDGE_LIBRARY_READ, *additional)
+        editable = await require_library_member(
+            self.db, self.user.tenant_id, library, self.user.tenant_membership_id, write
+        )
+        return editable and allows_permissions(current, (KNOWLEDGE_LIBRARY_UPDATE,))
 
     async def library_exists(self, library):
         """Check tenant ownership without requiring direct library membership."""
