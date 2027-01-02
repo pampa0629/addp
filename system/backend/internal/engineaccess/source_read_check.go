@@ -21,8 +21,9 @@ import (
 const ManagerPreviewReadPermission = "manager.data_item.read"
 
 type SourceReadCheckRequest struct {
-	Targets        []engineplugin.EngineCatalogPath  `json:"targets"`
-	ExpectedSource *client.ManagerFileExpectedSource `json:"expected_source,omitempty"`
+	GitHistoryEngineVersion *int64                            `json:"git_history_engine_version,omitempty,string" swaggertype:"string"`
+	Targets                 []engineplugin.EngineCatalogPath  `json:"targets"`
+	ExpectedSource          *client.ManagerFileExpectedSource `json:"expected_source,omitempty"`
 }
 
 // A point-in-time source check. NOT a reusable Allow, lease or execution token.
@@ -92,6 +93,18 @@ func (s *Service) checkSourceRead(ctx context.Context, credential string, reques
 		return nil, commonapi.ErrBadRequest
 	}
 	var expectedVersion *sourceReadEngineVersion
+	if v := request.GitHistoryEngineVersion; v != nil {
+		if !preview || request.ExpectedSource != nil || len(request.Targets) != 1 || *v <= 0 || !authorizationfacts.IsGitFileTarget(request.Targets[0]) {
+			return nil, commonapi.ErrBadRequest
+		}
+		if s == nil || s.repository == nil || s.repository.db == nil || s.repository.db.Dialector.Name() != "postgres" {
+			return nil, commonapi.ErrForbidden
+		}
+		expectedVersion = &sourceReadEngineVersion{ID: request.Targets[0].EngineID, Version: *v, Type: "git", history: true}
+		qualify = func(current commonauth.AuthContext) error {
+			return qualifyOrdinarySourceUser(current, ManagerPreviewReadPermission)
+		}
+	}
 	if request.ExpectedSource != nil {
 		if !preview || len(request.Targets) != 1 || request.ExpectedSource.Validate() != nil {
 			return nil, commonapi.ErrBadRequest

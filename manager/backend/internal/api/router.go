@@ -321,6 +321,8 @@ func SetupRouter(
 		api.GET("/preview", permission(managerauthorization.PermissionManagerDataItemRead), explorerHandler.Preview)
 		api.GET("/resource-facts", permission(managerauthorization.PermissionManagerDataItemRead), explorerHandler.ResourceFacts)
 		api.GET("/downloads/file", permission(managerauthorization.PermissionManagerContentRead), downloadHandler.DownloadFile)
+		api.GET("/git-history", permission(managerauthorization.PermissionManagerContentRead, managerauthorization.PermissionManagerDataItemRead), explorerHandler.GitHistory)
+		api.GET("/git-history/content", permission(managerauthorization.PermissionManagerContentRead, managerauthorization.PermissionManagerDataItemRead), explorerHandler.GitHistoryContent)
 		api.GET("/storage-stream", permission(managerauthorization.PermissionManagerContentRead), explorerHandler.StorageStream)
 		api.GET("/storage-assets/:engine_id/items/:item_id/*storage_ref", permission(managerauthorization.PermissionManagerContentRead), explorerHandler.StorageAsset)
 

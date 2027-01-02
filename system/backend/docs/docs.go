@@ -3747,7 +3747,7 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "当前 Tenant 第一方或 OAuth API User，以及精确 manager audience 和唯一 data.preview Scope 的真实委托凭据；固定检查 manager.data_item.read，身份与完整源规则共用只读快照。不开放 Service、Resource Ticket 或其它 System API，无 Grant 整体拒绝，不接收自报身份、execution 或 Permission | Current Tenant first-party or OAuth API User, or a real delegated credential with exact manager audience and sole data.preview scope. Fixed manager.data_item.read and complete source rules share one read-only snapshot. Service, Resource Ticket and other System APIs remain unavailable; missing Grants reject the entire set; caller identity, execution and Permission are not accepted\n成功仅为当次源规则观察，不是完整 Allow、访问令牌或可缓存凭据。此独立观察支持源离线时核查 Grant；PG 实际预览和剖析结果须使用 Manager 专用可信交接入口。本接口不访问源端或 Catalog | Success is a point-in-time source observation, not a complete Allow, access token or cacheable credential. It supports checking Grants while sources are offline; actual PG preview and profile-result reads require the dedicated Manager handoff. This endpoint accesses neither the source nor Catalog\nMinIO 整表 Parquet 每次限普通用户和一个 Meta 整表根，必须持有该 DataItem 当前的精确 read Grant。 | Observing a whole MinIO Parquet dataset requires an ordinary user, one Meta-proven table root and a current exact read Grant on that DataItem.",
+                "description": "Git 历史读取须传入单一精确文件及 git_history_engine_version，限普通用户和有效历史授权。 | For Git history pass one exact file and git_history_engine_version. Requires an ordinary user and a current history grant.\n当前 Tenant 第一方或 OAuth API User，以及精确 manager audience 和唯一 data.preview Scope 的真实委托凭据；固定检查 manager.data_item.read，身份与完整源规则共用只读快照。不开放 Service、Resource Ticket 或其它 System API，无 Grant 整体拒绝，不接收自报身份、execution 或 Permission | Current Tenant first-party or OAuth API User, or a real delegated credential with exact manager audience and sole data.preview scope. Fixed manager.data_item.read and complete source rules share one read-only snapshot. Service, Resource Ticket and other System APIs remain unavailable; missing Grants reject the entire set; caller identity, execution and Permission are not accepted\n成功仅为当次源规则观察，不是完整 Allow、访问令牌或可缓存凭据。此独立观察支持源离线时核查 Grant；PG 实际预览和剖析结果须使用 Manager 专用可信交接入口。本接口不访问源端或 Catalog | Success is a point-in-time source observation, not a complete Allow, access token or cacheable credential. It supports checking Grants while sources are offline; actual PG preview and profile-result reads require the dedicated Manager handoff. This endpoint accesses neither the source nor Catalog\nMinIO 整表 Parquet 每次限普通用户和一个 Meta 整表根，必须持有该 DataItem 当前的精确 read Grant。 | Observing a whole MinIO Parquet dataset requires an ordinary user, one Meta-proven table root and a current exact read Grant on that DataItem.",
                 "consumes": [
                     "application/json"
                 ],
@@ -4996,7 +4996,7 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "当前 Tenant User 需授予功能和目标引擎管理范围。精确 DataItem 提交指纹及预期边界摘要，System 独立读取 Meta 完整边界并按已接入 profile 核验；支持持续节点授权的引擎（含 Iceberg REST）显式提交 node_recursive，不带指纹或摘要。整引擎使用经 Meta 核验的递归根路径。节点在期限内覆盖当前及以后新识别项；非递归只覆盖直属项。两种目标互斥，无需企业 Catalog 编目 | Current Tenant User needs Grant creation permission and target engine management scope. Exact DataItems carry fingerprint and expected boundary hash, independently verified from complete Meta facts for admitted profiles. Supported node scopes, including Iceberg REST namespaces, carry explicit node_recursive without item fingerprint/hash. Entire-engine scope uses the Meta-verified recursive root. Covers current and future identified items during validity; nonrecursive scopes cover direct DataItems only. The variants are mutually exclusive and require no enterprise Catalog curation\n同命令同操作者同参数重试仅恢复原签发及撤销事实，不续期或恢复读取。不同参数 409；成功不替代消费侧功能权限、当前主体和安全策略 | Identical command, operator and parameters recover issuance and revocation history without renewal or restored access. Changed parameters return 409; success does not replace consumer permissions, current identity or security policy\n同目标、接收方和动作已有有效授权时，新命令返回 409 engine_access_grant_relation_exists，不重复发放或静默变更期限；包括业务批准来源 | A new command returns 409 engine_access_grant_relation_exists when the same target, recipient and action already have active access, including business-approved Grants. No duplicate issuance or silent validity change\nPostgreSQL / MySQL 关系表写入另需 system.engine_access_grant.approve。整引擎或命名空间用 node_recursive=true，精确表绑定当前物理身份。个人、部门和项目组均可办理。create 仅限父范围。仅签发 drop 时必须确认 confirm_drop_grant=true，含他人创建的表，不替代执行确认。写入不含读取 | Relational writes also require system.engine_access_grant.approve. Use node_recursive=true for engine or namespace. Exact tables bind native identity. Users, departments and project groups are eligible. Only drop requires confirm_drop_grant=true, including tables created by others. Execution requires separate confirmation. Table creation requires parent scope. No implied read.\nNFS create 仅允许同租户个人在已登记 NFS 普通目录下限时直属新建，不含读取、递归或覆盖 | NFS create is limited to an individual in this tenant, a registered NFS directory and a fixed expiry. No read, recursion or overwrite\n可靠识别的 DataItem 支持 metadata_read（仅查看元数据）；read（读取内容并包含必要元数据）仍按已接入内容 profile 核验。metadata_target 仅支持 metadata_read；节点按插件目录模型办理，Iceberg namespace 逐段提交，精确表仍绑定 UUID。动作必须明确填写，不自动提升 | Reliably identified DataItems support metadata_read; read still requires an admitted content profile. metadata_target permits metadata_read only. Node scopes follow the engine catalog model. Pass each Iceberg namespace segment separately. Exact tables retain their UUID binding. Explicit action is required and never upgraded\nMinIO 整表 Parquet 的精确 read 以 Meta 的整表根、指纹和读边界摘要提交，按格式范围授权同一 DataItem。 | Exact read for a whole MinIO Parquet dataset submits Meta's table root, fingerprint and read boundary hash, granting that same DataItem under its format scope.",
+                "description": "Git read 可指定 version_scope=current（默认）或 history（含当前及该路径历史）。 | Git read accepts version_scope=current (default) or history (current and historical versions of this path).\n当前 Tenant User 需授予功能和目标引擎管理范围。精确 DataItem 提交指纹及预期边界摘要，System 独立读取 Meta 完整边界并按已接入 profile 核验；支持持续节点授权的引擎（含 Iceberg REST）显式提交 node_recursive，不带指纹或摘要。整引擎使用经 Meta 核验的递归根路径。节点在期限内覆盖当前及以后新识别项；非递归只覆盖直属项。两种目标互斥，无需企业 Catalog 编目 | Current Tenant User needs Grant creation permission and target engine management scope. Exact DataItems carry fingerprint and expected boundary hash, independently verified from complete Meta facts for admitted profiles. Supported node scopes, including Iceberg REST namespaces, carry explicit node_recursive without item fingerprint/hash. Entire-engine scope uses the Meta-verified recursive root. Covers current and future identified items during validity; nonrecursive scopes cover direct DataItems only. The variants are mutually exclusive and require no enterprise Catalog curation\n同命令同操作者同参数重试仅恢复原签发及撤销事实，不续期或恢复读取。不同参数 409；成功不替代消费侧功能权限、当前主体和安全策略 | Identical command, operator and parameters recover issuance and revocation history without renewal or restored access. Changed parameters return 409; success does not replace consumer permissions, current identity or security policy\n同目标、接收方和动作已有有效授权时，新命令返回 409 engine_access_grant_relation_exists，不重复发放或静默变更期限；包括业务批准来源 | A new command returns 409 engine_access_grant_relation_exists when the same target, recipient and action already have active access, including business-approved Grants. No duplicate issuance or silent validity change\nPostgreSQL / MySQL 关系表写入另需 system.engine_access_grant.approve。整引擎或命名空间用 node_recursive=true，精确表绑定当前物理身份。个人、部门和项目组均可办理。create 仅限父范围。仅签发 drop 时必须确认 confirm_drop_grant=true，含他人创建的表，不替代执行确认。写入不含读取 | Relational writes also require system.engine_access_grant.approve. Use node_recursive=true for engine or namespace. Exact tables bind native identity. Users, departments and project groups are eligible. Only drop requires confirm_drop_grant=true, including tables created by others. Execution requires separate confirmation. Table creation requires parent scope. No implied read.\nNFS create 仅允许同租户个人在已登记 NFS 普通目录下限时直属新建，不含读取、递归或覆盖 | NFS create is limited to an individual in this tenant, a registered NFS directory and a fixed expiry. No read, recursion or overwrite\n可靠识别的 DataItem 支持 metadata_read（仅查看元数据）；read（读取内容并包含必要元数据）仍按已接入内容 profile 核验。metadata_target 仅支持 metadata_read；节点按插件目录模型办理，Iceberg namespace 逐段提交，精确表仍绑定 UUID。动作必须明确填写，不自动提升 | Reliably identified DataItems support metadata_read; read still requires an admitted content profile. metadata_target permits metadata_read only. Node scopes follow the engine catalog model. Pass each Iceberg namespace segment separately. Exact tables retain their UUID binding. Explicit action is required and never upgraded\nMinIO 整表 Parquet 的精确 read 以 Meta 的整表根、指纹和读边界摘要提交，按格式范围授权同一 DataItem。 | Exact read for a whole MinIO Parquet dataset submits Meta's table root, fingerprint and read boundary hash, granting that same DataItem under its format scope.",
                 "consumes": [
                     "application/json"
                 ],
@@ -26821,6 +26821,9 @@ const docTemplatesystem = `{
                 },
                 "request_id": {
                     "type": "string"
+                },
+                "version_scope": {
+                    "type": "string"
                 }
             }
         },
@@ -26865,6 +26868,9 @@ const docTemplatesystem = `{
                     "type": "string"
                 },
                 "request_id": {
+                    "type": "string"
+                },
+                "version_scope": {
                     "type": "string"
                 }
             }
@@ -26961,6 +26967,13 @@ const docTemplatesystem = `{
                 },
                 "upload_id": {
                     "type": "string"
+                },
+                "version_scope": {
+                    "type": "string",
+                    "enum": [
+                        "current",
+                        "history"
+                    ]
                 }
             }
         },
@@ -26977,6 +26990,10 @@ const docTemplatesystem = `{
             "properties": {
                 "expected_source": {
                     "$ref": "#/definitions/client.ManagerFileExpectedSource"
+                },
+                "git_history_engine_version": {
+                    "type": "string",
+                    "example": ""
                 },
                 "targets": {
                     "type": "array",
@@ -30294,6 +30311,13 @@ const docTemplatesystem = `{
                 },
                 "request_id": {
                     "type": "string"
+                },
+                "version_scope": {
+                    "type": "string",
+                    "enum": [
+                        "current",
+                        "history"
+                    ]
                 }
             }
         },

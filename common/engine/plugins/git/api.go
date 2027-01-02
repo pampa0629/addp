@@ -499,14 +499,47 @@ func (a *apiClient) getGitHubBlob(ctx context.Context, repo repository, sha stri
 }
 
 func (a *apiClient) listRevisions(ctx context.Context, repo repository, revision, relative string, options plugin.ContentRevisionListOptions) ([]plugin.ContentRevision, error) {
+	limit, offset := options.Limit, options.Offset
+	if limit == 0 {
+		limit = maxPageSize
+	}
+	if offset < 0 || limit < 1 || limit > maxCollectionSize || offset > int(^uint(0)>>1)-limit {
+		return nil, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorInvalidPath, fmt.Errorf("invalid history window"))
+	}
+	size := min(limit, maxPageSize)
+	skip := offset % size
+	var result []plugin.ContentRevision
+	for page := offset/size + 1; len(result) < limit; page++ {
+		rows, err := a.revisionPage(ctx, repo, revision, relative, page, size)
+		if err != nil {
+			return nil, err
+		}
+		if len(rows) > size {
+			return nil, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorUnavailable, fmt.Errorf("invalid history page"))
+		}
+		if len(rows) <= skip {
+			break
+		}
+		result = append(result, rows[skip:min(len(rows), skip+limit-len(result))]...)
+		if len(rows) < size {
+			break
+		}
+		skip = 0
+	}
+	return result, nil
+}
+
+func (a *apiClient) revisionPage(ctx context.Context, repo repository, revision, relative string, page, size int) ([]plugin.ContentRevision, error) {
 	query := url.Values{}
 	query.Set("path", relative)
-	query.Set("per_page", strconv.Itoa(maxPageSize))
+	query.Set("per_page", strconv.Itoa(size))
+	query.Set("page", strconv.Itoa(page))
 	if revision != "" {
 		if a.config.provider == ProviderGitHub {
 			query.Set("sha", revision)
 		} else {
 			query.Set("ref_name", revision)
+			query.Set("follow", "false")
 		}
 	}
 	endpoint := ""
@@ -548,9 +581,9 @@ func (a *apiClient) listRevisions(ctx context.Context, repo repository, revision
 			for _, parent := range row.Parents {
 				parents = append(parents, parent.SHA)
 			}
-			result = append(result, plugin.ContentRevision{Revision: row.SHA, ParentRevision: parents, AuthorName: row.Commit.Author.Name, AuthorEmail: row.Commit.Author.Email, CommitterName: row.Commit.Committer.Name, CommitterEmail: row.Commit.Committer.Email, Message: row.Commit.Message, CommittedAt: row.Commit.Committer.Date, Path: relative, ChangeType: "modified"})
+			result = append(result, plugin.ContentRevision{Revision: row.SHA, ParentRevision: parents, AuthorName: row.Commit.Author.Name, AuthorEmail: row.Commit.Author.Email, CommitterName: row.Commit.Committer.Name, CommitterEmail: row.Commit.Committer.Email, Message: row.Commit.Message, CommittedAt: row.Commit.Committer.Date, Path: relative})
 		}
-		return paginateRevisions(result, options), nil
+		return result, nil
 	}
 	var rows []struct {
 		ID             string    `json:"id"`
@@ -567,24 +600,9 @@ func (a *apiClient) listRevisions(ctx context.Context, repo repository, revision
 	}
 	result := make([]plugin.ContentRevision, 0, len(rows))
 	for _, row := range rows {
-		result = append(result, plugin.ContentRevision{Revision: row.ID, ParentRevision: row.ParentIDs, AuthorName: row.AuthorName, AuthorEmail: row.AuthorEmail, CommitterName: row.CommitterName, CommitterEmail: row.CommitterEmail, Message: row.Message, CommittedAt: row.CommittedDate, Path: relative, ChangeType: "modified"})
+		result = append(result, plugin.ContentRevision{Revision: row.ID, ParentRevision: row.ParentIDs, AuthorName: row.AuthorName, AuthorEmail: row.AuthorEmail, CommitterName: row.CommitterName, CommitterEmail: row.CommitterEmail, Message: row.Message, CommittedAt: row.CommittedDate, Path: relative})
 	}
-	return paginateRevisions(result, options), nil
-}
-
-func paginateRevisions(values []plugin.ContentRevision, options plugin.ContentRevisionListOptions) []plugin.ContentRevision {
-	offset := options.Offset
-	if offset < 0 {
-		offset = 0
-	}
-	if offset >= len(values) {
-		return []plugin.ContentRevision{}
-	}
-	values = values[offset:]
-	if options.Limit > 0 && len(values) > options.Limit {
-		values = values[:options.Limit]
-	}
-	return values
+	return result, nil
 }
 
 func escapedRepository(fullPath string) string {

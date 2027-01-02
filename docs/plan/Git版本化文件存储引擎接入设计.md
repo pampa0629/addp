@@ -82,7 +82,7 @@ file_mode
 
 目录浏览选择 branch 或 tag 后，Provider 先解析当前 commit SHA。System 在授权准备阶段保存该 SHA，实际读取再次核验 Engine 版本、Grant、边界摘要和 commit 事实，随后只读取已冻结的提交。
 
-[Git 文件身份和迁移规则](../spec/addp元数据attributes规范.md#git-文件身份)规定了同名引用的独立存储。历史版本使用 `ref_kind=commit` 和指定 commit SHA。它不依赖当前分支或标签是否仍然存在。
+[Git 文件身份和迁移规则](../spec/addp元数据attributes规范.md#git-文件身份)规定了同名引用的独立存储。显式注册的固定提交使用 `ref_kind=commit` 和完整 SHA，可独立于分支或标签。通过现有文件查看历史时，Manager 保留原始引用身份，并从该引用的文件历史中核实所选 SHA。
 
 DataItem 的授权边界以 repository、ref 类型和名称、文件路径及组成规则为主。commit SHA 和 blob SHA 作为内容版本事实保存。branch 内容更新可以刷新同一资源的当前事实，仓库、ref、路径或组成变化时重新识别并重新核验边界。
 
@@ -125,7 +125,11 @@ Deep 扫描复用 `common/format` 识别 Markdown、JSON、CSV、GeoJSON、图�
 
 ### 阶段四
 
-实现精确文件历史、commit SHA 内容读取和 Console 历史面板。
+Manager 数据探查中的 Git 文件提供「历史版本」页签。按[Git 版本范围](../spec/authorization/数据项与组成授权.md#git-版本范围)核验，不额外扫描历史或创建历史 DataItem。
+
+- `GET /api/v1/manager/git-history` 按当前文件定位符查询同一引用、同一路径的提交，每页 20 条。
+- `GET /api/v1/manager/git-history/content` 复核完整 SHA 在所选页中。引用移动导致提交移出该页时须刷新。文件在该提交中已删除时无法预览。
+- 单次预览上限为 16 MiB，支持 UTF-8 文本、Markdown 和常用位图。内嵌图片以 `image_locator` 单独核权，缺失或无权时不显示该图。历史预览不直接加载外链或原始 HTML 中的图片。符号链接、子模块、LFS 实体及其他二进制内容不在预览范围内。
 
 ### 阶段五
 

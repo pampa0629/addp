@@ -1363,6 +1363,11 @@
         "failed": "Unable to read the table structure. Select the table again or refresh to retry."
       },
       "sourceGrants": {
+        "versionScope": "Version scope",
+        "version": {
+          "current": "Current only",
+          "history": "Current and historical versions"
+        },
         "table": {
           "metadata_read": "View metadata",
           "read": "Read",

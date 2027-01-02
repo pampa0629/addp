@@ -130,6 +130,8 @@
 
 ## 数据授权与保护
 
+- 版本范围 version scope　读取授权对资源版本的限制。仅当前版本（`current`）允许读取授权引用的当前内容，当前及历史版本（`history`）另允许按该引用和文件路径查看提交记录和历史内容。首期用于 Git。
+
 [定义与规范](glossary/数据授权与保护.md)
 
 - 授权关系与精确边界　资源授权 Resource Grant、目标表写入授权 Table write grant、建表人维护权 Table creator rights、上传新数据初始使用权 initial use grant for uploaded data、产出数据初始使用权 initial use grant for produced data、源数据授权关系 source data authorization relation、源数据授权权威 source data authorization authority、源数据授权目标 source data authorization target、数据项授权边界 data item authorization boundary、授权边界摘要 authorization boundary hash、精确原生对象边界 exact native object boundary

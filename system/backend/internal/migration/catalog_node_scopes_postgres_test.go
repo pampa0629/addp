@@ -17,6 +17,7 @@ import (
 
 func TestCatalogNodeScopesForwardMigrationAgainstPostgres(t *testing.T) {
 	t.Run("Git ref identity", testGitRefIdentityMigration)
+	t.Run("Git read version scope", testGitVersionScopeMigration)
 	testAuthorizationFactsMigration(t, "000312_business_node_profiles.up.sql", 312, 0, func(db *sql.DB) func() {
 		owner, tenant := seedInitializedMigrationTenant(t, db, "business-nodes", "Business nodes")
 		type grantActor struct {
@@ -71,11 +72,11 @@ func TestCatalogNodeScopesForwardMigrationAgainstPostgres(t *testing.T) {
 			grants := func(before359 bool) string {
 				t.Helper()
 				var snapshot string
-				// v359 adds a nullable provenance column. Require its presence and
-				// a null value on every legacy row, alongside all original columns.
+				// v359 adds nullable provenance and v378 adds current-only access.
+				// Require both exact defaults and all original column values.
 				row := "to_jsonb(g)"
 				if before359 {
-					row += " || jsonb_build_object('creator_origin_id', NULL)"
+					row += " || jsonb_build_object('creator_origin_id', NULL, 'version_scope', 'current')"
 				}
 				if err := db.QueryRow(`SELECT jsonb_agg(`+row+` ORDER BY request_id)::text
 					FROM system.engine_access_grants g WHERE tenant_id=$1`, tenant).Scan(&snapshot); err != nil {
@@ -247,30 +248,53 @@ func assertNodeCoverage(t *testing.T, db *sql.DB, scope, target plugin.EngineCat
 	}
 }
 
-func testGitRefIdentityMigration(t *testing.T) {
-	testAuthorizationFactsMigration(t, "000375_git_ref_identity.up.sql", 375, 0, func(db *sql.DB) func() {
-		owner, tenant := seedInitializedMigrationTenant(t, db, "git-ref", "Git ref")
-		var id uint
-		if err := db.QueryRow(`INSERT INTO system.engines(tenant_id,name,engine_type,connection_info,identity_key,lifecycle_state,is_builtin) VALUES($1,'Git fixture','git','{}','{"host":"fixture.invalid"}','active',false) RETURNING id`, tenant).Scan(&id); err != nil {
+func gitMigrationFileGrant(t *testing.T, db *sql.DB) (uint, func(string, string) authorizationfacts.Binding, func(uuid.UUID, authorizationfacts.Binding) error) {
+	t.Helper()
+	owner, tenant := seedInitializedMigrationTenant(t, db, "git-ref", "Git ref")
+	var id uint
+	if err := db.QueryRow(`INSERT INTO system.engines(tenant_id,name,engine_type,connection_info,identity_key,lifecycle_state,is_builtin) VALUES($1,'Git fixture','git','{}','{"host":"fixture.invalid"}','active',false) RETURNING id`, tenant).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	target := func(kind, name string) authorizationfacts.Binding {
+		b, err := authorizationfacts.NativeCandidateBinding(gitplugin.FilePath(gitplugin.RefPath(id, []string{"team"}, "repo", kind, name), "doc/seed.md"))
+		if err != nil {
 			t.Fatal(err)
 		}
-		target := func(kind, name string) authorizationfacts.Binding {
-			b, err := authorizationfacts.NativeCandidateBinding(gitplugin.FilePath(gitplugin.RefPath(id, []string{"team"}, "repo", kind, name), "doc/seed.md"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			return b
+		return b
+	}
+	issue := func(request uuid.UUID, b authorizationfacts.Binding) error {
+		raw, err := json.Marshal(b.NativeTarget)
+		if err != nil {
+			t.Fatal(err)
 		}
-		issue := func(request uuid.UUID, b authorizationfacts.Binding) error {
-			raw, err := json.Marshal(b.NativeTarget)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = db.Exec(`INSERT INTO system.engine_access_grants(request_id,approval_mode,tenant_id,engine_id,catalog_path,item_fingerprint,boundary_hash,recipient_type,recipient_id,action,expiry_mode,operator_principal_id,operator_membership_id,operator_authorization_version,reason)
+		_, err = db.Exec(`INSERT INTO system.engine_access_grants(request_id,approval_mode,tenant_id,engine_id,catalog_path,item_fingerprint,boundary_hash,recipient_type,recipient_id,action,expiry_mode,operator_principal_id,operator_membership_id,operator_authorization_version,reason)
  SELECT $1,'independent',$2,$3,$4::jsonb,$5,$6,'user',$7,'read','until_revoked',$7,m.id,p.authorization_version,'Git migration fixture'
  FROM system.tenant_memberships m JOIN system.principals p ON p.id=m.principal_id WHERE m.principal_id=$7 AND m.tenant_id=$2`, request, tenant, id, string(raw), b.ItemFingerprint, b.BoundaryHash, owner)
-			return err
+		return err
+	}
+	return id, target, issue
+}
+
+func testGitVersionScopeMigration(t *testing.T) {
+	testAuthorizationFactsMigration(t, "000378_git_read_version_scope.up.sql", 378, 0, func(db *sql.DB) func() {
+		_, target, issue := gitMigrationFileGrant(t, db)
+		request := uuid.New()
+		original := target("branch", "feature/api")
+		if err := issue(request, original); err != nil {
+			t.Fatal(err)
 		}
+		return func() {
+			var scope, fp, hash string
+			if err := db.QueryRow("SELECT version_scope,item_fingerprint,boundary_hash FROM system.engine_access_grants WHERE request_id=$1", request).Scan(&scope, &fp, &hash); err != nil || scope != "current" || fp != original.ItemFingerprint || hash != original.BoundaryHash {
+				t.Fatal("old grant changed", scope, err)
+			}
+		}
+	})
+}
+
+func testGitRefIdentityMigration(t *testing.T) {
+	testAuthorizationFactsMigration(t, "000375_git_ref_identity.up.sql", 375, 0, func(db *sql.DB) func() {
+		id, target, issue := gitMigrationFileGrant(t, db)
 		old := target("branch", "feature/api%2Fv1")
 		old.ItemFingerprint, old.BoundaryHash = old.PreviousGitIdentity()
 		request := uuid.New()

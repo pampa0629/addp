@@ -2914,6 +2914,8 @@ definitions:
         type: string
       request_id:
         type: string
+      version_scope:
+        type: string
     type: object
   github_com_addp_system_internal_engineaccess.SourceGrantRelation:
     properties:
@@ -2943,6 +2945,8 @@ definitions:
       recipient_type:
         type: string
       request_id:
+        type: string
+      version_scope:
         type: string
     type: object
   github_com_addp_system_internal_engineaccess.SourceGrantView:
@@ -3009,6 +3013,11 @@ definitions:
         type: object
       upload_id:
         type: string
+      version_scope:
+        enum:
+        - current
+        - history
+        type: string
     type: object
   github_com_addp_system_internal_engineaccess.SourceReadCheck:
     properties:
@@ -3019,6 +3028,9 @@ definitions:
     properties:
       expected_source:
         $ref: '#/definitions/client.ManagerFileExpectedSource'
+      git_history_engine_version:
+        example: ""
+        type: string
       targets:
         items:
           $ref: '#/definitions/plugin.EngineCatalogPath'
@@ -5287,6 +5299,11 @@ definitions:
         - project_group
         type: string
       request_id:
+        type: string
+      version_scope:
+        enum:
+        - current
+        - history
         type: string
     type: object
   internal_api.CreateScanTaskRequest:
@@ -11124,6 +11141,7 @@ paths:
       consumes:
       - application/json
       description: |-
+        Git 历史读取须传入单一精确文件及 git_history_engine_version，限普通用户和有效历史授权。 | For Git history pass one exact file and git_history_engine_version. Requires an ordinary user and a current history grant.
         当前 Tenant 第一方或 OAuth API User，以及精确 manager audience 和唯一 data.preview Scope 的真实委托凭据；固定检查 manager.data_item.read，身份与完整源规则共用只读快照。不开放 Service、Resource Ticket 或其它 System API，无 Grant 整体拒绝，不接收自报身份、execution 或 Permission | Current Tenant first-party or OAuth API User, or a real delegated credential with exact manager audience and sole data.preview scope. Fixed manager.data_item.read and complete source rules share one read-only snapshot. Service, Resource Ticket and other System APIs remain unavailable; missing Grants reject the entire set; caller identity, execution and Permission are not accepted
         成功仅为当次源规则观察，不是完整 Allow、访问令牌或可缓存凭据。此独立观察支持源离线时核查 Grant；PG 实际预览和剖析结果须使用 Manager 专用可信交接入口。本接口不访问源端或 Catalog | Success is a point-in-time source observation, not a complete Allow, access token or cacheable credential. It supports checking Grants while sources are offline; actual PG preview and profile-result reads require the dedicated Manager handoff. This endpoint accesses neither the source nor Catalog
         MinIO 整表 Parquet 每次限普通用户和一个 Meta 整表根，必须持有该 DataItem 当前的精确 read Grant。 | Observing a whole MinIO Parquet dataset requires an ordinary user, one Meta-proven table root and a current exact read Grant on that DataItem.
@@ -11968,6 +11986,7 @@ paths:
       consumes:
       - application/json
       description: |-
+        Git read 可指定 version_scope=current（默认）或 history（含当前及该路径历史）。 | Git read accepts version_scope=current (default) or history (current and historical versions of this path).
         当前 Tenant User 需授予功能和目标引擎管理范围。精确 DataItem 提交指纹及预期边界摘要，System 独立读取 Meta 完整边界并按已接入 profile 核验；支持持续节点授权的引擎（含 Iceberg REST）显式提交 node_recursive，不带指纹或摘要。整引擎使用经 Meta 核验的递归根路径。节点在期限内覆盖当前及以后新识别项；非递归只覆盖直属项。两种目标互斥，无需企业 Catalog 编目 | Current Tenant User needs Grant creation permission and target engine management scope. Exact DataItems carry fingerprint and expected boundary hash, independently verified from complete Meta facts for admitted profiles. Supported node scopes, including Iceberg REST namespaces, carry explicit node_recursive without item fingerprint/hash. Entire-engine scope uses the Meta-verified recursive root. Covers current and future identified items during validity; nonrecursive scopes cover direct DataItems only. The variants are mutually exclusive and require no enterprise Catalog curation
         同命令同操作者同参数重试仅恢复原签发及撤销事实，不续期或恢复读取。不同参数 409；成功不替代消费侧功能权限、当前主体和安全策略 | Identical command, operator and parameters recover issuance and revocation history without renewal or restored access. Changed parameters return 409; success does not replace consumer permissions, current identity or security policy
         同目标、接收方和动作已有有效授权时，新命令返回 409 engine_access_grant_relation_exists，不重复发放或静默变更期限；包括业务批准来源 | A new command returns 409 engine_access_grant_relation_exists when the same target, recipient and action already have active access, including business-approved Grants. No duplicate issuance or silent validity change
