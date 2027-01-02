@@ -61,7 +61,8 @@ async def admit_batch(access: RequestAccess, library: int, batch: UUID, reader: 
     reference = json.dumps({
         "execution_id": str(execution), "config_digest": digest,
         "authorization_id": grant.authorization_id, "expires_at": grant.expires_at.isoformat(),
-    }).encode()
+        "directories": [entry.directory_chain(directories) for entry in record.plan.entries],
+    }, separators=(",", ":")).encode()
     if await asyncio.to_thread(exchange, facts, reference) != {"bound": str(execution)}:
         raise BatchWorkerConflict("binding not confirmed")
     return execution

@@ -35,7 +35,7 @@ func claimPair(t *testing.T) (*gorm.DB, context.Context, *Attempt, string) {
 		item_states=item_states||jsonb_build_object(?::text,'pending') WHERE batch=?`, string(entry), second, id).Error)
 	p, err := Prepare(ctx, db, 7, raw)
 	must(t, err)
-	must(t, Bind(ctx, db, grant(p)))
+	must(t, Bind(ctx, db, grant(p), [][]int64{{1}, {1}}))
 	a, err := ClaimNext(ctx, db, 7, "worker", time.Minute)
 	must(t, err)
 	if a == nil {

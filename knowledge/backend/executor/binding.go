@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/addp/common/execution"
@@ -139,7 +140,7 @@ func lockedPending(tx *gorm.DB, id execution.PendingIdentity) (*execution.TaskEx
 
 // Bind runs after issuance, outside the System request. Recheck the same
 // authenticated origin and immutable scope before opening the claim gate.
-func Bind(ctx context.Context, db *gorm.DB, grant Grant) error {
+func Bind(ctx context.Context, db *gorm.DB, grant Grant, directories [][]int64) error {
 	p := grant.Pending
 	origin := execution.TaskExecution{TenantID: p.Actor.Tenant}
 	if err := execution.ApplyUserOrigin(ctx, &origin); err != nil {
@@ -159,6 +160,9 @@ func Bind(ctx context.Context, db *gorm.DB, grant Grant) error {
 			return ErrScope
 		}
 		if err := lockReady(tx, p, config); err != nil {
+			return err
+		}
+		if err := lockDirectories(tx, p, config.Entries, directories); err != nil {
 			return err
 		}
 		return execution.AttachPendingAuthorization(ctx, executions(tx), p.identity(), execution.PendingAuthorization{
@@ -265,6 +269,63 @@ func matchPlan(p Pending, config *execution.KnowledgeBatch, plan, states []byte,
 		}
 	}
 	if !found {
+		return ErrScope
+	}
+	return nil
+}
+
+// Compare the confirmed IDs against the frozen paths in the same transaction
+// as binding or publishing. Lock each shared parent only once across the batch.
+func lockDirectories(tx *gorm.DB, p Pending, entries []execution.KnowledgeDocument, chains [][]int64) error {
+	if len(chains) != len(entries) {
+		return ErrScope
+	}
+	type directory struct {
+		ID     int64  `json:"id"`
+		Parent int64  `json:"parent"`
+		Name   string `json:"name"`
+	}
+	seen := make(map[int64]directory)
+	var expected []directory
+	for i, entry := range entries {
+		parts := strings.Split(entry.RelativePath, "/")
+		if len(chains[i]) != len(parts)-1 {
+			return ErrScope
+		}
+		var parent int64
+		for j, id := range chains[i] {
+			d := directory{id, parent, parts[j]}
+			prior, ok := seen[id]
+			if id <= 0 || (ok && prior != d) {
+				return ErrScope
+			}
+			if !ok {
+				expected = append(expected, d)
+				seen[id] = d
+			}
+			parent = id
+		}
+	}
+	if len(expected) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(expected)
+	if err != nil {
+		return err
+	}
+	// Duplicate roots are possible because their parent is NULL. Match by
+	// name and parent, then require exactly one row with the original ID.
+	var valid bool
+	err = tx.Raw(`SELECT count(*)=? AND bool_and(matched) FROM (
+        SELECT d.id=e.id AS matched FROM library_directory d
+        JOIN jsonb_to_recordset(?::jsonb) e(id bigint,parent bigint,name text)
+          ON d.name=e.name AND coalesce(d.parent,0)=e.parent
+        WHERE d.tenant=? AND d.library=? ORDER BY d.id FOR SHARE OF d
+    ) locked`, len(expected), string(raw), p.Actor.Tenant, p.Library).Row().Scan(&valid)
+	if err != nil {
+		return err
+	}
+	if !valid {
 		return ErrScope
 	}
 	return nil

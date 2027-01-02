@@ -197,9 +197,8 @@ func (m publication) advanceBatch(tx *gorm.DB, p Pending, key string) error {
 // Lock and compare each original directory, including its parent. Never bind
 // by name alone, create a missing directory or replace an existing binding.
 func bindDirectory(tx *gorm.DB, p Pending, entry *execution.KnowledgeDocument, ids []int64) error {
-	path := strings.Split(entry.RelativePath, "/")
-	if len(ids) != len(path)-1 {
-		return ErrScope
+	if err := lockDirectories(tx, p, []execution.KnowledgeDocument{*entry}, [][]int64{ids}); err != nil {
+		return err
 	}
 	var exists bool
 	if err := tx.Raw(`SELECT EXISTS (SELECT 1 FROM library_document_directory
@@ -212,23 +211,6 @@ func bindDirectory(tx *gorm.DB, p Pending, entry *execution.KnowledgeDocument, i
 	if len(ids) == 0 {
 		return nil
 	}
-	var parent *int64
-	for i, id := range ids {
-		if id <= 0 {
-			return ErrScope
-		}
-		var ok bool
-		if err := tx.Raw(`SELECT count(*)=1 AND min(id)=? FROM (
-            SELECT id FROM library_directory WHERE tenant=? AND library=?
-              AND parent IS NOT DISTINCT FROM ?::bigint AND name=? FOR SHARE
-        ) AS candidates`, id, p.Actor.Tenant, p.Library, parent, path[i]).Row().Scan(&ok); err != nil {
-			return err
-		}
-		if !ok {
-			return ErrScope
-		}
-		parent = &ids[i]
-	}
 	return tx.Exec(`INSERT INTO library_document_directory(tenant,library,engine,item,directory) VALUES(?,?,?,?,?)`,
-		p.Actor.Tenant, p.Library, entry.EngineID, entry.ItemID, *parent).Error
+		p.Actor.Tenant, p.Library, entry.EngineID, entry.ItemID, ids[len(ids)-1]).Error
 }

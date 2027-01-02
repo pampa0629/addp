@@ -16,6 +16,7 @@ import psycopg
 
 from access import RequestAccess, authenticate
 from batch_admission import admit_batch
+from batch_authorization import issue_batch_grant
 from batch_store import BatchStore
 from batch_worker import BatchWorkerConflict
 from source import InternalSourceReader
@@ -77,8 +78,19 @@ async def main():
                 })
             raise AssertionError("unexpected request")
 
-        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
-                          new=httpx.MockTransport(remote).handle_async_request):
+        async def issue(*args, **kwargs):
+            grant = await issue_batch_grant(*args, **kwargs)
+            if phase == "replace-directory":
+                # The online post-issuance checks have finished, but Bind has not begun.
+                await db.execute("DELETE FROM library_directory WHERE tenant=7 AND library=1")
+                await db.execute("INSERT INTO library_directory(tenant,library,name) VALUES(7,1,'资料')")
+            return grant
+
+        with (
+            patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
+                         new=httpx.MockTransport(remote).handle_async_request),
+            patch("batch_admission.issue_batch_grant", issue),
+        ):
             user = await authenticate(settings.system_url, token)
             access = RequestAccess(db, settings, token, user, InternalSourceReader(settings.system_url))
             try:

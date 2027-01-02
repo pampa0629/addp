@@ -71,6 +71,10 @@ class BatchSource:
     def path_parts(self) -> tuple[str, ...]:
         return normalize_relative_path(self.relative_path)
 
+    def directory_chain(self, directories: Mapping[tuple[str, ...], int]) -> list[int]:
+        parts = self.path_parts
+        return [directories[parts[:n]] for n in range(1, len(parts))]
+
     @property
     def idempotency_key(self) -> str:
         return f"{self.item}:{self.source_digest}"

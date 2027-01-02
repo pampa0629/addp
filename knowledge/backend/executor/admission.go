@@ -53,13 +53,16 @@ func Admit(ctx context.Context, db *gorm.DB, requests io.Reader, replies io.Writ
 		return ErrScope
 	}
 	var ref struct {
-		ID        int64     `json:"authorization_id"`
-		Execution string    `json:"execution_id"`
-		Digest    string    `json:"config_digest"`
-		ExpiresAt time.Time `json:"expires_at"`
+		Directories [][]int64 `json:"directories"`
+		ID          int64     `json:"authorization_id"`
+		Execution   string    `json:"execution_id"`
+		Digest      string    `json:"config_digest"`
+		ExpiresAt   time.Time `json:"expires_at"`
 	}
-	line, err = reader.ReadSlice('\n')
-	if err != nil || len(line) > 1024 || !json.Valid(line) {
+	// Up to 100 paths of 4096 bytes, at most one int64 ID per two
+	// path bytes. Only this final private frame carries directory IDs.
+	line, err = bufio.NewReader(io.LimitReader(reader, 4<<20)).ReadBytes('\n')
+	if err != nil || !json.Valid(line) {
 		return ErrScope
 	}
 	decoder := json.NewDecoder(bytes.NewReader(line))
@@ -69,7 +72,7 @@ func Admit(ctx context.Context, db *gorm.DB, requests io.Reader, replies io.Writ
 		ref.ExpiresAt.After(time.Now().Add(time.Hour)) {
 		return ErrScope
 	}
-	if err := Bind(current, db, Grant{Pending: p, AuthorizationID: ref.ID, ExpiresAt: ref.ExpiresAt}); err != nil {
+	if err := Bind(current, db, Grant{Pending: p, AuthorizationID: ref.ID, ExpiresAt: ref.ExpiresAt}, ref.Directories); err != nil {
 		return err
 	}
 	if err := out.Encode(map[string]string{"bound": p.ID}); err != nil {
