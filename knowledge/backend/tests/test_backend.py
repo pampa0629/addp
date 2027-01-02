@@ -1090,6 +1090,120 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         })
         return response.json()["batch"]
 
+    async def test_background_submission_requires_capability_and_complete_visible_selection(self):
+        path = self.library + "/background-indexing"
+        self.permissions[1].add("manager.data_item.read")
+        entry = {"engine_id": 4, "item": 7, "relative_path": PATH.split("/")[-1]}
+        body = {"batch": str(uuid4()), "entries": [entry]}
+        with patch.dict(os.environ, KNOWLEDGE_BATCH_EXECUTOR_DIR=""):
+            self.assertEqual((await self.call(1, "GET", path, 200)).json(), {"enabled": False, "pdf": False})
+            await self.call(1, "POST", path, 503, json=body)
+        await self.call(1, "PUT", self.library + "/readers/2", 204)
+        self.permissions[2].add("manager.data_item.read")
+        with patch("main.available_executor") as available:
+            for method in ("GET", "POST"):
+                await self.call(2, method, path, 403, **({"json": body} if method == "POST" else {}))
+            self.permissions[1].remove("manager.data_item.read")
+            await self.call(1, "POST", path, 403, json=body)
+            available.assert_not_awaited()
+        self.permissions[1].add("manager.data_item.read")
+        for entries in ([], [entry, entry], [entry, dict(entry, item=8)], [dict(entry, source_digest="0"*64)],
+                        [dict(entry, relative_path="../doc")], [dict(entry, relative_path="sub/doc")]):
+            await self.call(1, "POST", path, 400, json=dict(body, entries=entries))
+        with patch("main.available_executor", return_value=self.background_executor(pdf=False)) as available:
+            await self.call(1, "POST", path, 409, json=body)
+            available.return_value.pdf = True
+            await self.call(1, "POST", path, 409, json=dict(body, entries=[dict(entry, engine_id=5)]))
+            self.meta_item_status[8] = 404
+            await self.call(1, "POST", path, 403, json=dict(body, entries=[entry, dict(entry, item=8, relative_path="hidden")]))
+            self.denied_refs.add(PATH)
+            await self.call(1, "POST", path, 403, json=body)
+            available.return_value.dispatch.assert_not_awaited()
+        self.assertEqual(self.reads, 0)
+        self.assertEqual((await self.call(1, "GET", self.library + "/batches", 200)).json()["data"], [])
+
+    def background_executor(self, *, pdf):
+        from types import SimpleNamespace
+        return SimpleNamespace(admission=Path(sys.executable), pdf=pdf, dispatch=AsyncMock())
+
+    async def test_background_submission_rechecks_membership_before_persisting_or_signing(self):
+        await self.call(1, "PUT", self.library + "/members/2", 204, json={"role": "editor"})
+        self.permissions[2].add("manager.data_item.read")
+        self.allowed.add(2)
+        batch = str(uuid4())
+        body = {"batch": batch, "entries": [
+            {"engine_id": 4, "item": 7, "relative_path": PATH.split("/")[-1]},
+        ]}
+        runner = self.background_executor(pdf=True)
+        insert = BatchStore._insert
+
+        async def downgrade(store, *args, **options):
+            record = await insert(store, *args, **options)
+            self.assertEqual(str(record.batch), batch)
+            await self.call(1, "PUT", self.library + "/members/2", 204, json={"role": "viewer"})
+            return record
+
+        with patch("main.available_executor", return_value=runner), patch.object(BatchStore, "_insert", downgrade), \
+                patch("batch_admission.issue_batch_grant") as sign:
+            await self.call(2, "POST", self.library + "/background-indexing", 403, json=body)
+            sign.assert_not_awaited()
+            runner.dispatch.assert_not_awaited()
+        self.assertEqual(self.reads, 1)
+        self.assertEqual((await self.call(1, "GET", self.library + "/batches", 200)).json()["data"], [])
+
+    async def test_background_submission_only_dispatches_after_binding_and_does_not_replay(self):
+        path = self.library + "/background-indexing"
+        self.permissions[1].add("manager.data_item.read")
+        execution = uuid4()
+        runner = self.background_executor(pdf=True)
+        body = {"batch": str(uuid4()), "entries": [
+            {"engine_id": 4, "item": 9, "relative_path": TEXT_PATH.split("/")[-1]},
+            {"engine_id": 4, "item": 7, "relative_path": PATH.split("/")[-1]},
+        ]}
+        from contextlib import asynccontextmanager
+        from batch_authorization import BatchGrant
+        from common_json import common_json_digest
+
+        @asynccontextmanager
+        async def helper(executable, dsn):
+            reader, writer = AsyncMock(), AsyncMock()
+
+            def pending(frames):
+                facts, _, payload, _ = frames
+                self.assertEqual(json.loads(facts)["context"]["tenant_id"], "1")
+                payload = json.loads(payload)
+                if "entries" in payload:
+                    self.assertEqual([entry["item_id"] for entry in payload["entries"]], [7, 9])
+                    self.assertEqual([entry["source_digest"] for entry in payload["entries"]],
+                                     [sha256(self.data).hexdigest(), sha256(TEXT_DATA).hexdigest()])
+                    reply = {"execution_id": str(execution), "config_digest": common_json_digest(payload, sort_keys=True)}
+                else:
+                    self.assertEqual(payload["execution_id"], str(execution))
+                    reply = {"bound": str(execution)}
+                reader.readline.return_value = json.dumps(reply).encode() + b"\n"
+
+            writer.writelines = pending
+            yield reader, writer
+
+        async def issue(access, pending, record, config, **kwargs):
+            self.assertEqual(pending, execution)
+            self.assertEqual(record.batch, UUID(body["batch"]))
+            runner.dispatch.assert_not_awaited()
+            digest = common_json_digest(json.loads(config), sort_keys=True)
+            return BatchGrant(31, 1, 1, execution, digest, datetime.now(UTC) + timedelta(minutes=5))
+
+        with patch("main.available_executor", return_value=runner), patch("batch_admission._helper", helper), \
+                patch("batch_admission.issue_batch_grant", side_effect=issue) as sign:
+            response = await self.call(1, "POST", path, 202, json=body)
+            self.assertEqual(response.json(), {"batch": body["batch"], "execution_id": str(execution)})
+            await self.call(1, "POST", path, 409, json=body)
+            sign.assert_awaited_once()
+            runner.dispatch.assert_awaited_once_with(1, execution)
+        self.assertEqual(self.reads, 2)
+        self.assertFalse(self.index)
+        detail = await self.call(1, "GET", self.library + "/batches/" + body["batch"], 200)
+        self.assertEqual(detail.json()["state"], "planned")
+
     async def test_batch_freeze_preserves_plan_and_rejects_existing_link_and_cancel(self):
         library = int(self.library.split("/")[-1])
         response = await self.call(1, "POST", self.library + "/batches", 201, json={
@@ -1383,8 +1497,8 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                 await self.call(1, "PUT", self.library + "/members/2", 204, json={"role": "editor"})
                 original = getattr(BatchStore, action)
 
-                async def downgrade(store, *args):
-                    result = await original(store, *args)
+                async def downgrade(store, *args, **options):
+                    result = await original(store, *args, **options)
                     await self.call(1, "PUT", self.library + "/members/2", 204, json={"role": "viewer"})
                     return result
 

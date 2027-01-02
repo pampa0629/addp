@@ -101,7 +101,7 @@ test "$OTHER_SERVICE_CLIENT_SECRET" = other-fixture
             receiver.write_text(f"#!{sys.executable}\n" + """
 import json, os, sys
 from pathlib import Path
-keys = ("KNOWLEDGE_SECURITY_ENABLED", "KNOWLEDGE_SECURITY_URL", "KNOWLEDGE_SOURCE_URL")
+keys = ("KNOWLEDGE_SECURITY_ENABLED", "KNOWLEDGE_SECURITY_URL", "KNOWLEDGE_SOURCE_URL", "KNOWLEDGE_BATCH_EXECUTOR_DIR")
 options = {k: os.environ[k] for k in keys if k in os.environ}
 Path("receipt").write_text(json.dumps([sys.argv[1:], sorted(os.environ), os.environ["SERVICE_HOST"], os.getpid(), options]))
 """)
@@ -116,7 +116,7 @@ wait_backend_ready() { wait "$2"; }
 addp_dev_owned_listener() { test "$1" = knowledge-backend && test "$2" = 18236; }
 """ + launch + "\nstart_runtime_knowledge\n"
             protection = {"KNOWLEDGE_SECURITY_ENABLED": "true", "KNOWLEDGE_SECURITY_URL": "http://security.invalid"}
-            source = {"KNOWLEDGE_SOURCE_URL": "http://system.invalid"}
+            source = {"KNOWLEDGE_SOURCE_URL": "http://system.invalid", "KNOWLEDGE_BATCH_EXECUTOR_DIR": "/trusted/executor"}
             for reader, options in ((False, {}), (True, {}), (False, protection), (True, protection),
                                     (True, source), (True, {**source, **protection})):
                 env = dict(PATH=os.environ["PATH"], ROOT_DIR=folder, PROJECT_ROOT=folder, SCRIPT_DIR=str(root / "scripts/dev"),
@@ -174,7 +174,7 @@ addp_dev_owned_listener() { test "$1" = knowledge-backend && test "$2" = 18236; 
             env = {key: "fixture-" + key for key in declared | {"FUTURE" + suffix, "meta_service_client_secret"}}
             env.update(FIXTURE_INPUTS)
             knowledge = dict(KNOWLEDGE_DSN="private", KNOWLEDGE_SEARCH_KEY="index", KNOWLEDGE_SECURITY_ENABLED="true",
-                             KNOWLEDGE_SECURITY_URL="http://security.invalid", KNOWLEDGE_SOURCE_URL="http://system.invalid")
+                             KNOWLEDGE_SECURITY_URL="http://security.invalid", KNOWLEDGE_SOURCE_URL="http://system.invalid", KNOWLEDGE_BATCH_EXECUTOR_DIR="/trusted/executor")
             env.update(PROJECT_ROOT=root, SYSTEM_SERVICE_URL="http://example.invalid", SYSTEM_URL="http://system.invalid",
                        **knowledge, KNOWLEDGE_PUBLISHER_SECRET="publisher",
                        MEILISEARCH_MASTER_KEY="master", POSTGRES_PASSWORD="superuser", MINIO_ROOT_PASSWORD="object",

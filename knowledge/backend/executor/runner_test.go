@@ -227,10 +227,22 @@ func TestPreflightLeavesAttemptAvailable(t *testing.T) {
 			}
 		})
 	}
+	if pdf, err := r.Check(ctx); err != nil || pdf {
+		t.Fatal("preflight must advertise text-only without a reader", err)
+	}
+	t.Run("configured-reader", func(t *testing.T) {
+		// The preflight must check executability without invoking the reader.
+		t.Setenv("KNOWLEDGE_READER", filepath.Join(dir, "venv", "bin", "python"))
+		t.Setenv("KNOWLEDGE_DOCREADER_PORT", "50051")
+		if pdf, err := r.Check(ctx); err != nil || !pdf {
+			t.Fatal("configured PDF capability not detected", err)
+		}
+	})
 	if id, err := r.RunNext(ctx, db, 8); err != nil || id != "" {
 		t.Fatal("other tenant should have no work", err)
 	}
-	a, err := claimNext(ctx, db, 7, "test", time.Minute, true)
+	r.textOnly = true
+	a, err := r.claimNext(ctx, db, 7)
 	must(t, err)
 	if a == nil || a.Lease.ExecutionID != p.ID || a.Lease.Attempt != 1 {
 		t.Fatal("original text execution no longer available")
@@ -248,12 +260,55 @@ func TestTextWorkerLeavesMixedBatchPending(t *testing.T) {
 	p, err := Prepare(ctx, db, 7, raw)
 	must(t, err)
 	must(t, Bind(ctx, db, grant(p), [][]int64{{1}, {1}}))
-	if a, err := claimNext(ctx, db, 7, "text", time.Minute, true); err != nil || a != nil {
+	r := Runner{Worker: "text", LeaseDuration: time.Minute, textOnly: true}
+	if a, err := r.claimNext(ctx, db, 7); err != nil || a != nil {
 		t.Fatal("text worker claimed a mixed batch", err)
 	}
 	a, err := ClaimNext(ctx, db, 7, "pdf", time.Minute)
 	must(t, err)
 	if a == nil || a.Lease.ExecutionID != p.ID || a.Lease.Attempt != 1 {
 		t.Fatal("mixed batch not available to PDF worker")
+	}
+}
+
+func TestExactExecutionNeverDrainsOtherWork(t *testing.T) {
+	db := postgresDB(t)
+	ctx := actor(t.Context(), "31")
+	bind := func(item int64) Pending {
+		_, raw := seed(t, db, item)
+		p, err := Prepare(ctx, db, 7, raw)
+		must(t, err)
+		must(t, Bind(ctx, db, grant(p), [][]int64{{1}}))
+		return p
+	}
+	first, second := bind(910), bind(911)
+	r := Runner{Worker: "exact", LeaseDuration: time.Minute, ExecutionID: second.ID}
+	none := func(tenant int) {
+		t.Helper()
+		a, err := r.claimNext(ctx, db, tenant)
+		must(t, err)
+		if a != nil {
+			t.Fatal("exact claim dispatched unrelated work")
+		}
+	}
+	none(8)
+	tx := db.Begin()
+	must(t, tx.Error)
+	defer tx.Rollback()
+	_, err := lockedPending(tx, second.identity())
+	must(t, err)
+	// A SKIP LOCKED miss on the requested row cannot select the older row.
+	none(7)
+	must(t, tx.Rollback().Error)
+	a, err := r.claimNext(ctx, db, 7)
+	must(t, err)
+	if a == nil || a.Grant.Pending != second {
+		t.Fatal("did not claim the exact pending execution")
+	}
+	none(7)
+	a, err = ClaimNext(ctx, db, 7, "queue", time.Minute)
+	must(t, err)
+	if a == nil || a.Grant.Pending != first || a.Lease.Attempt != 1 {
+		t.Fatal("untargeted queue entry changed")
 	}
 }

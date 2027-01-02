@@ -2,9 +2,12 @@
   <section class="batch" :aria-label="t('knowledge.batchLink')">
     <header>
       <strong>{{ t('knowledge.batchLink') }}</strong>
-      <span aria-live="polite">{{ t('knowledge.batchProgress', { done, total: rows.length }) }}</span>
+      <span v-if="!background" aria-live="polite">{{ t('knowledge.batchProgress', { done, total: rows.length }) }}</span>
     </header>
-    <p v-if="!started">{{ t('knowledge.batchWarning', { library }) }}</p>
+    <el-alert v-if="background" :closable="false" show-icon
+              :type="background === 'submitted' ? 'success' : ['unknown', 'rejected'].includes(background) ? 'warning' : 'info'"
+              :title="t('knowledge.background.' + background, { library, count: entries.length, batch: batchId })" />
+    <p v-else-if="!started">{{ t('knowledge.batchWarning', { library }) }}</p>
     <el-progress v-else :percentage="Math.floor(done * 100 / rows.length)" :show-text="false" />
     <ul>
       <li v-for="row in rows" :key="row.item.identity.locator">
@@ -13,11 +16,14 @@
             <strong>{{ row.item.display.label }}</strong>
             <small>{{ row.item.display.engine_name }} · {{ row.item.display.path }}</small>
           </div>
-          <el-button v-if="!started" text @click="emit('preview', row.item.raw.node)">{{ t('knowledge.preview') }}</el-button>
+          <el-button v-if="!started && !batchId" text @click="emit('preview', row.item.raw.node)">{{ t('knowledge.preview') }}</el-button>
           <el-button v-if="!running && !blocked && row.retryable" text type="primary" @click="retry(row)">
             {{ t('knowledge.batchRetryItem') }}
           </el-button>
-          <el-tag :type="row.error ? 'danger' : row.status === 'batchLinked' ? 'success' : 'info'">
+          <el-tag v-if="batchId && row.status === 'batchWaiting'" type="info">
+            {{ t('knowledge.background.' + background + 'Item') }}
+          </el-tag>
+          <el-tag v-else :type="row.error ? 'danger' : row.status === 'batchLinked' ? 'success' : 'info'">
             {{ t('knowledge.' + row.status) }}
           </el-tag>
         </div>
@@ -27,11 +33,20 @@
       </li>
     </ul>
     <footer>
-      <el-button v-if="running" :disabled="stopping" @click="stopping = true">{{ t('knowledge.stopBatch') }}</el-button>
+      <template v-if="background === 'review'">
+        <el-button @click="background = ''">{{ t('knowledge.background.back') }}</el-button>
+        <el-button type="primary" @click="submit">{{ t('knowledge.background.confirm') }}</el-button>
+      </template>
+      <el-button v-else-if="background === 'sending'" loading>{{ t('knowledge.background.sendingItem') }}</el-button>
+      <el-button v-else-if="batchId" @click="emit('close')">{{ t('knowledge.closeBatch') }}</el-button>
+      <el-button v-else-if="running" :disabled="stopping" @click="stopping = true">{{ t('knowledge.stopBatch') }}</el-button>
       <template v-else>
         <el-button @click="emit('close')">{{ t(started ? 'knowledge.closeBatch' : 'knowledge.cancel') }}</el-button>
         <el-button v-if="!blocked && remaining.length" type="primary" @click="resume">
           {{ t('knowledge.batchResume', { count: remaining.length }) }}
+        </el-button>
+        <el-button v-if="!started && entries" @click="background = 'review'">
+          {{ t('knowledge.background.action') }}
         </el-button>
         <el-button v-if="!started" type="primary" :disabled="done === rows.length" @click="start">
           {{ t('knowledge.confirmBatch', { count: rows.length - done }) }}
@@ -42,11 +57,12 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { createLatestRequestScope, documentCapabilityFacts } from '@common-ui'
-import { linkDocument } from '../api/libraries'
+import { libraries, linkDocument, submitBackgroundIndex } from '../api/libraries'
 import { documentPath, documentPathFromIds } from '../document'
+import { backgroundEntries } from '../folderDocuments'
 import { knowledgeActionMessage } from '../errorMessages'
 import SourceReadRequest from './SourceReadRequest.vue'
 
@@ -79,8 +95,40 @@ const done = computed(() => rows.value.filter(row => !['batchWaiting', 'status_b
 
 const remaining = computed(() => rows.value.filter(row => row.status === 'batchStopped'))
 
+const entries = ref(null), background = ref(''), batchId = ref('')
+onMounted(async () => {
+  const waiting = rows.value.filter(row => row.status === 'batchWaiting')
+  if (!waiting.length || typeof globalThis.crypto?.randomUUID !== 'function') return
+  const ticket = scope.invalidate()
+  try {
+    const capabilities = await scope.request(options => libraries.get('/' + library + '/background-indexing', options))
+    if (scope.current(ticket)) entries.value = backgroundEntries(waiting.map(row => row.item), capabilities)
+  } catch {
+    // Missing or unavailable background support must not block online linking.
+    entries.value = null
+  }
+})
+
+async function submit() {
+  if (background.value !== 'review' || batchId.value || started.value || props.library !== library) return
+  batchId.value = crypto.randomUUID()
+  background.value = 'sending'
+  const ticket = scope.invalidate()
+  try {
+    const body = { batch: batchId.value, entries: entries.value }
+    const result = await scope.request(options => submitBackgroundIndex(library, body, options))
+    if (!scope.current(ticket)) return
+    const accepted = result?.batch === batchId.value && typeof result.execution_id === 'string' &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(result.execution_id)
+    background.value = accepted ? 'submitted' : 'unknown'
+  } catch (error) {
+    if (!scope.current(ticket)) return
+    background.value = [400, 401, 403].includes(error?.response?.status) ? 'rejected' : 'unknown'
+  }
+}
+
 function start() {
-  if (started.value) return
+  if (started.value || background.value) return
   started.value = true
   return dispatch(rows.value.filter(row => row.status === 'batchWaiting'))
 }

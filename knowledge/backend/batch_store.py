@@ -110,13 +110,23 @@ class BatchStore:
             raise PermissionError("batch plan changed")
         return current
 
-    async def create(self, plan: BatchPlan, *, member: int) -> BatchRecord:
+    async def require_new_selection(self, batch: UUID, items: list[int]) -> None:
+        row = await (await self.db.execute(
+            "SELECT EXISTS (SELECT FROM knowledge_batch WHERE tenant=%s AND library=%s AND batch=%s) "
+            "OR EXISTS (SELECT FROM pdf_generation WHERE tenant=%s AND library=%s "
+            "AND item=ANY(%s) AND state IN ('building','active'))",
+            (self.tenant, self.library, batch, self.tenant, self.library, items),
+        )).fetchone()
+        if row[0]:
+            raise BatchWorkerConflict("batch or item already exists")
+
+    async def create(self, plan: BatchPlan, *, member: int, submission: UUID | None = None) -> BatchRecord:
         async with self.db.transaction():
-            record = await self._insert(plan, uuid4())
+            record = await self._insert(plan, submission or uuid4(), exclusive=submission is not None)
             await require_library_member(self.db, self.tenant, self.library, member, True, lock=True)
             return record
 
-    async def _insert(self, plan: BatchPlan, batch: UUID) -> BatchRecord:
+    async def _insert(self, plan: BatchPlan, batch: UUID, *, exclusive: bool = False) -> BatchRecord:
         if (plan.tenant, plan.library) != (self.tenant, self.library):
             raise PermissionError("batch scope mismatch")
         states = {entry.idempotency_key: "pending" for entry in plan.entries}
@@ -126,6 +136,8 @@ class BatchStore:
             f"RETURNING {_COLUMNS}",
             (batch, self.tenant, self.library, Jsonb(plan.to_payload()), Jsonb(states)),
         )).fetchone()
+        if exclusive and not row:
+            raise BatchWorkerConflict("duplicate submission")
         record = self._decode(row) if row else await self.get(batch)
         if record.plan != plan:
             raise BatchWorkerConflict("batch identity already in use")

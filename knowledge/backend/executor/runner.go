@@ -19,24 +19,42 @@ type Runner struct {
 	BackendDir    string
 	Worker        string
 	LeaseDuration time.Duration
-	protected     bool
-	textOnly      bool
+	// ExecutionID restricts the queue to one online submission. Empty selects
+	// the oldest eligible execution in the tenant for the standalone worker.
+	ExecutionID string
+	protected   bool
+	textOnly    bool
 }
 
 // RunNext returns the claimed execution ID even if work stops partway through.
 // The caller must not requeue it. A crashed worker is handled by expiry recovery.
 func (r Runner) RunNext(ctx context.Context, db *gorm.DB, tenant int) (string, error) {
+	child, err := r.prepare(ctx)
+	if err != nil {
+		return "", err
+	}
+	return r.runNext(ctx, db, tenant, child)
+}
+
+// Check runs the same local preflight as RunNext without touching the queue.
+// Its result indicates whether the deployment can also process PDF batches.
+func (r Runner) Check(ctx context.Context) (bool, error) {
+	_, err := r.prepare(ctx)
+	return err == nil && !r.textOnly, err
+}
+
+func (r *Runner) prepare(ctx context.Context) (func(context.Context) *exec.Cmd, error) {
 	if !filepath.IsAbs(r.BackendDir) {
-		return "", ErrScope
+		return nil, ErrScope
 	}
 	// Check the deployment before consuming the single permitted attempt.
 	python, err := exec.LookPath(filepath.Join(r.BackendDir, "venv", "bin", "python"))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	env, err := r.childEnvironment()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	child := func(ctx context.Context) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, python, "-E", "-s", "-B", "-m", "batch_child")
@@ -46,9 +64,9 @@ func (r Runner) RunNext(ctx context.Context, db *gorm.DB, tenant int) (string, e
 	check := child(ctx)
 	check.Args = append(check.Args, "--check")
 	if err := check.Run(); err != nil {
-		return "", err
+		return nil, err
 	}
-	return r.runNext(ctx, db, tenant, child)
+	return child, nil
 }
 
 // Freeze the same deployment settings for preflight, every child and the Go
@@ -86,7 +104,7 @@ func (r Runner) runNext(ctx context.Context, db *gorm.DB, tenant int, child func
 	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested {
 		return "", ErrScope
 	}
-	a, err := claimNext(ctx, db, tenant, r.Worker, r.LeaseDuration, r.textOnly)
+	a, err := r.claimNext(ctx, db, tenant)
 	if err != nil || a == nil {
 		return "", err
 	}

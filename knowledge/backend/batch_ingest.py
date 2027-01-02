@@ -1,10 +1,4 @@
-"""Internal batch planning for Knowledge directory ingestion.
-
-The public Knowledge API currently links one Meta item at a time.  This module
-keeps folder-batch concerns at the planning boundary so a future worker can
-reuse the existing ``pdf_generation`` lifecycle without adding a second state
-machine or a second source-format registry.
-"""
+"""Plan batch entries for the existing document lifecycle and format registry."""
 
 from __future__ import annotations
 

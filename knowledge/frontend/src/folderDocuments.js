@@ -1,5 +1,5 @@
 import { parseLocator } from '../../../common-frontend/basic/src/types/resourceLocator.js'
-import { isSearchableDocument } from '../../../common-frontend/basic/src/utils/documentCapabilities.mjs'
+import { documentCapabilityFacts, isSearchableDocument } from '../../../common-frontend/basic/src/utils/documentCapabilities.mjs'
 import { selectionFromResourceTreeNode } from '../../../common-frontend/basic/src/utils/resourceSelection.js'
 import { documentPath } from './document.js'
 
@@ -69,4 +69,28 @@ export async function discoverFolderDocuments(library, selection, readNode, sign
     verify(observed === total)
   }
   return documents
+}
+
+// A background batch has a single destination (the library root). Never
+// silently drop a file, rename a collision or flatten a typed Git identity.
+export function backgroundEntries(selections, capabilities) {
+  if (capabilities?.enabled !== true || typeof capabilities.pdf !== 'boolean' ||
+      !selections.length || selections.length > batchLimit) return null
+  const entries = [], names = new Set(), ids = new Set()
+  for (const selection of selections) {
+    const { engine, node } = selection.raw
+    const locator = parseLocator(selection.identity.locator)
+    const name = locator.path.at(-1)
+    const type = engine?.engine_type?.trim().toLowerCase()
+    if (!type || type === 'git' || node.metadata?.storage?.catalog_path !== undefined ||
+        !Number.isSafeInteger(locator.itemId) || locator.itemId <= 0 ||
+        String(engine.id) !== String(locator.engineId) || node.locator !== selection.identity.locator ||
+        !selectableDocument(node, { locator }) || (!capabilities.pdf && documentCapabilityFacts(node).format === 'pdf') ||
+        !name || name !== name.trim() || name === '.' || name === '..' || [...name].length > 120 ||
+        /[\\/\p{C}]/u.test(name) || names.has(name) || ids.has(locator.itemId)) return null
+    names.add(name)
+    ids.add(locator.itemId)
+    entries.push({ engine_id: locator.engineId, item: locator.itemId, relative_path: name })
+  }
+  return entries
 }
