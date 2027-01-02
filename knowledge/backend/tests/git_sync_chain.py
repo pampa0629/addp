@@ -61,7 +61,8 @@ async def run(config):
         install_database(installer, password)
     infra = Path(__file__).resolve().parents[3] / "scripts/infra"
     with psycopg.connect(**owner, autocommit=True) as installer:
-        for script in ("install-knowledge-execution-scope.sql", "install-knowledge-git-sync.sql"):
+        for script in ("install-knowledge-execution-scope.sql", "install-knowledge-git-sync.sql",
+                       "install-knowledge-git-history.sql"):
             installer.execute((infra / script).read_text())
     dsn = make_conninfo(config["dsn"], user="addp_knowledge", password=password)
     endpoint = f"http://127.0.0.1:{int(config['search_port'])}"
@@ -138,6 +139,16 @@ async def run(config):
         async def check(left, right, results):
             active = await rows("SELECT library,git_blob FROM pdf_generation WHERE state='active' ORDER BY library")
             assert active == [(a, left), (b, right)], active
+            for scope in scopes:
+                library = scope["library_id"]
+                params = (tenant, library, engine, config["item"], scope["revision"])
+                query = "SELECT trigger_type,status,result FROM git_sync_history(%s,%s,%s,%s,%s)"
+                visible = await rows(query, params)
+                assert visible == [r[1:] for r in reversed(results) if r[0] == library][:20], visible
+                for i in range(4):
+                    wrong = list(params)
+                    wrong[i] += 1
+                    assert not await rows(query, wrong)
             with psycopg.connect(**owner) as audit:
                 history = audit.execute("""SELECT (execution_config->>'library_id')::bigint,trigger_type,status,
                      metadata->>'result' FROM common.task_executions WHERE task_type='knowledge_git_sync'

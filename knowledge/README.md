@@ -30,6 +30,10 @@ Git 文件在关联和刷新时绑定实际读取内容对应的 Git blob ID。K
 
 [知识库来源许可](../docs/spec/addp授权上下文规范.md#527-知识库来源许可)由来源管理者批准。配置人离职后，其他编辑者可以检查或停用配置。后台同步默认关闭，启用条件见[独立运行账号和部署步骤](../docs/spec/configuration/部署环境与密钥.md#postgresql-的-knowledge-执行隔离)。
 
+在知识库文档列表选择已关联、已有生效版本的 Git 文件，关闭预览后点击“Git 后台同步”。所有者或编辑者可发布配置、刷新状态和停用配置。发布和停用都需要确认。仅打开面板不会签发许可或启动任务。“跟随 Git 更新”只在当前页面生效，可以独立使用。
+
+面板分别显示配置版本、来源许可预检和当前实例的后台同步开关。预检未通过时请核对来源许可及访问权限，不能单凭预检判断撤销或到期。开关只反映处理请求的实例，不表示集群健康。通过文档路径下的 `GET /git-publication/{revision}/executions` 查看当前配置最近 20 次执行。未安装查询函数时 `items` 为 `null`，已安装但尚无记录时为 `[]`。配置已停用或关联已替换时，旧版本查询返回 409。
+
 1. 编辑者以自己的原件读权核验当前索引，向库内文档路径 `/{library}/engines/{engine}/items/{item}/generations/{generation}/git-publication` 发起 POST。只允许已关联、版本一致的 Git 文档。再次发布前需停用原配置。
 2. 来源管理者核对库、引擎、引用和文件，用返回的发布范围向 System 办理。引擎 ID 放在路径中，其余字段连同引擎当前 `connection_version`、`expiry_mode`、按需提供的 `expires_at` 和 `reason` 放入请求体。按版本查询或撤销时使用同一引擎。System 核验来源，Knowledge 在预检时核对当前关联。两者各自保存审计事实。
 3. 编辑者在文档路径下通过 `GET /git-publication` 读取当前发布范围，向 `/git-publication/{revision}/check` 发起 POST。Knowledge 使用租户服务身份向 System 预检。204 表示许可与当前发布匹配，不能用于直接读取文件。无许可、已撤销或到期时拒绝。原件读取、引用和检索仍分别核验访问者。
