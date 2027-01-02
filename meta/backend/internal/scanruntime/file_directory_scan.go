@@ -196,6 +196,9 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 		}
 	}
 	workerCount := 1
+	if plan.nfsNode && plan.complete && failures.Err() == nil && len(remainingFiles) > 1 {
+		workerCount = nfsDirectoryWorkers
+	}
 	if resource.EngineType == "git" {
 		workerCount = scanFileItemConcurrency
 	}
@@ -203,7 +206,10 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 		if snapshot != nil {
 			file.GitBlobID = snapshot.objects[catalogPathKey(file.EngineCatalogPath)]
 		}
-		plan.progress.Operation("saving", file.Path)
+		if workerCount > 1 {
+			scanCtx = scanflow.WithFileItemProgress(scanCtx)
+		}
+		scanflow.FileProgressFrom(scanCtx).Operation("saving", file.Path)
 		result := s.scanSingleFileItem(fileSingleItemScanInput{
 			ctx:           scanCtx,
 			contentReader: contentReader,

@@ -14,12 +14,24 @@ type fileProgressKey struct{}
 type FileProgress struct {
 	mu       sync.Mutex
 	reporter ProgressReporter
+	parent   *FileProgress
 	snapshot models.ScanProgress
 }
 
 func WithFileProgress(ctx context.Context, reporter ProgressReporter) (context.Context, *FileProgress) {
 	p := &FileProgress{reporter: reporter}
 	return context.WithValue(ctx, fileProgressKey{}, p), p
+}
+
+// WithFileItemProgress keeps byte and range counters private to one worker.
+// The execution sees one coherent path and operation per report. The directory
+// coordinator retains ownership of planned and completed item counts.
+func WithFileItemProgress(ctx context.Context) context.Context {
+	parent := FileProgressFrom(ctx)
+	if parent == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, fileProgressKey{}, &FileProgress{parent: parent})
 }
 
 func FileProgressFrom(ctx context.Context) *FileProgress {
@@ -36,6 +48,18 @@ func (p *FileProgress) Update(change func(*models.ScanProgress)) {
 	before := p.snapshot
 	change(&p.snapshot)
 	if before == p.snapshot {
+		return
+	}
+	if p.parent != nil {
+		p.parent.Update(func(s *models.ScanProgress) {
+			local := p.snapshot
+			s.Operation, s.CurrentPath = local.Operation, local.CurrentPath
+			s.CurrentBytesRead, s.CurrentBytesTotal = local.CurrentBytesRead, local.CurrentBytesTotal
+			s.CurrentRangeBytesRead, s.CurrentRangesRead = local.CurrentRangeBytesRead, local.CurrentRangesRead
+			s.IndexCleanupTotal += local.IndexCleanupTotal - before.IndexCleanupTotal
+			s.IndexCleanupCompleted += local.IndexCleanupCompleted - before.IndexCleanupCompleted
+			s.IndexCleanupFailed += local.IndexCleanupFailed - before.IndexCleanupFailed
+		})
 		return
 	}
 	p.snapshot.LastProgressAt = time.Now().UTC()
