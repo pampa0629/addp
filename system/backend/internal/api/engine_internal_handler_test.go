@@ -229,6 +229,10 @@ func TestRegisterRuntimeEngineKeepsSubmittedCapabilitiesForBuiltinCustomRuntime(
 	}
 }
 
+func TestBuiltinModel3DRegistrationRecordsAuthenticatedOwner(t *testing.T) {
+	testBuiltinWorkflowRegistration(t, "model3d_workflow", "addp-model3d")
+}
+
 func TestBuiltinSparkRegistrationRecordsAuthenticatedOwner(t *testing.T) {
 	testBuiltinWorkflowRegistration(t, "spark_workflow", "addp-spark")
 }

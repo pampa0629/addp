@@ -30,6 +30,7 @@ type FormatImplementationSnapshot struct {
 	RuntimeContainerSlice       bool `json:"runtime_container_slice_provider_factory,omitempty"`
 	RuntimeContainerInfo        bool `json:"runtime_container_info_provider_factory,omitempty"`
 	RuntimeTable                bool `json:"runtime_table_provider_factory,omitempty"`
+	RuntimeModel3D              bool `json:"runtime_model_3d_provider,omitempty"`
 	RuntimeMediaInfo            bool `json:"runtime_media_info_provider_factory,omitempty"`
 	RuntimeScopeTableReader     bool `json:"runtime_scope_table_reader_factory,omitempty"`
 	RuntimeScopeTableWriter     bool `json:"runtime_scope_table_writer_factory,omitempty"`
@@ -53,7 +54,7 @@ type FormatImplementationSnapshot struct {
 
 func (s FormatImplementationSnapshot) requiresRuntime() bool {
 	return s.RuntimeFormatDetector || s.RuntimeContainerSlice || s.RuntimeContainerInfo ||
-		s.RuntimeTable || s.RuntimeMediaInfo || s.RuntimeScopeTableReader || s.RuntimeScopeTableWriter
+		s.RuntimeModel3D || s.RuntimeTable || s.RuntimeMediaInfo || s.RuntimeScopeTableReader || s.RuntimeScopeTableWriter
 }
 
 // AllowsExternalTableRuntimeOverride reports whether the current built-in
@@ -140,6 +141,7 @@ func implementationSnapshotForFormat(formatType FormatType) FormatImplementation
 	_, status.RuntimeContainerInfo = plugin.(RuntimeContainerInfoProviderFactory)
 	_, status.RuntimeContainerSlice = plugin.(RuntimeContainerSliceProviderFactory)
 	_, status.RuntimeTable = plugin.(RuntimeTableProviderFactory)
+	_, status.RuntimeModel3D = plugin.(RuntimeModel3DProvider)
 	_, status.RuntimeMediaInfo = plugin.(RuntimeMediaInfoProviderFactory)
 	_, status.RuntimeScopeTableReader = plugin.(RuntimeScopeTableReaderFactory)
 	_, status.RuntimeScopeTableWriter = plugin.(RuntimeScopeTableWriterFactory)

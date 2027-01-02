@@ -32,7 +32,7 @@
 - `document` 覆盖 `pdf`、`doc`、`docx`、`rtf`、`pptx`、`wps`、`text`、`markdown`、`html`、`xml` 和文档型 JSON。
 - `media` 覆盖图片、`img`、`jpeg2000`、`envi`、`grd`、`pmtiles`、`raster_mosaic` 及音视频。ENVI 是双文件组成，GRD 当前限 Surfer 7／6 Binary／6 ASCII。
 - `container` 覆盖 `excel`、`sqlite`、`geopackage`、`udb`、`udbx`、`access`、`filegdb`、`pgeo`、`kml`、`kmz`、`gml`、`topojson`、`netcdf`、`grib`、`zip`。Access 仅识别声明，深扫确认 PGeo 后才沿只读链路读取。JSON 不作为 container。
-- `model_3d` 覆盖 `glb`、`gltf`、`obj`、`stl`、`fbx`、`dae`、`3ds`、`sgm`、`skp`、`max`、`ifc`、网格 PLY、`osgb`、`osgb_scene`、`s3m`、`3dtiles`。
+- `model_3d` 覆盖 `glb`、`gltf`、`obj`、`stl`、`fbx`、`dae`、`3ds`、`sgm`、`skp`、`max`、`ifc`、`gim`、网格 PLY、`osgb`、`osgb_scene`、`s3m`、`3dtiles`。
 - `point_cloud` 覆盖 `las`、`laz`、`copc`、`e57`、`pcd`、`xyz`、`ept`，点云型 PLY 按内容归类。`gaussian_splat` 覆盖 `splat`、`ksplat` 及相应 PLY。
 
 `KMZ` 是单文件只读容器，唯一成员必须是根目录 KML。RDF、GraphML、GEXF、RVT、3MX、SLPK、Potree、SPZ、RAR、TAR 仍是示例或后续方向，不能列为已注册内置格式。

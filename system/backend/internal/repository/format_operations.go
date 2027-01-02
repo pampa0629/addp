@@ -44,7 +44,7 @@ func registeredOperations(s format.FormatCapabilitySnapshot) FormatOperations {
 	ops := FormatOperations{Identify: none, Metadata: none, Read: none, Preview: none, Write: none}
 	impl := s.Implementations
 	id := s.Descriptor.Identification
-	if impl.RuntimeFormatDetector {
+	if impl.RuntimeFormatDetector || impl.RuntimeModel3D {
 		ops.Identify = runtimeOperation("probe")
 	} else if len(id.Extensions)+len(id.FileNames)+len(id.RelativePaths)+len(id.MimeTypes)+len(id.ContentSignatures) > 0 {
 		ops.Identify = coreOperation("candidate")
@@ -59,7 +59,7 @@ func registeredOperations(s format.FormatCapabilitySnapshot) FormatOperations {
 		impl.DocumentInfoProvider || impl.MediaInfoProvider || impl.Model3DInfoProvider || impl.ScopeModel3DInfoProvider ||
 		impl.PointCloudInfoProvider || impl.ScopePointCloudInfoProvider || impl.GaussianSplatInfoProvider || impl.ContainerInfoProvider:
 		ops.Metadata = coreOperation("inspect")
-	case impl.RuntimeTable || impl.RuntimeContainerInfo || impl.RuntimeMediaInfo:
+	case impl.RuntimeTable || impl.RuntimeContainerInfo || impl.RuntimeMediaInfo || impl.RuntimeModel3D:
 		ops.Metadata = runtimeOperation("inspect")
 	}
 
@@ -116,6 +116,10 @@ func registeredOperations(s format.FormatCapabilitySnapshot) FormatOperations {
 		plugin, _ := format.GetFormatPlugin(s.Descriptor.Format)
 		if f, ok := plugin.(format.RuntimeFormatDetectorFactory); ok {
 			ops.Identify.RequiredOperators = f.RequiredFormatDetectionOperators()
+		}
+		if f, ok := plugin.(format.RuntimeModel3DProvider); ok {
+			ops.Identify.RequiredOperators = f.RequiredModel3DProbeOperators()
+			ops.Metadata.RequiredOperators = f.RequiredModel3DInfoOperators()
 		}
 		if ops.Metadata.RuntimeRequired {
 			switch f := plugin.(type) {

@@ -115,11 +115,13 @@ def test_operator_metadata_contract_and_modes():
     assert [operator["name"] for operator in ops] == [
         "osgb_to_glb", "gltf_to_glb", "fbx_to_glb", "obj_to_glb", "stl_to_glb", "ifc_to_glb",
         "dae_to_glb", "3ds_to_glb", "skp_to_glb", "max_to_glb", "osgb_scene_to_3dtiles", "gaussian_splat_to_ksplat", "building_extrude", "building_texture", "building_facade", "building_roof_reconstruct", "terrain_model", "building_ground", "road_drape", "tree_ground", "aerial_model", "photogrammetry_reconstruct", "tree_model", "road_model", "vehicle_model", "scene_compose", "glb_to_html",
+        "gim_probe", "gim_inspect",
     ]
     assert_operator_metadata_contract(ops, expected_engine_type="model3d_workflow")
     assert all(operator["execution_modes"] == ["workflow", "direct"] for operator in ops[:12])
-    assert all(op["execution_modes"] == ["workflow"] for op in ops[12:])
-    assert all(operator["effects"] == ["read", "write"] for operator in ops)
+    assert all(op["execution_modes"] == ["workflow"] for op in ops[12:-2])
+    assert all(op["execution_modes"] == ["direct"] and op["effects"] == ["read"] for op in ops[-2:])
+    assert all(operator["effects"] == ["read", "write"] for operator in ops[:-2])
 
 
 def test_converter_dependencies_requires_explicit_engine_bound_binaries():

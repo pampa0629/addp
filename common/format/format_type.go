@@ -88,6 +88,7 @@ const (
 	FormatSGM       FormatType = "sgm"
 	FormatSKP       FormatType = "skp"
 	FormatMAX       FormatType = "max"
+	FormatGIM       FormatType = "gim"
 	FormatIFC       FormatType = "ifc"
 	FormatPLY       FormatType = "ply"
 	FormatSplat     FormatType = "splat"
