@@ -2369,8 +2369,12 @@ start_runtime_knowledge() (
     addp_prepare_python_backend "$ROOT_DIR" knowledge || exit 1
     addp_prepare_python_build_identity "$ROOT_DIR" knowledge || exit 1
     cd "$ROOT_DIR/knowledge/backend" || exit 1
-    # generate_service_urls 总会生成 Manager 地址。只有显式配置解析器才启用取件通道。
-    if [ -z "${KNOWLEDGE_READER:-}" ]; then unset MANAGER_URL GRPC_AUTH_TOKEN; fi
+    # generate_service_urls 自动生成的 Manager 地址不能覆盖显式选择的 System 取件通道。
+    if [ -z "${KNOWLEDGE_READER:-}" ]; then
+      unset MANAGER_URL GRPC_AUTH_TOKEN KNOWLEDGE_SOURCE_URL
+    elif [ -n "${KNOWLEDGE_SOURCE_URL:-}" ]; then
+      unset MANAGER_URL
+    fi
     (
       export SERVICE_HOST=127.0.0.1
       export KNOWLEDGE_SERVICE_CLIENT_SECRET KNOWLEDGE_DSN KNOWLEDGE_SEARCH_KEY
