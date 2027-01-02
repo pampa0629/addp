@@ -3,19 +3,19 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"strconv"
+
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/authorization"
 	"github.com/addp/common/client"
-
 	commonAuth "github.com/addp/common/middleware/auth"
 	commoni18n "github.com/addp/common/middleware/i18n"
 	metai18n "github.com/addp/meta/i18n"
 	"github.com/addp/meta/internal/models"
 	"github.com/addp/meta/internal/service"
 	"github.com/gin-gonic/gin"
-	"io"
-	"net/http"
-	"strconv"
 )
 
 type scanManagementScopeClient interface {
@@ -23,7 +23,7 @@ type scanManagementScopeClient interface {
 }
 
 // CancelScanExecution godoc
-// @Summary 请求取消 PG basic 集中扫描 | Request cancellation of a centralized PG basic scan
+// @Summary 管理范围内取消 PG 基础采集或 NFS 目录扫描 | Cancel a managed PG basic or NFS directory scan
 // @Description 需要独立取消权限及当前引擎管理范围。已放行枚举允许结束，下次枚举停止；返回当前执行状态，受理不代表运行体已停止，不关闭定时 | Requires independent cancel permission and current engine management scope. An admitted enumeration may finish, but the next is blocked. Acceptance does not mean the runner has stopped and does not disable scheduling
 // @Tags Meta Scan
 // @Produce json
@@ -36,6 +36,26 @@ type scanManagementScopeClient interface {
 // @x-addp-required-permissions ["meta.scan_task.cancel"]
 // @Router /executions/{execution_id}/cancel [post]
 func (h *Handler) CancelScanExecution(c *gin.Context) {
+	h.cancelScan(c, false)
+}
+
+// CancelOwnNodeScan godoc
+// @Summary 取消本人发起的 NFS 目录扫描 | Cancel your own NFS directory scan
+// @Description 复核当前执行权限和冻结范围。运行中仅记录取消请求，轮询至终态 | Rechecks current execution rights and frozen scope. Poll until terminal after acceptance
+// @Tags Meta Scan
+// @Produce json
+// @Security BearerAuth
+// @Param execution_id path string true "执行 ID | Execution ID"
+// @Success 202 {object} models.ScanExecutionResponse "取消已受理或执行已结束 | Cancellation accepted or execution already ended"
+// @Failure 400,401,403,404,409,503 {object} map[string]interface{} "请求失败 | Request failed"
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["meta.scan_task.execute"]
+// @Router /executions/{execution_id}/cancel-own [post]
+func (h *Handler) CancelOwnNodeScan(c *gin.Context) {
+	h.cancelScan(c, true)
+}
+
+func (h *Handler) cancelScan(c *gin.Context, own bool) {
 	commonapi.NoStore(c)
 	auth, ok := commonAuth.AuthContextFromGin(c)
 	if !ok || auth.Principal.Type != "user" || auth.Delegation != nil || auth.Context.TenantMembershipID == nil {
@@ -49,7 +69,7 @@ func (h *Handler) CancelScanExecution(c *gin.Context) {
 		respondScanManagementError(c, commonapi.ErrForbidden)
 		return
 	}
-	if h.executionService == nil || h.scanManagementScope == nil {
+	if h.executionService == nil || (!own && h.scanManagementScope == nil) {
 		commonapi.RespondError(c, http.StatusServiceUnavailable, commoni18n.T(c, commoni18n.MsgAuthorizationServiceUnavailable))
 		return
 	}
@@ -60,9 +80,18 @@ func (h *Handler) CancelScanExecution(c *gin.Context) {
 		return
 	}
 	token := commonAuth.CanonicalBearerToken(c.GetHeader("Authorization"))
-	input := service.ScanCancellationActor{PrincipalID: principal, MembershipID: &membership}
+	input := service.ScanCancellationActor{PrincipalID: principal, MembershipID: &membership, AuthorizationVersion: version}
 	tenant := commonAuth.GetTenantID(c)
-	run, err := h.executionService.CancelPGCollection(c.Request.Context(), tenant, c.Param("execution_id"), input, func(ctx context.Context, engineID uint) error {
+	if own {
+		run, err := h.executionService.CancelOwnNodeScan(scanUserOriginContext(c), tenant, c.Param("execution_id"), input)
+		if err != nil {
+			respondScanManagementError(c, err)
+			return
+		}
+		c.JSON(http.StatusAccepted, models.NewScanExecutionResponse(run))
+		return
+	}
+	run, err := h.executionService.CancelManagedScan(c.Request.Context(), tenant, c.Param("execution_id"), input, func(ctx context.Context, engineID uint) error {
 		observed, err := h.scanManagementScope.GetMetaScanManagementScope(ctx, int64(engineID), "cancel", token)
 		if err != nil {
 			return err

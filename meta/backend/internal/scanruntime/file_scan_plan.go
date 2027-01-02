@@ -10,6 +10,7 @@ import (
 	"github.com/addp/common/format"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/metaitem"
+	"github.com/addp/meta/internal/metapath"
 	"github.com/addp/meta/internal/models"
 	"github.com/addp/meta/internal/scanflow"
 	"github.com/addp/meta/internal/scanresource"
@@ -37,6 +38,7 @@ type fileScanPlan struct {
 	order              []string
 	rootKeys           []string
 	complete           bool
+	nfsNode            bool
 }
 
 // prepareFileScan enumerates each physical directory once. Resolvers and processing
@@ -47,11 +49,13 @@ func (s *FilesystemCatalogRuntime) prepareFileScan(ctx context.Context, reader p
 
 func (s *FilesystemCatalogRuntime) prepareFileScanWithCatalogPaths(ctx context.Context, reader plugin.ContentReadableProvider, provider plugin.EngineCatalogProvider, conn plugin.ConnectionInfo, resource *commonModels.Engine, roots []string, rootCatalogPaths []plugin.EngineCatalogPath, depth string) (*fileScanPlan, error) {
 	plan := &fileScanPlan{directories: make(map[string]*fileDirectoryPlan), catalogDirectories: make(map[string]*fileDirectoryPlan), progress: scanflow.FileProgressFrom(ctx), complete: true}
+	scope := scanresource.MetadataRefreshScope(ctx)
+	plan.nfsNode = resource.EngineType == "nfs" && scope != nil && scope.Query.Kind == "node"
 	plan.progress.Update(func(p *models.ScanProgress) { p.Phase = "discovering" })
 	visiting := make(map[string]bool)
 	var discover func(string, plugin.EngineCatalogPath) (string, error)
 	discover = func(path string, catalogPath plugin.EngineCatalogPath) (string, error) {
-		if err := ctx.Err(); err != nil {
+		if err := scanresource.CheckScanContinuation(ctx); err != nil {
 			return "", err
 		}
 		if catalogPath.Version == "" {
@@ -86,6 +90,18 @@ func (s *FilesystemCatalogRuntime) prepareFileScanWithCatalogPaths(ctx context.C
 					plan.directories[path] = d
 				}
 				return key, nil
+			}
+		}
+		// A worker writes by full name, while claims use the catalog path.
+		// Refuse an ambiguous NFS inventory before resolution or any writes.
+		if err == nil && plan.nfsNode {
+			seen := make(map[string]bool, len(files))
+			for _, file := range files {
+				name := metapath.JoinFSPath(path, file.Name)
+				if seen[name] || file.Path != name {
+					return "", fmt.Errorf("ambiguous NFS file identity in directory %q", path)
+				}
+				seen[name] = true
 			}
 		}
 		if scanresource.DirectDirectoryRefresh(ctx) {
@@ -142,7 +158,7 @@ func (s *FilesystemCatalogRuntime) prepareFileScanWithCatalogPaths(ctx context.C
 	plan.progress.Update(func(p *models.ScanProgress) { p.FilesTotalKnown = plan.complete; p.Phase = "identifying" })
 	var identify func(string, bool) error
 	identify = func(key string, isRoot bool) error {
-		if err := ctx.Err(); err != nil {
+		if err := scanresource.CheckScanContinuation(ctx); err != nil {
 			return err
 		}
 		d := plan.catalogDirectories[key]

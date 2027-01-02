@@ -55,7 +55,12 @@ func RetireCollectionApproval(ctx context.Context, tx *gorm.DB, readEngine func(
 		if run.ExecutionConfig["engine_type"] != "postgresql" || run.ExecutionConfig["scan_depth"] != "basic" {
 			continue
 		}
-		if _, err := owner.cancelPGCollection(ctx, uint(run.TenantID), run.ExecutionID, commonmodels.JSONMap{"reason": "collection_approval_retired"}, func(context.Context, uint) error { return nil }); err != nil {
+		if _, err := owner.recordScanCancellation(ctx, uint(run.TenantID), run.ExecutionID, commonmodels.JSONMap{"reason": "collection_approval_retired"}, func(current *execution.TaskExecution, _ uint) error {
+			if !isPGCollection(current) {
+				return fmt.Errorf("collection changed during retirement")
+			}
+			return nil
+		}); err != nil {
 			return err
 		}
 	}
