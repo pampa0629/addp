@@ -59,6 +59,14 @@ async def freeze_batch_config(access: RequestAccess, library: int, batch: UUID) 
     This is not an authorization decision. Binding a pending execution must check
     the locked plan again, and System independently verifies the frozen targets.
     """
+    config, _, _ = await confirm_sources(access, library, batch)
+    return config
+
+
+async def confirm_sources(
+    access: RequestAccess, library: int, batch: UUID,
+) -> tuple[bytes, BatchRecord, dict[tuple[str, ...], int]]:
+    """Return the checked plan and directory identities alongside the frozen scope."""
     await access.library(library, True)
     store = BatchStore(access.db, access.user.tenant_id, library)
     record = await store.get(batch)
@@ -88,4 +96,4 @@ async def freeze_batch_config(access: RequestAccess, library: int, batch: UUID) 
         raise BatchWorkerConflict("batch changed during confirmation")
     if await store.resolve_directories(record.plan) != directories:
         raise BatchWorkerConflict("batch directories changed during confirmation")
-    return config
+    return config, record, directories
