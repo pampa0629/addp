@@ -39,6 +39,7 @@ type RevokeEngineAccessGrantRequest struct {
 }
 
 type CreateIndependentEngineAccessGrantRequest struct {
+	VersionScope         string                         `json:"version_scope,omitempty" enums:"current,history"`
 	ConfirmDropGrant     bool                           `json:"confirm_drop_grant,omitempty"`
 	RequestID            string                         `json:"request_id"`
 	CatalogPath          engineplugin.EngineCatalogPath `json:"catalog_path"`
@@ -55,6 +56,7 @@ type CreateIndependentEngineAccessGrantRequest struct {
 
 // Create godoc
 // @Summary 显式签发独立数据授权 | Issue explicit independent data access
+// @Description Git read 可指定 version_scope=current（默认）或 history（含当前及该路径历史）。 | Git read accepts version_scope=current (default) or history (current and historical versions of this path).
 // @Description 当前 Tenant User 需授予功能和目标引擎管理范围。精确 DataItem 提交指纹及预期边界摘要，System 独立读取 Meta 完整边界并按已接入 profile 核验；支持持续节点授权的引擎（含 Iceberg REST）显式提交 node_recursive，不带指纹或摘要。整引擎使用经 Meta 核验的递归根路径。节点在期限内覆盖当前及以后新识别项；非递归只覆盖直属项。两种目标互斥，无需企业 Catalog 编目 | Current Tenant User needs Grant creation permission and target engine management scope. Exact DataItems carry fingerprint and expected boundary hash, independently verified from complete Meta facts for admitted profiles. Supported node scopes, including Iceberg REST namespaces, carry explicit node_recursive without item fingerprint/hash. Entire-engine scope uses the Meta-verified recursive root. Covers current and future identified items during validity; nonrecursive scopes cover direct DataItems only. The variants are mutually exclusive and require no enterprise Catalog curation
 // @Description 同命令同操作者同参数重试仅恢复原签发及撤销事实，不续期或恢复读取。不同参数 409；成功不替代消费侧功能权限、当前主体和安全策略 | Identical command, operator and parameters recover issuance and revocation history without renewal or restored access. Changed parameters return 409; success does not replace consumer permissions, current identity or security policy
 // @Description 同目标、接收方和动作已有有效授权时，新命令返回 409 engine_access_grant_relation_exists，不重复发放或静默变更期限；包括业务批准来源 | A new command returns 409 engine_access_grant_relation_exists when the same target, recipient and action already have active access, including business-approved Grants. No duplicate issuance or silent validity change
@@ -91,7 +93,7 @@ func (h *EngineAccessGrantHandler) Create(c *gin.Context) {
 		return
 	}
 	row, err := h.service.CreateIndependentGrant(c.Request.Context(), engineaccess.CreateIndependentGrantInput{
-		Actor: actor, EngineID: engineID, RequestID: id, CatalogPath: request.CatalogPath, NodeRecursive: request.NodeRecursive,
+		VersionScope: request.VersionScope, Actor: actor, EngineID: engineID, RequestID: id, CatalogPath: request.CatalogPath, NodeRecursive: request.NodeRecursive,
 		ItemFingerprint: request.ItemFingerprint, ExpectedBoundaryHash: request.ExpectedBoundaryHash,
 		RecipientType: request.RecipientType, RecipientID: recipientID, Action: request.Action, ConfirmDropGrant: request.ConfirmDropGrant,
 		ExpiryMode: request.ExpiryMode, ExpiresAt: request.ExpiresAt, Reason: request.Reason,

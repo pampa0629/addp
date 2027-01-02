@@ -27,6 +27,7 @@ var ErrGrantRelationExists = errors.Join(commonapi.ErrConflict, errors.New("sour
 // one approval provenance, not a rule store required by read/revoke consumers.
 // RequestID identifies the issuance command; it is not an access credential.
 type sourceGrant struct {
+	VersionScope                 string    `gorm:"default:current"`
 	RequestID                    uuid.UUID `gorm:"type:uuid;primaryKey"`
 	GrantedAt                    time.Time
 	ApprovalMode                 string

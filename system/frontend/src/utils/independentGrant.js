@@ -85,10 +85,12 @@ export function captureIndependentGrant(engineID, requirement, form, candidates,
     if (!(form.expiresAt instanceof Date) || !Number.isFinite(form.expiresAt.getTime()) || form.expiresAt.getTime() <= now) throw new Error('invalidGrant')
     expiresAt = form.expiresAt.toISOString()
   }
-  const fields = { ...(node ? { node_recursive: requirement.node_recursive } : approvedBoundaryFields(path, requirement.binding)), request_id: crypto.randomUUID(), recipient_type: form.recipientType,
+  const versionScope = requirement.engine_type === 'git' && form.action === 'read' ? form.versionScope ?? 'current' : undefined
+  if (versionScope !== undefined && !['current', 'history'].includes(versionScope)) throw new Error('invalidGrant')
+  const fields = { version_scope: versionScope, ...(node ? { node_recursive: requirement.node_recursive } : approvedBoundaryFields(path, requirement.binding)), request_id: crypto.randomUUID(), recipient_type: form.recipientType,
     recipient_id: decimal(candidate.id), action: form.action, ...(form.action === 'drop' ? { confirm_drop_grant: true } : {}), expiry_mode: form.expiryMode, expires_at: expiresAt, reason }
   const encoded = JSON.stringify(fields)
-  return Object.freeze({ action: fields.action, requestID: fields.request_id, payload: `${encoded.slice(0, -1)},"catalog_path":${serializeEngineCatalogTarget({ ...path, engine_id: id })}}`,
+  return Object.freeze({ versionScope, action: fields.action, requestID: fields.request_id, payload: `${encoded.slice(0, -1)},"catalog_path":${serializeEngineCatalogTarget({ ...path, engine_id: id })}}`,
     targetLabel: approvalPathLabel(path) || requirement.engine_name || id, recipientLabel: candidate.name,
     recipientType: fields.recipient_type, recipientID: fields.recipient_id, expiresAt, expiryMode: form.expiryMode,
     nodeRecursive: node ? requirement.node_recursive : undefined, engineRoot: node && path.segments.length === 1, wholeScope: !!requirement.binding?.scope,

@@ -83,7 +83,7 @@ export function resolveMarkdownImageTarget(locator, engineType, reference) {
   return target
 }
 
-export function buildMarkdownImageURL(target, item) {
+export function buildMarkdownImageLocator(target, item) {
   if (!Number.isSafeInteger(item?.id) || item.id <= 0 || item.engine_id !== target.engineId ||
       item.full_name !== target.catalogPath || item.item_type !== target.type ||
       !['file', 'object'].includes(item.item_type)) return ''
@@ -93,5 +93,11 @@ export function buildMarkdownImageURL(target, item) {
     const encoded = btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
     locator += '&catalog_path=' + encoded
   }
+  return locator
+}
+
+export function buildMarkdownImageURL(target, item) {
+  const locator = buildMarkdownImageLocator(target, item)
+  if (!locator) return ''
   return '/api/v1/manager/storage-stream?' + new URLSearchParams({ locator, storage_ref: target.path.join('/') })
 }

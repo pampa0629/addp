@@ -220,3 +220,61 @@ async function fulfillJSON(route, body, status = 200) {
     body: JSON.stringify(body)
   })
 }
+
+test('Git history uses the selected commit for Markdown and images and clears revoked content', async ({ page }) => {
+  const segments = [
+    { term: 'service', kind: 'service', name: '' },
+    { term: 'namespace', kind: 'namespace', name: 'team' },
+    { term: 'repository', kind: 'repository', name: 'repo' },
+    { term: 'ref', kind: 'branch', name: 'main' },
+    { term: 'file', kind: 'file', name: 'README.md' }
+  ]
+  const catalog = { version: 'catalog.path/v1', engine_id: ENGINE.id, segments }
+  const locator = 'addp://engine/12/path/team/repo/main/README.md?type=file&item_id=52977&catalog_path=' +
+    Buffer.from(JSON.stringify(catalog)).toString('base64url')
+  await installMockBackend(page, { locator, text: '# Current', engineType: 'git' })
+  const requests = []
+  const directImages = []
+  await page.route('**/unversioned.png', route => {
+    directImages.push(route.request().url())
+    return route.abort()
+  })
+  let revoked = false
+  await page.route('**/api/v1/meta/items/by-catalog-path?*', route => fulfillJSON(route, {
+    id: 81, full_name: 'team/repo/branch:main/doc/ok.png', engine_id: ENGINE.id, item_type: 'file'
+  }))
+  await page.route('**/api/v1/manager/git-history**', route => {
+    const url = new URL(route.request().url())
+    const params = url.searchParams
+    const number = Number(params.get('page'))
+    const sha = String(number).repeat(40)
+    requests.push(url)
+    if (revoked) return fulfillJSON(route, {}, 403)
+    if (url.pathname.endsWith('/git-history')) return fulfillJSON(route, {
+      items: [{ sha, message: 'Revision ' + number, author: 'Jane', committed_at: '2026-12-01T12:00:00Z' }], has_more: number === 1
+    })
+    if (params.get('revision') !== sha || params.get('locator') !== locator) return fulfillJSON(route, {}, 403)
+    if (params.has('image_locator')) {
+      if (!params.get('image_locator').includes('item_id=81')) return fulfillJSON(route, {}, 403)
+      return route.fulfill({ contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') })
+    }
+    return route.fulfill({ contentType: 'text/plain', body: '# Past ' + number + '\n![Snapshot](doc/ok.png)\n![Unpinned](/unversioned.png)\n<img alt="Unpinned HTML" src="/unversioned.png">' })
+  })
+  await page.goto('/data-explorer?locator=' + encodeURIComponent(locator))
+  await expect(page.getByRole('heading', { name: 'Current' })).toBeVisible()
+  expect(requests).toHaveLength(0)
+  await page.getByRole('tab', { name: '历史版本' }).click()
+  for (const i of [1, 2]) {
+    await page.getByRole('button', { name: 'Revision ' + i }).click()
+    await expect(page.getByRole('heading', { name: 'Past ' + i })).toBeVisible()
+    await expect(page.getByAltText('Snapshot')).toHaveJSProperty('naturalWidth', 1)
+    if (i === 1) await page.getByRole('button', { name: '下一页' }).click()
+  }
+  expect(directImages).toEqual([])
+  expect(requests.filter(url => url.searchParams.has('image_locator'))).toHaveLength(2)
+  revoked = true
+  await page.getByRole('button', { name: 'Revision 2' }).click()
+  await expect(page.getByText('未获得历史读取授权，或授权已失效。')).toBeVisible()
+  await expect(page.getByAltText('Snapshot')).toHaveCount(0)
+  await expect(page.getByText('Past 2')).toHaveCount(0)
+})

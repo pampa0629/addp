@@ -17,6 +17,7 @@ import (
 // Every fixed consumer uses this one credential and rule snapshot after Meta
 // preparation. No caller-supplied AuthContext is accepted as identity evidence.
 type sourceReadEngineVersion struct {
+	history bool
 	ID      uint
 	Version int64
 	PG      bool
@@ -42,6 +43,11 @@ func (r *Repository) observeSourceRules(ctx context.Context, credential, action 
 	batch, err := bindSourceReadTargets(paths, bindings, action, formats)
 	if err != nil {
 		return nil, errSourceReadRules
+	}
+	if expectedEngine != nil && expectedEngine.history {
+		for i := range batch {
+			batch[i].History = true
+		}
 	}
 	return r.observePreparedSourceRules(ctx, action, paths, bindings, batch, expectedTenantID, resolve, qualify, expectedEngine)
 }

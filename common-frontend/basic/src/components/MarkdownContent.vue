@@ -14,6 +14,7 @@ const props = defineProps({
   text: { type: String, default: '' },
   copyCode: Boolean,
   breaks: Boolean,
+  resolvedImagesOnly: Boolean,
   imageResolver: { type: Function, default: null }
 })
 const { t } = useI18n()
@@ -50,6 +51,8 @@ const html = computed(() => DOMPurify.sanitize(
   {
     USE_PROFILES: { html: true },
     ALLOW_DATA_ATTR: false,
+    // A historical preview must not fetch unversioned images via raw HTML or external links.
+    ...(props.resolvedImagesOnly ? { FORBID_ATTR: ['src', 'srcset', 'poster', 'background'] } : {}),
     ADD_ATTR: ['data-mermaid-id', 'data-markdown-src']
   }
 ))

@@ -1936,6 +1936,169 @@ const docTemplatemanager = `{
                 ]
             }
         },
+        "/git-history": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "按当前引用和精确路径查询，每页 20 条，需要历史读取授权。 | Lists 20 commits per page on the exact live ref and file with history access.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "数据探查 | Data Explorer"
+                ],
+                "summary": "Git 文件历史 | Git file history",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "当前文件定位符 | Current file locator",
+                        "name": "locator",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "从 1 开始 | One-based page",
+                        "name": "page",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_manager_internal_service.GitHistoryPage"
+                        }
+                    },
+                    "400": {
+                        "description": "请求、权限或来源错误 | Request, permission or source error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "401": {
+                        "description": "请求、权限或来源错误 | Request, permission or source error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "403": {
+                        "description": "请求、权限或来源错误 | Request, permission or source error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "404": {
+                        "description": "请求、权限或来源错误 | Request, permission or source error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "503": {
+                        "description": "请求、权限或来源错误 | Request, permission or source error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                }
+            }
+        },
+        "/git-history/content": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "在指定历史页复核完整提交，内嵌图片须同源且单独核权。 | Verify the full commit on this history page. Embedded images require independent authorization on the same ref.",
+                "produces": [
+                    "application/octet-stream"
+                ],
+                "tags": [
+                    "数据探查 | Data Explorer"
+                ],
+                "summary": "预览历史文件 | Preview file revision",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "当前文件定位符 | Current file locator",
+                        "name": "locator",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "从 1 开始 | One-based page",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "完整提交 ID | Full commit ID",
+                        "name": "revision",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "同一引用下的图片定位符 | Image locator on the same ref",
+                        "name": "image_locator",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "文本或图片 | Text or image",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "400": {
+                        "description": "请求、权限或来源错误 | Request, permission or source error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "401": {
+                        "description": "请求、权限或来源错误 | Request, permission or source error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "403": {
+                        "description": "请求、权限或来源错误 | Request, permission or source error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "404": {
+                        "description": "请求、权限或来源错误 | Request, permission or source error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "503": {
+                        "description": "请求、权限或来源错误 | Request, permission or source error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                }
+            }
+        },
         "/image-segmentation": {
             "post": {
                 "security": [
@@ -8665,6 +8828,37 @@ const docTemplatemanager = `{
                     "type": "string"
                 },
                 "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_addp_manager_internal_service.GitHistoryPage": {
+            "type": "object",
+            "properties": {
+                "has_more": {
+                    "type": "boolean"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_manager_internal_service.GitRevision"
+                    }
+                }
+            }
+        },
+        "github_com_addp_manager_internal_service.GitRevision": {
+            "type": "object",
+            "properties": {
+                "author": {
+                    "type": "string"
+                },
+                "committed_at": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "sha": {
                     "type": "string"
                 }
             }
