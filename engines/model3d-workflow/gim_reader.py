@@ -103,7 +103,7 @@ def _family(content):
     for line in content.decode("utf-8-sig").splitlines():
         field, _, value = line.partition("=")
         field = field.strip().upper()
-        if field in {"TOWERNUMBER", "NOMINALHEIGHT", "TOWERHEIGHT", "PHASE", "BUNDLENUMBER", "长度"}:
+        if field in {"TOWERNUMBER", "NOMINALHEIGHT", "TOWERHEIGHT", "PHASE", "BUNDLENUMBER", "长度", "起始杆塔", "终止杆塔"}:
             value = value.rsplit("=", 1)[-1].strip()
             if field in fields or not re.fullmatch(r"[\w.+()-]{1,32}", value):
                 fields[field] = ""
@@ -111,6 +111,238 @@ def _family(content):
                 fields[field] = value
     return fields
 
+
+def _object_id(name):
+    return hashlib.sha256(name.encode()).hexdigest()[:16]
+
+
+def _fields(content):
+    """Only fields used to verify links or select a local tower template."""
+    result = {}
+    for line in content.decode("utf-8-sig").splitlines():
+        key, _, value = line.partition("=")
+        key = key.strip().upper()
+        if key in {"GROUPTYPE", "WIRETYPE", "ISJUMPER", "BLHA", "POINT0.BLHA", "POINT1.BLHA",
+                   "FRONTSTRING", "BACKSTRING", "OBJECTMODELPOINTER", "TRANSFORMMATRIX",
+                   "MODLEG", "DEVICETYPE", "SOLIDMODELS.NUM", "SOLIDMODEL0", "TRANSFORMMATRIX0"}:
+            value = value.strip()
+            result[key] = value if key not in result and len(value) <= 512 else ""
+    return result
+
+
+def _reference(folder, value, suffix):
+    if not value or "/" in value or not value.lower().endswith(suffix):
+        return None
+    try:
+        return _key(folder + "/" + value)
+    except InvalidPackage:
+        return None
+
+
+def _blha(value):
+    if not value:
+        return None
+    try:
+        p = tuple(map(float, value.split(",")))
+    except ValueError:
+        return None
+    if len(p) == 4 and all(abs(x) <= cap for x, cap in zip(p, (90, 180, 20000, 360))):
+        return p
+    return None
+
+
+def _line_paths(nodes, first):
+    # Only follow the named hierarchy. Shared groups can have several parents.
+    paths = {}
+    count = 0
+    for label, section in nodes[first][1].items():
+        if not re.fullmatch(r"SECTION\d{1,5}", label) or section not in nodes or nodes[section][0] != "F2SYSTEM":
+            continue
+        for tag, strain in nodes[section][1].items():
+            count += 1
+            if count > 65536:
+                return {}
+            if not re.fullmatch(r"STRAINSECTION\d{1,5}", tag) or strain not in nodes or nodes[strain][0] != "F3SYSTEM":
+                continue
+            pair = (int(label[7:]), int(tag[13:]))
+            for slot, group in nodes[strain][1].items():
+                count += 1
+                if count > 65536:
+                    return {}
+                if slot.startswith("GROUP"):
+                    paths.setdefault(group, set()).add(pair)
+    return paths
+
+
+def _template(files, group, device):
+    # Only the direct, identity-transform, equal-foot configuration is supported.
+    unit = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
+    if tuple(map(float, group.get("MODLEG", "").split(","))) != (0, 0, 0, 0):
+        return None
+    if tuple(map(float, device["TRANSFORMMATRIX"].split(","))) != unit:
+        return None
+    target = _reference("dev", device["OBJECTMODELPOINTER"], ".dev")
+    for directory, suffix in (("phm", ".phm"), ("mod", ".mod")):
+        if len(files[target]) > 65536:
+            return None
+        obj = _fields(files[target])
+        if directory == "phm" and obj.get("DEVICETYPE") != "TOWER":
+            return None
+        if obj["SOLIDMODELS.NUM"] != "1" or tuple(map(float, obj["TRANSFORMMATRIX0"].split(","))) != unit:
+            return None
+        target = _reference(directory, obj["SOLIDMODEL0"], suffix)
+    return target
+
+
+def _tower_parts(raw, height):
+    """Select the cumulative body, matching leg and zero-offset foot. Units are mm."""
+    lines = raw.decode("utf-8-sig").splitlines()
+    choices = [line.strip().lower().split(",") for line in lines if line.strip().upper().startswith("H,")]
+    matches = [entry for entry in choices if len(entry) == 4 and float(entry[1]) == height]
+    if len(matches) != 1:
+        return None
+    _, _, body, leg = matches[0]
+    if not re.fullmatch(r"body[1-9]\d?", body) or not re.fullmatch(r"leg[1-9]\d?", leg):
+        return None
+    wanted = {"body" + str(i) for i in range(1, int(body[4:]) + 1)}
+    selected = set()
+    points, rods, links = {}, {}, []
+    identifiers = set()
+    section = parent = active = ""
+    for line in lines:
+        fields = line.strip().lower().split(",")
+        kind = fields[0]
+        if re.fullmatch(r"(?:body|leg|subleg)\d+", kind):
+            section = kind
+            if not kind.startswith("subleg"):
+                parent = kind
+            active = "body" if kind in wanted else "legs" if kind == leg else ""
+        elif kind == "h" + section and section.startswith("subleg") and parent == leg:
+            active = "feet" if len(fields) == 2 and float(fields[1]) == 0 else ""
+        else:
+            if kind == "p" and len(fields) == 5:
+                if len(identifiers) >= 131072 or fields[1] in identifiers:
+                    return None
+                identifiers.add(fields[1])
+                if not active:
+                    continue
+                xyz = tuple(round(float(v)) for v in fields[2:])
+                if any(abs(v) > 500000 for v in xyz):
+                    return None
+                points[fields[1]] = (active, xyz)
+            elif kind == "r":
+                if len(links) >= 65536 or len(fields) < 3:
+                    return None
+                links.append((fields[1], fields[2]))
+            continue
+        if active:
+            if section in selected:
+                return None
+            selected.add(section)
+            rods.setdefault(active, [])
+    # Some exporters append the entire R list after the last leg.
+    for start, end in links:
+        if start not in identifiers or end not in identifiers:
+            return None
+        if start in points and end in points:
+            part, a = points[start]
+            _, b = points[end]
+            rods[part].extend((*a, *b))
+    if not wanted.issubset(selected) or not all(rods.get(part) for part in ("body", "legs", "feet")):
+        return None
+    return rods
+
+
+def _details(nodes, first, seen, families, files, towers, wires):
+    paths = _line_paths(nodes, first)
+    parents = {}
+    anchors, strings, string_counts = {}, {}, {}
+    fields = {k: _fields(files[k]) for k in seen if nodes[k][0] == "F4SYSTEM" or k in towers or k in wires}
+    for group in seen:
+        if nodes[group][0] != "F4SYSTEM":
+            continue
+        children = nodes[group][1]
+        devices = {child for tag, child in children.items() if tag.startswith("TOWER") and child in towers}
+        for obj in devices | (set(children.values()) & wires):
+            parents.setdefault(obj, set()).add(group)
+        if fields[group].get("GROUPTYPE") == "TOWER":
+            point = _blha(fields[group].get("BLHA"))
+            if point:
+                anchors.setdefault(point, set()).update(devices)
+            string_counts[group] = 0
+            for tag, child in children.items():
+                if tag.endswith(".STRING") and child in seen:
+                    string_counts[group] += 1
+                    # A shared string or several candidate towers cannot prove an endpoint.
+                    hits = strings.setdefault(child, set())
+                    if len(hits) <= 1:
+                        hits.update(devices if len(devices) == 1 else {None})
+
+    details, cache = {}, {}
+    remaining = 32768
+    work = 32 << 20
+    path_budget = 65536
+    for obj in sorted(towers | wires):
+        groups = parents.get(obj, set())
+        branches = set()
+        for group in groups:
+            positions = paths.get(group, ())
+            path_budget -= len(positions)
+            if path_budget < 0:
+                branches.clear()
+                break
+            branches.update(positions)
+        detail = {"paths": sorted(branches)}
+        props = families.get(nodes[obj][2], {})
+        if obj in wires:
+            detail["declared"] = [props.get(key, "") for key in ("起始杆塔", "终止杆塔")]
+        details[_object_id(obj)] = detail
+        if len(groups) != 1:
+            continue
+        group = next(iter(groups))
+        meta = fields[group]
+        if obj in towers:
+            if group not in string_counts:
+                continue
+            detail["strings"] = string_counts[group]
+            try:
+                name = _template(files, meta, fields[obj])
+                height = float(props["NOMINALHEIGHT"]) * 1000
+                if not name or not 0 < height <= 500000 or not remaining:
+                    continue
+                key = (name, height)
+                if key not in cache:
+                    if len(files[name]) > work:
+                        continue
+                    work -= len(files[name])
+                    cache[key] = _tower_parts(files[name], height)
+                parts = cache[key]
+                if parts:
+                    count = sum(len(p) for p in parts.values()) // 6
+                    if count <= remaining:
+                        detail["parts"] = parts
+                        remaining -= count
+            except (KeyError, ValueError, OverflowError):
+                # A missing or unsupported template never substitutes a different height.
+                continue
+        else:
+            if meta.get("GROUPTYPE") != "WIRE":
+                continue
+            if meta.get("WIRETYPE") == "GROUNDWIRE":
+                detail["type"] = "ground"
+            elif meta.get("WIRETYPE") == "CONDUCTOR":
+                detail["type"] = "jumper" if meta.get("ISJUMPER") == "1" else "conductor"
+            ends = []
+            for i, field in enumerate(("BACKSTRING", "FRONTSTRING")):
+                point = _blha(fields[obj].get(f"POINT{i}.BLHA"))
+                ref = _reference("cbm", meta.get(field), ".cbm")
+                hits = anchors.get(point, set())
+                if len(hits) != 1 or hits != strings.get(ref):
+                    break
+                ends.append(_object_id(next(iter(hits))))
+            if len(ends) == 2:
+                detail["ends"] = ends
+    return details
 
 def _inventory(nodes, families, towers, wires):
     rows = []
@@ -120,12 +352,12 @@ def _inventory(nodes, families, towers, wires):
     ):
         for name in sorted(names):
             props = families.get(nodes[name][2], {})
-            rows.append({"kind": kind, "id": hashlib.sha256(name.encode()).hexdigest()[:16],
+            rows.append({"kind": kind, "id": _object_id(name),
                          "values": [props.get(field, "") for field in fields]})
     return rows
 
 
-def _summary(nodes, families, inventory):
+def _summary(nodes, families, inventory, resources):
     root = "cbm/project.cbm"
     _require(root in nodes)
     entity, refs, _ = nodes[root]
@@ -155,7 +387,8 @@ def _summary(nodes, families, inventory):
             if entity == "F4SYSTEM" and tag.startswith("TOWER") and nodes[child][0] == "TOWER_DEVICE":
                 towers.add(child)
     if inventory:
-        return {"inventory": _inventory(nodes, families, towers, wires)}
+        return {"inventory": _inventory(nodes, families, towers, wires),
+                "details": _details(nodes, first, seen, families, resources, towers, wires)}
     return dict(node_count=len(seen), edge_count=edges, missing_child_count=missing,
                 tower_count=len(towers), wire_count=len(wires))
 
@@ -163,7 +396,7 @@ def _summary(nodes, families, inventory):
 def inspect(data, inventory=False):
     import libarchive
     payload = _archive(data)
-    paths, nodes, families = set(), {}, {}
+    paths, nodes, families, resources = set(), {}, {}, {}
     expanded = files = references = 0
     with libarchive.memory_reader(payload, format_name="7zip", filter_name="none") as archive:
         for entry in archive:
@@ -181,6 +414,9 @@ def inspect(data, inventory=False):
             _budget(expanded + entry.size <= min(MAX_EXPANDED, len(payload) * 100))
             cbm = key.startswith("cbm/") and key.endswith(".cbm")
             family = inventory and key.startswith("cbm/") and key.endswith(".fam")
+            resource = inventory and ((key.startswith("dev/") and key.endswith(".dev")) or
+                                      (key.startswith("phm/") and key.endswith(".phm")) or
+                                      (key.startswith("mod/") and key.endswith(".mod")))
             if cbm or family:
                 _budget(entry.size <= 65536)
             actual = 0
@@ -188,18 +424,20 @@ def inspect(data, inventory=False):
             for chunk in entry.get_blocks():
                 actual += len(chunk)
                 _require(actual <= entry.size)
-                content.extend(chunk if cbm or family else chunk[:max(0, 7 - len(content))])
+                content.extend(chunk if cbm or family or resource else chunk[:max(0, 7 - len(content))])
             _require(actual == entry.size)
             if content.startswith((MAGIC, b"GIMPKGT", b"PK\x03\x04")):
                 raise Unsupported
             expanded += actual
+            if resource or (inventory and cbm):
+                resources[key] = content
             if family:
                 families[key] = _family(content)
             if cbm:
                 nodes[key] = _node(content)
                 references += len(nodes[key][1])
                 _budget(references <= 65536)
-    facts = _summary(nodes, families, inventory)
+    facts = _summary(nodes, families, inventory, resources)
     if inventory:
         return facts
     return dict(envelope="GIMPKGT", project_kind="line", file_count=files,
