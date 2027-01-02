@@ -19,6 +19,8 @@ import (
 
 const module = execution.AudienceKnowledge
 
+func executions(tx *gorm.DB) *gorm.DB { return execution.ForOwner(tx, module) }
+
 // Actor comes exclusively from the authenticated online request.
 type Actor struct {
 	Tenant                         int
@@ -101,12 +103,12 @@ func Prepare(ctx context.Context, db *gorm.DB, tenant int, raw []byte) (Pending,
 		// The batch row serializes creation. Do not take an execution lock
 		// after it: binding, claim and cancellation lock execution first.
 		var prior []execution.TaskExecution
-		if err := tx.Where("tenant_id=? AND module=? AND source=? AND task_type=? AND source_task_id=?",
+		if err := executions(tx).Where("tenant_id=? AND module=? AND source=? AND task_type=? AND source_task_id=?",
 			tenant, module, module, job.TaskType, p.Batch).Limit(2).Find(&prior).Error; err != nil {
 			return err
 		}
 		if len(prior) == 0 {
-			return execution.CreatePending(ctx, tx, &job)
+			return execution.CreateOwnerPending(ctx, tx, module, &job)
 		}
 		if len(prior) != 1 || prior[0].Status != execution.ExecutionStatusPending || prior[0].Attempt != 0 ||
 			prior[0].ExecutionAuthorizationID != nil || prior[0].AuthorizationExpiresAt != nil {
@@ -127,7 +129,7 @@ func Prepare(ctx context.Context, db *gorm.DB, tenant int, raw []byte) (Pending,
 
 func lockedPending(tx *gorm.DB, id execution.PendingIdentity) (*execution.TaskExecution, error) {
 	var job execution.TaskExecution
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+	err := executions(tx).Clauses(clause.Locking{Strength: "UPDATE"}).
 		Where("execution_id=? AND tenant_id=? AND module=? AND source=? AND task_type=? AND status=? AND attempt=0",
 			id.ExecutionID, id.TenantID, module, module, execution.TaskTypeKnowledgeBatchIndex, execution.ExecutionStatusPending).
 		First(&job).Error
@@ -158,7 +160,7 @@ func Bind(ctx context.Context, db *gorm.DB, grant Grant) error {
 		if err := lockReady(tx, p, config); err != nil {
 			return err
 		}
-		return execution.AttachPendingAuthorization(ctx, tx, p.identity(), execution.PendingAuthorization{
+		return execution.AttachPendingAuthorization(ctx, executions(tx), p.identity(), execution.PendingAuthorization{
 			ID: grant.AuthorizationID, ExpiresAt: grant.ExpiresAt, ActorPrincipalID: p.Actor.Principal,
 			ActorTenantMembershipID: p.Actor.Membership, IssuedAuthorizationVersion: p.Actor.Version,
 		})
@@ -166,7 +168,7 @@ func Bind(ctx context.Context, db *gorm.DB, grant Grant) error {
 }
 
 // Only the Knowledge private schema is on search_path. Public execution
-// records are always addressed by Common using common.task_executions.
+// records are always addressed by Common using the restricted relation.
 func lockEditor(tx *gorm.DB, p Pending) error {
 	var allowed bool
 	err := tx.Raw(`SELECT (l.owner_membership=? OR EXISTS (

@@ -144,11 +144,11 @@ func (s publicationSession) commit(ctx context.Context, db *gorm.DB, m publicati
 				return err
 			}
 		}
-		if err := execution.UpdateWithLease(ctx, tx, a.Lease, nil); err != nil {
+		if err := execution.UpdateWithLease(ctx, executions(tx), a.Lease, nil); err != nil {
 			return err
 		}
 		// Evaluate all expirations by database time after *all* lock waits.
-		valid := execution.WithActiveLease(tx, a.Lease).Where("authorization_expires_at > clock_timestamp()")
+		valid := execution.WithActiveLease(executions(tx), a.Lease).Where("authorization_expires_at > clock_timestamp()")
 		if b := m.Binding; b != nil {
 			valid = valid.Where(`EXISTS (SELECT 1 FROM knowledge_protection_projection WHERE tenant=? AND fingerprint=?
                 AND (expires_at IS NULL OR expires_at > clock_timestamp()))`, p.Actor.Tenant, b.Fingerprint)

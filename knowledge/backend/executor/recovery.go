@@ -52,7 +52,7 @@ func RecoverNextExpired(ctx context.Context, db *gorm.DB, tenant int) (string, e
 	}
 	var id string
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		scope := tx.Where(`tenant_id=? AND EXISTS (SELECT FROM knowledge_batch b
+		scope := executions(tx).Where(`tenant_id=? AND EXISTS (SELECT FROM knowledge_batch b
 			WHERE b.tenant=task_executions.tenant_id AND b.batch::text=task_executions.source_task_id)`, tenant)
 		jobs, err := execution.FindExpiredForUpdate(ctx, scope, execution.ExpiredOptions{
 			Module: module, Source: module, TaskType: execution.TaskTypeKnowledgeBatchIndex, Limit: 1,
@@ -69,7 +69,7 @@ func RecoverNextExpired(ctx context.Context, db *gorm.DB, tenant int) (string, e
 			return err
 		}
 		id = job.ExecutionID
-		return execution.FailExpired(ctx, tx, lease, map[string]any{"error_details": models.JSONMap{"code": expiredCode}})
+		return execution.FailExpired(ctx, executions(tx), lease, map[string]any{"error_details": models.JSONMap{"code": expiredCode}})
 	})
 	if err != nil {
 		return "", err
@@ -126,7 +126,7 @@ func reconcileExpired(ctx context.Context, db *gorm.DB, tenant int, id string) (
 	var targets []CleanupTarget
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var job execution.TaskExecution
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		if err := executions(tx).Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("tenant_id=? AND execution_id=? AND module=? AND source=? AND task_type=? AND status=?",
 				tenant, id, module, module, execution.TaskTypeKnowledgeBatchIndex, execution.ExecutionStatusFailed).
 			First(&job).Error; err != nil {

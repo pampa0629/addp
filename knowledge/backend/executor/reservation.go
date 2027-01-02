@@ -48,7 +48,7 @@ func (a Attempt) ReserveDocument(ctx context.Context, db *gorm.DB, item int64) (
 		}
 		// Checkpoint the exact generation with the insert. An empty slot
 		// distinguishes a crash after item claim but before reservation.
-		job, err := execution.LockActiveLease(ctx, tx, a.Lease)
+		job, err := execution.LockActiveLease(ctx, executions(tx), a.Lease)
 		if err != nil {
 			return err
 		}
@@ -61,7 +61,7 @@ func (a Attempt) ReserveDocument(ctx context.Context, db *gorm.DB, item int64) (
 			return ErrScope
 		}
 		slots[key] = true
-		return execution.UpdateWithLease(ctx, tx, a.Lease, map[string]any{"metadata": job.Metadata})
+		return execution.UpdateWithLease(ctx, executions(tx), a.Lease, map[string]any{"metadata": job.Metadata})
 	})
 	if err != nil {
 		return nil, err
@@ -126,7 +126,7 @@ func (a Attempt) checkGeneration(tx *gorm.DB, entry *execution.KnowledgeDocument
 	}
 	// The lease may outlive the authorization. Check both after any wait.
 	var n int64
-	if err := execution.WithActiveLease(tx, a.Lease).Where("authorization_expires_at > clock_timestamp()").Count(&n).Error; err != nil {
+	if err := execution.WithActiveLease(executions(tx), a.Lease).Where("authorization_expires_at > clock_timestamp()").Count(&n).Error; err != nil {
 		return err
 	}
 	if n != 1 {

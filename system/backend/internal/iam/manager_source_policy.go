@@ -126,35 +126,43 @@ func (r *Repository) managerSourceExecutionConfig(ctx context.Context, auth *Exe
 		ExecutionConfig json.RawMessage
 		SourceTaskID    *string
 	}
-	taskType := string(purpose)
-	if purpose == managerSourceFileGDB || purpose == managerSourceObject {
-		taskType = execution.TaskTypeSync
-	}
-	sourceModule := "manager"
-	if purpose == knowledgeBatchIndex {
-		sourceModule = execution.AudienceKnowledge
-	}
-	if purpose == managerSourceObject {
-		sourceModule = "transfer"
-	}
-	query := r.db.WithContext(ctx).Table("common.task_executions e").Select("e.execution_config,e.source_task_id").
-		Where("e.execution_id=? AND e.tenant_id=? AND e.module=? AND e.source=? AND e.task_type=? AND e.execution_boundary='bounded' AND e.trigger_type='manual' AND e.parent_execution_id IS NULL", auth.ExecutionID.String(), auth.TenantID, purpose.audience(), sourceModule, taskType).
-		Where("e.actor_principal_id=? AND e.actor_tenant_membership_id=? AND e.issued_authorization_version=?", auth.ActorPrincipalID, auth.TenantMembershipID, auth.IssuedAuthorizationVersion)
-	if purpose == managerSourceObject || purpose == knowledgeBatchIndex {
-		query = query.Where("e.source_task_id IS NOT NULL AND e.triggered_by=e.actor_principal_id AND e.max_attempts=1")
-	} else if purpose == managerSourceFileGDB {
-		query = query.Where("e.source_task_id IS NULL AND e.triggered_by=e.actor_principal_id AND e.max_attempts=1 AND jsonb_typeof(e.metadata->'export_artifact_protection')='object'")
-	} else if purpose == managerSourceProfile {
-		query = query.Where("e.source_task_id IS NULL")
+	var result *gorm.DB
+	if purpose == knowledgeBatchIndex && r.db.Dialector.Name() == "postgres" {
+		result = r.db.WithContext(ctx).Raw(
+			"SELECT execution_config, source_task_id FROM system.knowledge_execution_facts(?,?,?,?,?,?,?,?,?,?)",
+			auth.ExecutionID.String(), auth.TenantID, auth.ActorPrincipalID, auth.TenantMembershipID,
+			auth.IssuedAuthorizationVersion, pending, attempt, lease, auth.ID, auth.ExpiresAt).Scan(&row)
 	} else {
-		query = query.Where("e.source_task_id IS NOT NULL AND e.source_task_id=e.execution_config->'owner_task'->>'id' AND e.triggered_by=e.actor_principal_id")
+		taskType := string(purpose)
+		if purpose == managerSourceFileGDB || purpose == managerSourceObject {
+			taskType = execution.TaskTypeSync
+		}
+		sourceModule := "manager"
+		if purpose == knowledgeBatchIndex {
+			sourceModule = execution.AudienceKnowledge
+		}
+		if purpose == managerSourceObject {
+			sourceModule = "transfer"
+		}
+		query := r.db.WithContext(ctx).Table("common.task_executions e").Select("e.execution_config,e.source_task_id").
+			Where("e.execution_id=? AND e.tenant_id=? AND e.module=? AND e.source=? AND e.task_type=? AND e.execution_boundary='bounded' AND e.trigger_type='manual' AND e.parent_execution_id IS NULL", auth.ExecutionID.String(), auth.TenantID, purpose.audience(), sourceModule, taskType).
+			Where("e.actor_principal_id=? AND e.actor_tenant_membership_id=? AND e.issued_authorization_version=?", auth.ActorPrincipalID, auth.TenantMembershipID, auth.IssuedAuthorizationVersion)
+		if purpose == managerSourceObject || purpose == knowledgeBatchIndex {
+			query = query.Where("e.source_task_id IS NOT NULL AND e.triggered_by=e.actor_principal_id AND e.max_attempts=1")
+		} else if purpose == managerSourceFileGDB {
+			query = query.Where("e.source_task_id IS NULL AND e.triggered_by=e.actor_principal_id AND e.max_attempts=1 AND jsonb_typeof(e.metadata->'export_artifact_protection')='object'")
+		} else if purpose == managerSourceProfile {
+			query = query.Where("e.source_task_id IS NULL")
+		} else {
+			query = query.Where("e.source_task_id IS NOT NULL AND e.source_task_id=e.execution_config->'owner_task'->>'id' AND e.triggered_by=e.actor_principal_id")
+		}
+		if pending {
+			query = query.Where("e.status='pending' AND e.attempt=0 AND e.execution_authorization_id IS NULL AND e.authorization_expires_at IS NULL AND e.lease_token IS NULL AND e.lease_owner IS NULL AND e.lease_expires_at IS NULL")
+		} else {
+			query = query.Where("e.status='running' AND e.attempt=? AND e.lease_token=? AND e.lease_owner IS NOT NULL AND length(trim(e.lease_owner))>0 AND e.lease_expires_at>"+r.executionClockSQL()+" AND e.execution_authorization_id=? AND e.authorization_expires_at=? AND e.authorization_expires_at>"+r.executionClockSQL(), attempt, lease, auth.ID, auth.ExpiresAt)
+		}
+		result = query.Clauses(clause.Locking{Strength: "SHARE", Table: clause.Table{Name: "e"}}).Take(&row)
 	}
-	if pending {
-		query = query.Where("e.status='pending' AND e.attempt=0 AND e.execution_authorization_id IS NULL AND e.authorization_expires_at IS NULL AND e.lease_token IS NULL AND e.lease_owner IS NULL AND e.lease_expires_at IS NULL")
-	} else {
-		query = query.Where("e.status='running' AND e.attempt=? AND e.lease_token=? AND e.lease_owner IS NOT NULL AND length(trim(e.lease_owner))>0 AND e.lease_expires_at>"+r.executionClockSQL()+" AND e.execution_authorization_id=? AND e.authorization_expires_at=? AND e.authorization_expires_at>"+r.executionClockSQL(), attempt, lease, auth.ID, auth.ExpiresAt)
-	}
-	result := query.Clauses(clause.Locking{Strength: "SHARE", Table: clause.Table{Name: "e"}}).Take(&row)
 	if errors.Is(result.Error, gorm.ErrRecordNotFound) || (result.Error == nil && result.RowsAffected != 1) {
 		return nil, ErrExecutionAuthorizationUnavailable
 	}

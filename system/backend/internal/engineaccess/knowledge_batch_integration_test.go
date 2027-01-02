@@ -90,6 +90,21 @@ func exerciseKnowledgeBatch(t *testing.T, db *gorm.DB, source *Service, ctx cont
 		if err != nil {
 			t.Fatal("Knowledge issuance", err)
 		}
+		if db.Dialector.Name() == "postgres" {
+			// The application accepted this pending actor. The insert guard must
+			// still reject substitution inside the frozen JSON before uniqueness.
+			err := db.Exec(`INSERT INTO system.execution_authorizations
+                (execution_id,audience,expires_at,created_at,actor_principal_id,tenant_id,
+                 tenant_membership_id,issued_authorization_version,source_type,source_read_scope)
+                SELECT execution_id,audience,expires_at,created_at,actor_principal_id,tenant_id,
+                  tenant_membership_id,issued_authorization_version,source_type,
+                  jsonb_set(source_read_scope,'{knowledge_batch,library_id}','9999'::jsonb)
+                FROM system.execution_authorizations WHERE id=?`, issued.ID).Error
+			var pgErr interface{ SQLState() string }
+			if !errors.As(err, &pgErr) || pgErr.SQLState() != "23514" || !strings.Contains(err.Error(), "Knowledge scope requires the exact pending execution") {
+				t.Fatal("expected scope rejection before unique constraint", err)
+			}
+		}
 		again, err := service.Issue(ctx, issue)
 		if err != nil || again.ID != issued.ID || !again.ExpiresAt.Equal(issued.ExpiresAt) || len(issued.ConfigDigest) != 64 {
 			t.Fatal("idempotent issue", err)

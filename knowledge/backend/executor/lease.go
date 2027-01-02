@@ -23,7 +23,7 @@ func ClaimNext(ctx context.Context, db *gorm.DB, tenant int, worker string, ttl 
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Skip ineligible batches, including documents linked online after binding.
 		// lockReady checks again after acquiring the owner locks.
-		eligible := tx.Where(`tenant_id=? AND source=? AND attempt=0 AND max_attempts=1
+		eligible := executions(tx).Where(`tenant_id=? AND source=? AND attempt=0 AND max_attempts=1
             AND execution_authorization_id>0 AND authorization_expires_at>clock_timestamp()
             AND EXISTS (SELECT 1 FROM knowledge_batch b JOIN library l ON (l.tenant,l.id)=(b.tenant,b.library)
                 WHERE b.tenant=task_executions.tenant_id AND b.batch::text=task_executions.source_task_id
@@ -58,7 +58,7 @@ func ClaimNext(ctx context.Context, db *gorm.DB, tenant int, worker string, ttl 
 		if r.RowsAffected != 1 {
 			return ErrScope
 		}
-		_, lease, err := execution.ClaimPending(ctx, tx, *id, execution.ClaimOptions{
+		_, lease, err := execution.ClaimPending(ctx, executions(tx), *id, execution.ClaimOptions{
 			Module: module, Source: module, TaskType: execution.TaskTypeKnowledgeBatchIndex,
 			WorkerID: worker, LeaseDuration: ttl, RequireAuthorization: true,
 		}, job.AuthorizationExpiresAt)
@@ -80,7 +80,7 @@ func (a Attempt) lockAttempt(ctx context.Context, tx *gorm.DB) (*execution.TaskE
 	if a.Lease.Attempt != 1 {
 		return nil, nil, ErrScope
 	}
-	job, err := execution.LockActiveLease(ctx, tx, a.Lease)
+	job, err := execution.LockActiveLease(ctx, executions(tx), a.Lease)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -138,7 +138,7 @@ func (a Attempt) Renew(ctx context.Context, db *gorm.DB, ttl time.Duration, veri
 		if _, err := a.lockRunning(ctx, tx); err != nil {
 			return err
 		}
-		return execution.RenewLeaseBefore(ctx, tx, a.Lease, ttl, &a.Grant.ExpiresAt)
+		return execution.RenewLeaseBefore(ctx, executions(tx), a.Lease, ttl, &a.Grant.ExpiresAt)
 	})
 }
 
@@ -158,7 +158,7 @@ func CloseUnstarted(ctx context.Context, db *gorm.DB, p Pending) error {
 		if err := lockCanceled(tx, p, config); err != nil {
 			return err
 		}
-		return execution.CancelUnstarted(ctx, tx, p.identity())
+		return execution.CancelUnstarted(ctx, executions(tx), p.identity())
 	})
 }
 
@@ -173,7 +173,7 @@ func (a Attempt) CloseCanceled(ctx context.Context, db *gorm.DB) error {
 		if err := lockCanceled(tx, a.Grant.Pending, config, "succeeded", "skipped", "failed"); err != nil {
 			return err
 		}
-		return execution.CompleteWithLease(ctx, tx, a.Lease, execution.ExecutionStatusCancelled, nil)
+		return execution.CompleteWithLease(ctx, executions(tx), a.Lease, execution.ExecutionStatusCancelled, nil)
 	})
 }
 
@@ -218,7 +218,7 @@ func (a Attempt) CloseSettled(ctx context.Context, db *gorm.DB) error {
 		if state == "succeeded" {
 			status = execution.ExecutionStatusSuccess
 		}
-		return execution.CompleteWithLease(ctx, tx, a.Lease, status, nil)
+		return execution.CompleteWithLease(ctx, executions(tx), a.Lease, status, nil)
 	})
 }
 

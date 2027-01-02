@@ -49,7 +49,7 @@ func (r ReservedDocument) Interrupt(ctx context.Context, db *gorm.DB) error {
 			switch {
 			case unresolved:
 				if unknown {
-					return execution.UpdateWithLease(ctx, tx, a.Lease, nil)
+					return execution.UpdateWithLease(ctx, executions(tx), a.Lease, nil)
 				}
 				unknown = true
 			case canceled:
@@ -71,7 +71,7 @@ func (r ReservedDocument) Interrupt(ctx context.Context, db *gorm.DB) error {
 			if change.RowsAffected != 1 {
 				return ErrScope
 			}
-			return execution.UpdateWithLease(ctx, tx, a.Lease, nil)
+			return execution.UpdateWithLease(ctx, executions(tx), a.Lease, nil)
 		}
 		return ErrScope
 	})

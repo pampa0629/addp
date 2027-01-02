@@ -291,3 +291,12 @@ ADDP_DATABASE_DEPLOY_USER="$POSTGRES_USER" ADDP_DATABASE_DEPLOY_PASSWORD="$POSTG
   "$work/.dev-bins/addp-system" prepare-database system
 PGOPTIONS='-c default_transaction_read_only=on' addp_dev_prepare_database system
 echo 'Verified native preparation, read-only repeat, missing checksum rejection and explicit recovery.'
+
+# Exercise the optional owner cutover after all normal installation checks.
+pg -c 'CREATE SCHEMA knowledge; CREATE ROLE addp_knowledge LOGIN NOINHERIT'
+{ echo 'SET search_path = knowledge,pg_temp;'; cat "$repo/knowledge/backend/schema.sql"; } | pg
+pg -c 'GRANT USAGE ON SCHEMA knowledge TO addp_knowledge; GRANT SELECT,UPDATE ON knowledge.knowledge_batch TO addp_knowledge'
+pg < "$repo/scripts/infra/install-knowledge-execution-scope.sql"
+pg < "$repo/scripts/test/knowledge-execution-scope.sql"
+[[ $(pg -c "SELECT count(*) FROM common.task_executions WHERE tenant_id=71 AND execution_id IN ('scope-peer','10000000-0000-4000-8000-000000000002')") == 0 ]]
+echo 'Knowledge execution isolation, System exact facts, forged binding denial and rollback passed.'

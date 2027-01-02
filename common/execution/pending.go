@@ -154,7 +154,14 @@ func AttachPendingAuthorization(ctx context.Context, db *gorm.DB, identity Pendi
 		if executionClockSQL(tx) != "" {
 			update = update.Where("? < ?", leaseClockValue(tx, now), expiresAt)
 		}
-		return requireOwnedRow(update.Updates(map[string]interface{}{"execution_authorization_id": authorizationID, "authorization_expires_at": expiresAt, "updated_at": now, "actor_principal_id": authorization.ActorPrincipalID, "actor_tenant_membership_id": authorization.ActorTenantMembershipID, "issued_authorization_version": authorization.IssuedAuthorizationVersion, "triggered_by": authorization.ActorPrincipalID}), identity.ExecutionID, "attach pending authorization")
+		fields := map[string]any{"execution_authorization_id": authorizationID, "authorization_expires_at": expiresAt, "updated_at": now}
+		if noOrigin {
+			fields["actor_principal_id"], fields["actor_tenant_membership_id"], fields["issued_authorization_version"] = authorization.ActorPrincipalID, authorization.ActorTenantMembershipID, authorization.IssuedAuthorizationVersion
+		}
+		if item.TriggeredBy == nil {
+			fields["triggered_by"] = authorization.ActorPrincipalID
+		}
+		return requireOwnedRow(update.Updates(fields), identity.ExecutionID, "attach pending authorization")
 	})
 }
 

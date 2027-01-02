@@ -155,6 +155,8 @@ Manager 按同一计划执行并施加 Security；读取历史结果须复核生
 
 首期只处理同租户用户手工确认的新增关联。Knowledge 核对库维护资格、目录绑定、保护策略和新增条件，在线按用户身份读取每个原件并确认 SHA-256。仅保存执行事实，不持久化用户凭据。System 不负责确认库成员或发布索引。
 
+在[独立 PostgreSQL 运行账号](configuration/部署环境与密钥.md#postgresql-的-knowledge-执行隔离)下，Knowledge 通过 `execution.ForOwner` 选择固定受限关系。仅公共执行操作使用该关系，私有批次、预留、发布和过期结算沿用同一事务。未登记的 Owner 不回退公共表。System 按执行、原主体、租户和授权版本读取冻结配置和批次编号，签发触发器在事务内再比对整份配置。消费另核执行授权引用、期限、首次尝试及有效租约。运行身份不获得公共基表权限。过期恢复只允许结算失败和核对原预留，不续租、不授予读取或发布权。
+
 1. **冻结。** Knowledge 创建不可领取的 pending 执行，`module=source=knowledge`，`task_type=knowledge_batch_index`，`source_task_id=batch_id`，手工 bounded、无父执行、最多一次尝试。发起人和 actor 相同，保存原 Tenant、Principal、Membership 和授权版本。`common/execution.ParseKnowledgeBatch` 解析 v1 配置，包含小写 UUID 的 `batch_id`、正整数 `library_id`、`version=1` 和 1 至 100 条 `entries`，整体不超过 512 KiB。每项固定 `engine_id, item_id, relative_path, source_digest, format, item_type, storage_ref, fingerprint`。按 POSIX 路径段排序，禁止重复路径、编号或指纹。摘要采用完整配置的公共规范化 JSON，不对调用方的原始字节直接取摘要。
 2. **签发。** 第一方登录用户向 `POST /api/v1/system/auth/execution-authorizations/knowledge-batches` 提交 `execution_id` 和可选秒数 `expires_in`。默认 15 分钟，最长一小时。System 核对真实待执行任务和原主体，要求 `knowledge.library.update`、`meta.catalog.read` 及在线原件读取要求的 `manager.data_item.read`。每项必须由当前 Meta 完整单文档事实证明编号、指纹、格式与原生路径，且具有当前来源 read。仅 metadata 不足。配置可描述 file/object 和 pdf/text/markdown，并不新增引擎或格式准入。仅有显示路径、需要额外类型段的 Git 文件、组成不完整或旧 Meta 缺文档事实均拒绝。
 3. **绑定。** System 按唯一 execution 封存 `audience=knowledge`、清单、规范摘要和各引擎版本，仅返回限时引用、租户、用途、执行、摘要和期限。未绑定时相同请求幂等，无续期。Knowledge 锁定原计划核对摘要及当前资格，绑定未过期引用后才可领取。取消时终止执行并停止续租，重试需重新确认。

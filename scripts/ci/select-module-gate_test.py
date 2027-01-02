@@ -3831,7 +3831,9 @@ class SelectModuleGateTest(unittest.TestCase):
         self.commit(MODULE.MODULE_SELECTOR, changed)
         for path in ("common/authorization/grant.go", "system/backend/internal/migration/iam.go",
                      "system/backend/internal/service/cdc_metrics_identity.go", "system/backend/internal/api/iam_test.go",
-                     "scripts/test/dev-platform-database-gate.sh", "scripts/test/system-iam-browser-login.mjs"):
+                     "scripts/test/dev-platform-database-gate.sh", "scripts/test/system-iam-browser-login.mjs",
+                     "scripts/infra/install-knowledge-execution-scope.sql", "scripts/test/knowledge-execution-scope.sql",
+                     "knowledge/backend/schema.sql"):
             with self.subTest(path=path):
                 self.assertTrue(selected(self.commit(path)))
                 self.base = self.commit("docs/plan/notes.md", path)["ADDP_CI_HEAD"]
