@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -359,6 +360,9 @@ func exerciseGitScopeScan(t *testing.T, db *gorm.DB, svc *Service, command Creat
 		}
 		issue(in, nil)
 		check(in, nil)
+		t.Run("leased Git sync", func(t *testing.T) {
+			exerciseGitSync(t, db, svc, a, scope, engine, seed, git("rev-parse", "HEAD:doc/seed.md"))
+		})
 		bad = in
 		bad.LibraryID++
 		check(bad, commonapi.ErrForbidden)
@@ -616,4 +620,82 @@ func checkHistoricalGitRead(t *testing.T, db *gorm.DB, user userProvenance, tena
 			}
 		}
 	}
+}
+
+// Exercise System against the scan peer's current typed binding, a real Git
+// blob, and the platform execution table. Keep the temporary Knowledge tables,
+// installed routines and the withdrawal inside a rollback-only transaction.
+func exerciseGitSync(t *testing.T, db *gorm.DB, svc *Service, a Actor, scope KnowledgeGitScope, e models.Engine, target plugin.EngineCatalogPath, blob string) {
+	tx := db.Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
+	}
+	defer tx.Rollback()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if err := tx.Exec(query, args...).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join("../../../..", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	schema := "git_fixture_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	exec("CREATE SCHEMA " + schema + "; SET LOCAL search_path=" + schema + ",pg_catalog")
+	exec(read("knowledge/backend/schema.sql"))
+	for _, name := range []string{"000008_index_delivery", "000010_git_sync_publication", "000011_git_refresh"} {
+		exec(read("knowledge/backend/migrations/" + name + ".sql"))
+	}
+	ddl := read("scripts/infra/install-knowledge-git-sync.sql")
+	_, body, found := strings.Cut(ddl, "CREATE FUNCTION knowledge.git_sync_scope")
+	if !found {
+		t.Fatal("missing Git execution functions")
+	}
+	body, _, _ = strings.Cut(body, "DO $$")
+	exec(strings.ReplaceAll("CREATE FUNCTION knowledge.git_sync_scope"+body, "knowledge.", schema+"."))
+	exec("INSERT INTO library(tenant,id,name,owner_membership) OVERRIDING SYSTEM VALUE VALUES (?,?,'fixture',12)", a.TenantID, scope.LibraryID)
+	exec(`INSERT INTO pdf_generation(tenant,library,engine,item,generation,digest,source_format,state,profile,git_blob,git_link)
+ VALUES (?,?,?,?,?,'digest',?,'active','',?,?)`, a.TenantID, scope.LibraryID, e.ID, scope.ItemID, scope.InitialGeneration, scope.SourceFormat, blob, scope.InitialGeneration)
+	exec(`INSERT INTO knowledge_git_publication(revision,tenant,library,engine,item,git_link,initial_generation,
+ item_fingerprint,source_format,configured_by,configured_membership)
+ SELECT ?,tenant,library,engine,item,git_link,generation,?,source_format,11,12 FROM pdf_generation`, scope.Revision, scope.ItemFingerprint)
+	req := GitSyncRequest{Operation: "issue"}
+	if err := tx.Raw("SELECT r->>'execution_id',r->>'lease_token' FROM claim_git_sync(?,gen_random_uuid(),'event') r", scope.Revision).Row().Scan(&req.ExecutionID, &req.LeaseToken); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(NewRepository(tx), svc.catalogEligible).WithAuthorizationFactsReader(svc.authorizationFacts)
+	authorize := func(snapshot string, want error) *GitSyncAccess {
+		t.Helper()
+		result, err := service.AuthorizeGitSync(t.Context(), uint(a.TenantID), 33, req, snapshot)
+		if !errors.Is(err, want) {
+			t.Fatalf("%s: got %v, want %v", req.Operation, err, want)
+		}
+		return result
+	}
+	ticket := authorize("", nil)
+	req.AuthorizationID = ticket.AuthorizationID
+	req.Operation = "read"
+	access := authorize("", nil)
+	if access.Target.StoragePath() != target.StoragePath() || access.LibraryID != scope.LibraryID {
+		t.Fatal("unexpected file")
+	}
+	stream, err := gitplugin.NewWithHTTPClient(http.DefaultClient).OpenContent(t.Context(), plugin.ConnectionInfo(e.ConnectionInfo), access.Target, plugin.ReadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	data, err := io.ReadAll(stream)
+	if err != nil || string(data) != "branch-seed" {
+		t.Fatal("Git content mismatch", err)
+	}
+	authorize(blob, nil)
+	authorize("", commonapi.ErrForbidden)
+	req.Operation = "probe"
+	authorize("", nil)
+	exec("UPDATE system.knowledge_git_sources SET revoked_at=clock_timestamp(),revoked_by=33,revoke_reason='test' WHERE revision=?", scope.Revision)
+	authorize("", commonapi.ErrForbidden)
 }

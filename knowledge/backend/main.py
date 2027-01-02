@@ -1,4 +1,4 @@
-"""Knowledge API. All source operations are synchronous with the originating request."""
+"""Knowledge API and optional independently authorized Git synchronization."""
 
 import base64
 import hashlib
@@ -52,6 +52,7 @@ from source import (
     UnavailableSourceReader,
 )
 from protection import ProjectionStore
+from git_sync import git_sync_worker
 from registry import readiness, registered
 from search import SearchIndex
 
@@ -154,6 +155,8 @@ async def lifespan(app):
             app.state.inference = await stack.enter_async_context(InferenceClient(config.system_url, tokens))
         if backend_port is not None:
             await stack.enter_async_context(registered(app, config, tokens, int(backend_port)))
+        if os.getenv("KNOWLEDGE_GIT_SYNC_ENABLED", "").strip().lower() in {"1", "true", "yes"}:
+            await stack.enter_async_context(git_sync_worker(app.state))
         yield
 
 

@@ -2,20 +2,24 @@ package api
 
 import (
 	"errors"
-	"github.com/addp/system/internal/iam"
 	"net/http"
 
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/system/internal/authorization"
 	"github.com/addp/system/internal/engineaccess"
+	"github.com/addp/system/internal/iam"
 	"github.com/addp/system/internal/middleware"
+	"github.com/addp/system/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
-type knowledgeGitHandler struct{ service *engineaccess.Service }
+type knowledgeGitHandler struct {
+	service *engineaccess.Service
+	engines *service.EngineService
+}
 
-func registerKnowledgeGitRoutes(api *gin.RouterGroup, runtime *IAMRuntime, service *engineaccess.Service) error {
-	if api == nil || runtime == nil || runtime.Authentication == nil || runtime.UserAccessCredential == nil || runtime.ServiceCredential == nil || service == nil {
+func registerKnowledgeGitRoutes(api *gin.RouterGroup, runtime *IAMRuntime, svc *engineaccess.Service, engines *service.EngineService) error {
+	if api == nil || runtime == nil || runtime.Authentication == nil || runtime.UserAccessCredential == nil || runtime.ServiceCredential == nil || svc == nil {
 		return errors.New("knowledge Git permission dependencies required")
 	}
 	tenant, err := middleware.NewIAMContextGuard("tenant")
@@ -24,7 +28,7 @@ func registerKnowledgeGitRoutes(api *gin.RouterGroup, runtime *IAMRuntime, servi
 	}
 	group := api.Group("/engines/:id/access_grants/knowledge-git-sources")
 	group.Use(runtime.Authentication, runtime.UserAccessCredential, tenant)
-	h := knowledgeGitHandler{service}
+	h := knowledgeGitHandler{svc, engines}
 	create, err := middleware.NewIAMPermissionGuard(authorization.PermissionSystemEngineAccessGrantCreate)
 	if err != nil {
 		return err
@@ -50,6 +54,7 @@ func registerKnowledgeGitRoutes(api *gin.RouterGroup, runtime *IAMRuntime, servi
 		return err
 	}
 	api.POST("/knowledge/git-source-checks", runtime.Authentication, runtime.ServiceCredential, machine, client, execute, h.check)
+	api.POST("/knowledge/git-sync-accesses", runtime.Authentication, runtime.ServiceCredential, machine, client, execute, h.syncAccess)
 	group.POST("", create, h.issue)
 	group.GET("/:revision", read, h.inspect)
 	group.POST("/:revision/revoke", revoke, h.revoke)
@@ -173,10 +178,8 @@ type KnowledgeGitCheck struct {
 // @Router /knowledge/git-source-checks [post]
 func (h knowledgeGitHandler) check(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	_, tenant, typ, err := iamTenantActor(c)
-	current, ok := middleware.IAMAuthContextFromGin(c)
-	if err != nil || !ok || typ != string(iam.PrincipalTypeServicePrincipal) || current.Delegation != nil || current.Token.Type != middleware.IAMTokenTypeServiceAccess || current.Client.ClientID == nil || *current.Client.ClientID != "addp-knowledge" {
-		respondIAMError(c, commonapi.ErrForbidden)
+	_, tenant, ok := knowledgeMachine(c)
+	if !ok {
 		return
 	}
 	var req KnowledgeGitCheck
@@ -191,4 +194,14 @@ func (h knowledgeGitHandler) check(c *gin.Context) {
 		return
 	}
 	c.Status(http.StatusNoContent)
+}
+
+func knowledgeMachine(c *gin.Context) (uint, uint, bool) {
+	actor, tenant, typ, err := iamTenantActor(c)
+	current, ok := middleware.IAMAuthContextFromGin(c)
+	if err != nil || !ok || typ != string(iam.PrincipalTypeServicePrincipal) || current.Delegation != nil || current.Token.Type != middleware.IAMTokenTypeServiceAccess || current.Client.ClientID == nil || *current.Client.ClientID != "addp-knowledge" {
+		respondIAMError(c, commonapi.ErrForbidden)
+		return 0, 0, false
+	}
+	return actor, tenant, true
 }

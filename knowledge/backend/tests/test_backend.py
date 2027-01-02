@@ -1734,6 +1734,184 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             commit(b"# Markdown old")
             yield commit
 
+    async def test_git_background_notify_commit_rollback_and_coalescing(self):
+        from git_sync import scan_hints
+
+        async with await psycopg.AsyncConnection.connect(app.state.settings.dsn, autocommit=True) as db:
+            await db.execute("LISTEN addp_meta_git_scan")
+            async with self.db.transaction(force_rollback=True):
+                await self.db.execute("SELECT pg_notify('addp_meta_git_scan','1/87')")
+            for hint in ("1/4", "1/4", "1/5", "invalid"):
+                await self.db.execute("SELECT pg_notify('addp_meta_git_scan',%s)", (hint,))
+            self.assertEqual(await scan_hints(db, 2), {(1, 4), (1, 5)})
+
+    async def test_git_background_follow_service_and_fences(self):
+        import git_sync_fixture as fixture
+        from git_sync import GitRun, follow, sweep
+
+        await fixture.install(self.db)
+
+        async def remote(request):
+            if request.url.path == "/api/v1/system/knowledge/git-sync-accesses":
+                return await fixture.access(self, request)
+            return self.remote(request)
+
+        self.enterContext(patch.object(
+            httpx.AsyncHTTPTransport, "handle_async_request",
+            new=httpx.MockTransport(remote).handle_async_request,
+        ))
+
+        async def publish(library, member=1):
+            path = library + "/engines/4/items/9"
+            old = (await self.call(1, "POST", path + "/text-link", 201)).json()["generation"]
+            pub = await self.call(member, "POST", path + "/generations/" + old + "/git-publication", 201)
+            return old, pub.json()["revision"]
+
+        async def active():
+            return await (await self.db.execute(
+                "SELECT generation::text FROM pdf_generation WHERE state='active' ORDER BY library"
+            )).fetchall()
+
+        async def claim(rev):
+            return (await (await self.db.execute(
+                "SELECT claim_git_sync(%s,%s,'scheduled')", (rev, uuid4())
+            )).fetchone())[0]
+
+        with self.git_readme() as commit:
+            peer = BASE + "/" + (await self.call(1, "POST", BASE, 201, json={"name": "peer"})).json()["id"]
+            self.allowed.add(2)
+            await self.call(1, "PUT", self.library + "/members/2", 204, json={"role": "editor"})
+            old, revision = await publish(self.library, 2)
+            other, sibling = await publish(peer)
+            await self.call(1, "DELETE", self.library + "/readers/2", 204)
+            self.permissions[2].clear()
+            self.allowed.remove(2)
+            self.tokens = {key: value for key, value in self.tokens.items() if value != 2}
+            commit(b"# Markdown replacement")
+            self.assertIsNone(await claim(revision))
+            await fixture.approve(self.db, revision)
+            self.assertIsNone(await claim(sibling))
+            await sweep(app.state, uuid4(), {(2, 4), (1, 5)})
+            self.assertEqual(await active(), [(old,), (other,)])
+            async with self.db.transaction():
+                await self.db.execute("SELECT 1 FROM knowledge_git_publication WHERE revision=%s FOR UPDATE", (revision,))
+                async with await psycopg.AsyncConnection.connect(app.state.settings.dsn, autocommit=True) as competitor:
+                    conflict = await competitor.execute("SELECT claim_git_sync(%s,%s,'event')", (revision, uuid4()))
+                    self.assertIsNone((await conflict.fetchone())[0])
+            # Let the real listener establish a subscription and finish its
+            # startup sweep before the notification. No originating page.
+            started, finished = asyncio.Event(), asyncio.Event()
+
+            async def observe(state, worker, targets=None):
+                if targets is None:
+                    started.set()
+                    return
+                await sweep(state, worker, targets)
+                finished.set()
+
+            with patch("git_sync.sweep", side_effect=observe):
+                task = asyncio.create_task(follow(app.state))
+                try:
+                    async with asyncio.timeout(15):
+                        await started.wait()
+                        await self.db.execute("SELECT pg_notify('addp_meta_git_scan','1/4')")
+                        await finished.wait()
+                finally:
+                    task.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+            (new,), (peer_version,) = await active()
+            self.assertNotEqual(new, old)
+            self.assertEqual(peer_version, other)
+            path = self.library + "/engines/4/items/9/text-generations/"
+            await self.call(1, "GET", path + old + "/citations/0", 409)
+            cite = path + new + "/citations/0"
+            self.assertEqual((await self.call(1, "GET", cite, 200)).json()["text"], "# Markdown replacement")
+            hits = await self.call(1, "POST", self.library + "/search", 200, json={"query": "Markdown"})
+            self.assertEqual([row["text"] for row in hits.json()], ["# Markdown replacement"])
+            self.allowed.remove(1)
+            await self.call(1, "GET", cite, 403)
+            await sweep(app.state, uuid4())
+            self.assertEqual(await active(), [(new,), (other,)])
+            rows = await (await self.db.execute(
+                "SELECT trigger_type,status,metadata->>'result' FROM task_executions ORDER BY created_at"
+            )).fetchall()
+            self.assertEqual(rows, [("event", "success", "published"), ("scheduled", "success", "unchanged")])
+
+            # A dead worker's authorization and lease cannot follow a replacement execution.
+            abandoned = GitRun(app.state, self.db, await claim(revision))
+            await abandoned.request("issue")
+            await abandoned.step(self.db, "renew")
+            await abandoned.request("read")
+            await self.db.execute(
+                """INSERT INTO pdf_generation(tenant,library,engine,item,generation,digest,source_format,
+                       state,profile,git_blob,git_link,git_predecessor)
+                   SELECT tenant,library,engine,item,%s,digest,source_format,'building',profile,git_blob,git_link,generation
+                   FROM pdf_generation WHERE generation=%s""", (abandoned.job, new)
+            )
+            await self.db.execute(
+                "INSERT INTO knowledge_index_delivery(generation,operation,endpoint_hash) VALUES (%s,'write',%s)",
+                (abandoned.job, "b" * 64),
+            )
+            self.assertIsNone(await claim(revision))
+            async with await psycopg.AsyncConnection.connect(app.state.settings.dsn, autocommit=True) as waiter:
+                async with self.db.transaction():
+                    await self.db.execute(
+                        "UPDATE task_executions SET lease_expires_at=clock_timestamp()+interval '150 milliseconds' "
+                        "WHERE status='running'"
+                    )
+                    renewal = asyncio.create_task(abandoned.step(waiter, "renew"))
+                    async with asyncio.timeout(3):
+                        while not (await (await self.db.execute(
+                            "SELECT cardinality(pg_blocking_pids(%s))>0", (waiter.info.backend_pid,)
+                        )).fetchone())[0]:
+                            await asyncio.sleep(0.01)
+                    await asyncio.sleep(0.16)
+                with self.assertRaises(PermissionError):
+                    await renewal
+            await self.db.execute("SELECT expire_git_sync()")
+            self.assertEqual(await (await self.db.execute(
+                "SELECT state,writer_open,failure_code FROM pdf_generation WHERE generation=%s", (abandoned.job,)
+            )).fetchone(), ("failed", True, "index_write_unknown"))
+            with self.assertRaises(PermissionError):
+                await abandoned.step(self.db, "renew")
+            with self.assertRaises(PermissionError):
+                await abandoned.request("probe")
+            commit(b"# Markdown revoked")
+            run = GitRun(app.state, self.db, await claim(revision))
+            saved = run.step
+
+            async def revoke(db, op):
+                # Withdraw after writing the candidate and probing its current
+                # blob, just before taking the final transaction's locks.
+                if op == "reserve" and await (await db.execute(
+                    "SELECT 1 FROM knowledge_index_delivery WHERE generation=%s", (run.job,)
+                )).fetchone():
+                    async with await psycopg.AsyncConnection.connect(app.state.settings.dsn, autocommit=True) as other_db:
+                        await other_db.execute(
+                            "UPDATE knowledge_git_sources SET revoked_at=clock_timestamp(),revoked_by=100,"
+                            "revoke_reason='test' WHERE revision=%s", (revision,)
+                        )
+                await saved(db, op)
+
+            run.step = revoke
+            with self.assertRaises(PermissionError):
+                await run.refresh()
+            await run.step(self.db, "failed")
+            self.assertIsNone(await claim(revision))
+            self.assertEqual(await active(), [(new,), (other,)])
+            await fixture.approve(self.db, sibling)
+            await sweep(app.state, uuid4())
+            (unchanged,), (replacement,) = await active()
+            self.assertEqual(unchanged, new)
+            self.assertNotEqual(replacement, other)
+            await self.db.execute(
+                "UPDATE knowledge_git_sources SET expires_at=clock_timestamp()+interval '100 milliseconds' "
+                "WHERE revision=%s", (sibling,)
+            )
+            await asyncio.sleep(0.15)
+            self.assertIsNone(await claim(sibling))
+
     async def test_git_publication_belongs_to_link_not_editor_or_path(self):
         with self.git_readme() as commit:
             path = self.library + "/engines/4/items/9"

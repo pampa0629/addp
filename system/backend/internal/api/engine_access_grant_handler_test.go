@@ -202,7 +202,7 @@ func TestKnowledgeGitApprovalHTTPGuards(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := registerKnowledgeGitRoutes(r.Group("/api/v1/system"), &IAMRuntime{Authentication: authentication, UserAccessCredential: credential, ServiceCredential: machine}, &engineaccess.Service{}); err != nil {
+		if err := registerKnowledgeGitRoutes(r.Group("/api/v1/system"), &IAMRuntime{Authentication: authentication, UserAccessCredential: credential, ServiceCredential: machine}, &engineaccess.Service{}, nil); err != nil {
 			t.Fatal(err)
 		}
 		return r
@@ -222,6 +222,7 @@ func TestKnowledgeGitApprovalHTTPGuards(t *testing.T) {
 			current.Authorization.RoleAssignments = []shared.RoleAssignment{{AssignmentID: "1", RoleKey: "custom.executor", SourceType: "manual", ValidFrom: time.Now().Add(-time.Minute), Scope: shared.AssignmentScope{Type: "tenant", TenantID: current.Context.TenantID}, Permissions: []string{"system.execution_authorization.execute"}}}
 		}
 		engineDelegationTestRequest(t, router(current), "POST", "/api/v1/system/knowledge/git-source-checks", map[string]any{"tenant_id": 1}, tc.status)
+		engineDelegationTestRequest(t, router(current), "POST", "/api/v1/system/knowledge/git-sync-accesses", map[string]any{"tenant_id": 1}, tc.status)
 	}
 	for _, req := range []struct{ method, suffix, action string }{
 		{"POST", "", "create"}, {"GET", "/invalid", "read"}, {"POST", "/invalid/revoke", "revoke"},

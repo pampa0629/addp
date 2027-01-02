@@ -224,7 +224,14 @@ func (s *ScanExecutionService) completeBoundedExecution(ctx context.Context, exe
 		if err := updateScanTaskSummary(tx, execution, status, completedAt); err != nil {
 			return err
 		}
-		return commonExecution.CompleteWithEvent(ctx, tx, lease, status, fields)
+		if err := commonExecution.CompleteWithEvent(ctx, tx, lease, status, fields); err != nil {
+			return err
+		}
+		// NOTIFY is delivered only after commit. It carries no path, blob, or authority.
+		if hint := gitScanHint(current, status); hint != "" && tx.Dialector.Name() == "postgres" {
+			return tx.Exec("SELECT pg_notify('addp_meta_git_scan', ?)", hint).Error
+		}
+		return nil
 	})
 }
 
@@ -257,4 +264,15 @@ func scanTaskDefinitionAbsent(tx *gorm.DB, tenantID int, taskID uint) (bool, err
 	var count int64
 	err := tx.Model(&models.ScanTask{}).Where("tenant_id=? AND id=?", tenantID, taskID).Count(&count).Error
 	return count == 0, err
+}
+
+func gitScanHint(run *commonExecution.TaskExecution, status string) string {
+	if status != commonExecution.ExecutionStatusSuccess || run.TenantID <= 0 {
+		return ""
+	}
+	cfg := scanflow.ParseExecutionConfig(run.ExecutionConfig)
+	if cfg.StorageType != "git" || cfg.EngineID == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d/%d", run.TenantID, cfg.EngineID)
 }

@@ -9,6 +9,7 @@ import (
 	commonapi "github.com/addp/common/api"
 	shared "github.com/addp/common/authorization"
 	"github.com/addp/common/dataitem/authorizationfacts"
+	"github.com/addp/common/engine/plugin"
 	"github.com/addp/system/internal/authorization"
 	"github.com/addp/system/internal/models"
 	"gorm.io/gorm/clause"
@@ -201,6 +202,10 @@ func (s *Service) RevokeKnowledgeGitSource(ctx context.Context, a Actor, engine 
 // CheckKnowledgeGitSource is a non-transferrable preflight, never a content
 // ticket. A runtime must also hold the corresponding current link and lease.
 func (s *Service) CheckKnowledgeGitSource(ctx context.Context, tenant, engine int64, scope KnowledgeGitScope) error {
+	return s.checkKnowledgeGitSource(ctx, tenant, engine, scope, nil)
+}
+
+func (s *Service) checkKnowledgeGitSource(ctx context.Context, tenant, engine int64, scope KnowledgeGitScope, target *plugin.EngineCatalogPath) error {
 	if tenant <= 0 || engine <= 0 || !validRevision(scope.Revision) || !validRevision(scope.InitialGeneration) || scope.ItemID <= 0 || scope.LibraryID <= 0 || !authorizationfacts.ValidItemFingerprint(scope.ItemFingerprint) || scope.ConnectionVersion != 0 {
 		return commonapi.ErrBadRequest
 	}
@@ -228,6 +233,9 @@ func (s *Service) CheckKnowledgeGitSource(ctx context.Context, tenant, engine in
 	}
 	if b.BoundaryHash != saved.BoundaryHash {
 		return ErrAuthorizationBoundaryChanged
+	}
+	if target != nil {
+		*target = b.NativeTarget
 	}
 	return s.repository.transaction(ctx, func(tx *Repository) error {
 		// Use the same lock order as withdrawal. Re-read after remote work.
