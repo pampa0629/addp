@@ -725,8 +725,10 @@ class DockerReaderTests(unittest.TestCase):
         for failure in (subprocess.CalledProcessError(1, 'docker', output=b'password-secret'),
                         subprocess.TimeoutExpired('docker', 10), FileNotFoundError()):
             with patch.object(inventory.subprocess, 'Popen', side_effect=failure):
-                with self.assertRaises(ValueError) as error:
+                with self.assertRaises(inventory.InventoryError) as error:
                     inventory.DockerReader()('info')
+                expected = 'docker_timeout' if isinstance(failure, subprocess.TimeoutExpired) else 'docker_query_failed'
+                self.assertEqual(error.exception.cause, expected)
                 self.assertNotIn('password-secret', str(error.exception))
         with patch.object(inventory.subprocess, 'Popen') as popen:
             process=popen.return_value.__enter__.return_value
@@ -1017,6 +1019,45 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
             self.assertEqual((directory/'business.json').stat().st_mode & 0o777, 0o600)
             self.assertEqual(list(directory.glob('.*')), [])
+
+    def test_foreign_postgres_fixture_is_diagnosed_without_disclosing_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / 'discovery'
+
+            def publish(source):
+                return inventory.publish('infra', directory, env={}, reader=source, system='Darwin')
+
+            source = self.source('infra')
+            # Reproduce a complete deployment and one extra test container in
+            # the last inspect batch. Only the project filter separates them.
+            containers = {f'{i:064x}': dict(source.container, id=f'{i:064x}', service=f'service-{i}')
+                          for i in range(18)}
+            containers[CID] = dict(source.container, working_dir='/tmp/credential-sentinel', oneoff='')
+
+            def reader(*args):
+                if args[2:3] == ('ps',) and 'label=com.docker.compose.project=addp-infra' in args:
+                    return '\n'.join(cid for cid, row in containers.items() if row['project'] == 'addp-infra')
+                if args[2:3] == ('inspect',):
+                    return '\n'.join(json.dumps(containers[cid]) for cid in args[7:])
+                return source(*args)
+
+            with self.assertRaisesRegex(inventory.InventoryError, 'workspace_mismatch'):
+                publish(reader)
+            rejected = json.loads((directory/'infra.json').read_text())
+            self.assertEqual((rejected['reason'], rejected['services']), ('source_unavailable', []))
+            evidence = directory/'infra-last-failure.json'
+            self.assertEqual(json.loads(evidence.read_text()),
+                             {'observed_at': rejected['observed_at'], 'cause': 'workspace_mismatch'})
+            self.assertEqual(evidence.stat().st_mode & 0o777, 0o600)
+            containers[CID]['project'] = 'addp-dev-platform-postgres-123'
+            recovered = publish(reader)
+            self.assertEqual((recovered['state'], len(recovered['services'])), ('available', 18))
+            self.assertEqual(json.loads(evidence.read_text())['cause'], 'workspace_mismatch')
+            unstable = self.source('infra')
+            unstable.after = lambda s: s.container.update(restart_count=1)
+            with self.assertRaisesRegex(inventory.InventoryError, 'source_changed'):
+                publish(unstable)
+            self.assertEqual(json.loads(evidence.read_text())['cause'], 'source_changed')
 
     def test_failed_refresh_replaces_old_success_with_redacted_failure(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -118,12 +118,12 @@ addp_select_release_database() {
 # Check the managed project before starting Infra. A full MySQL or OceanBase release
 # manages the other Infra services and connects to its pre-provisioned database.
 addp_select_managed_database() {
-  local root="$1" inventory service selected="" query_status=0
-  inventory=$(addp_bounded_docker_query ps -a --filter label=com.docker.compose.project=addp-infra \
+  local root="$1" project="${2:-addp-infra}" inventory service selected="" query_status=0
+  inventory=$(addp_bounded_docker_query ps -a --filter "label=com.docker.compose.project=$project" \
     --filter "label=com.docker.compose.project.working_dir=$root" \
     --format '{{.Label "com.docker.compose.service"}}') || query_status=$?
   if [[ "$query_status" -ne 0 ]]; then
-    if [[ "$query_status" -eq 124 ]] && addp_confirm_saved_postgres_fallback "$root"; then
+    if [[ "$query_status" -eq 124 && "$project" == addp-infra ]] && addp_confirm_saved_postgres_fallback "$root"; then
       echo '⚠️ Docker Infra 容器枚举超时；已用已核实的 addp-postgres 与 .dev-state/ports.env 继续启动' >&2
       return 0
     fi
