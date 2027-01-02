@@ -82,17 +82,17 @@ stop_workspace_launchd_jobs() {
     return 0
   fi
 
-  local phase="$1" is_system
+  local phase="$1" job_phase job_pid label
   local domain="gui/$(id -u)"
   local labels
   local cleanup_failed=false
-  labels=$(launchctl list 2>/dev/null | awk '$3 ~ /^com\.addp\.codex\./ {print $3}' || true)
+  labels=$(launchctl list 2>/dev/null | awk '$3 ~ /^com\.addp\.codex\./ {print $1, $3}' || true)
 
   if [ -z "$labels" ]; then
     return 0
   fi
 
-  while IFS= read -r label; do
+  while read -r job_pid label; do
     [ -n "$label" ] || continue
 
     local service_target="${domain}/${label}"
@@ -118,16 +118,18 @@ stop_workspace_launchd_jobs() {
       [ "$selected" = true ] || continue
     fi
 
-    is_system=false
+    job_phase=modules
     case "$job_info" in
-      *"$ROOT_DIR/.dev-bins/addp-system"$'\n'*|*"$ROOT_DIR/.dev-bins/addp-system "*|*"$ROOT_DIR/.dev-bins/addp-system") is_system=true ;;
+      *"$ROOT_DIR/.dev-bins/addp-system"$'\n'*|*"$ROOT_DIR/.dev-bins/addp-system "*|*"$ROOT_DIR/.dev-bins/addp-system") job_phase=system ;;
+      *"$ROOT_DIR/.dev-bins/addp-meta-worker"$'\n'*|*"$ROOT_DIR/.dev-bins/addp-meta-worker "*|*"$ROOT_DIR/.dev-bins/addp-meta-worker")
+        if [ "$drain_meta" = true ]; then job_phase=meta-worker; fi ;;
     esac
-    if [ "$phase" = system ]; then
-      [ "$is_system" = true ] || continue
-    else
-      [ "$is_system" = false ] || continue
-    fi
+    [ "$phase" = "$job_phase" ] || continue
 
+    # 无监听端口的 Worker 也可能只登记在 launchd，卸载前纳入排空等待。
+    if [ "$phase" = meta-worker ]; then
+      add_workspace_stop_pid "$job_pid"
+    fi
     echo "  卸载 launchd 托管作业: $label"
     if launchctl bootout "$service_target" >/dev/null 2>&1; then
       continue
@@ -162,7 +164,7 @@ add_workspace_stop_pid() {
     echo -e "${YELLOW}  ⚠️  跳过本次 keepalive 未托管的进程 (PID: $pid)${NC}"
     return 0
   fi
-  for known in "${all_pids[@]}" "${system_pids[@]}"; do
+  for known in "${meta_pids[@]}" "${all_pids[@]}" "${system_pids[@]}"; do
     [ "$pid" != "$known" ] || return 0
   done
   proc_cmd=$(ps -p "$pid" -o command= 2>/dev/null) || return 0
@@ -183,9 +185,15 @@ add_workspace_stop_pid() {
       fi
     done
   fi
-  stop_grace[$pid]=$(stop_grace_seconds "$proc_cmd")
-  case "$proc_cmd" in
-    "$ROOT_DIR/.dev-bins/addp-system"|"$ROOT_DIR/.dev-bins/addp-system "*|.dev-bins/addp-system|.dev-bins/addp-system\ *|./.dev-bins/addp-system|./.dev-bins/addp-system\ *) system_pids+=("$pid") ;;
+  stop_identity[$pid]=$(ps -p "$pid" -o lstart= -o command= 2>/dev/null) || return 0
+  local binary=${proc_cmd#"$ROOT_DIR/"}
+  binary=${binary#./}
+  binary=${binary%% *}
+  stop_grace[$pid]=$(stop_grace_seconds "$binary")
+  case "$binary" in
+    .dev-bins/addp-system) system_pids+=("$pid") ;;
+    .dev-bins/addp-meta-worker)
+      if [ "$drain_meta" = true ]; then meta_pids+=("$pid"); else all_pids+=("$pid"); fi ;;
     *) all_pids+=("$pid") ;;
   esac
   echo "  发现工作区进程 (PID: $pid): ${proc_cmd:0:100}"
@@ -239,10 +247,7 @@ collect_selected_descendants() {
 # RunClaimLoop allows 20s for active work. Leave time for deregistration as
 # in Compose, without extending the deadline for unrelated processes.
 stop_grace_seconds() {
-  local command="$1"
-  command=${command#"$ROOT_DIR/"}
-  command=${command#./}
-  case "${command%% *}" in
+  case "$1" in
     .dev-bins/addp-meta-worker|.dev-bins/addp-quality-worker|.dev-bins/addp-security-worker|.dev-bins/addp-transfer-bounded-worker) echo 30 ;;
     .dev-bins/addp-transfer-continuous-worker) echo 10 ;;
     *) echo 5 ;;
@@ -251,12 +256,17 @@ stop_grace_seconds() {
 
 stop_pid_group() {
   local label="$1" pid tick=0 failed=0
-  local pending=() waiting=() identities=()
+  local pending=() waiting=() identity
   shift
   [ "$#" -gt 0 ] || return 0
   echo -e "${YELLOW}停止 ${label}，等待优雅退出（常规 5 秒，持续 Worker 10 秒，有限任务 Worker 30 秒）...${NC}"
   for pid in "$@"; do
-    identities[$pid]=$(ps -p "$pid" -o lstart= -o command= 2>/dev/null) || continue
+    identity=$(ps -p "$pid" -o lstart= -o command= 2>/dev/null) || continue
+    if [[ -z "$identity" || "$identity" != "${stop_identity[$pid]}" ]]; then
+      echo "等待期间进程身份已变化，拒绝停止 PID: $pid" >&2
+      failed=1
+      continue
+    fi
     kill -TERM "$pid" 2>/dev/null || true
     pending+=("$pid")
   done
@@ -269,7 +279,7 @@ stop_pid_group() {
         continue
       fi
       # A PID may have been reused while the original Worker was draining.
-      if [[ -z "${identities[$pid]}" || "$(ps -p "$pid" -o lstart= -o command= 2>/dev/null)" != "${identities[$pid]}" ]] ||
+      if [[ -z "${stop_identity[$pid]}" || "$(ps -p "$pid" -o lstart= -o command= 2>/dev/null)" != "${stop_identity[$pid]}" ]] ||
          ! addp_lifecycle_pid_is_owned "$pid" || ! addp_dev_pid_owned_by_workspace "$pid"; then
         ps -p "$pid" >/dev/null 2>&1 || continue
         echo "进程身份或归属已变化，拒绝强制停止 PID: $pid" >&2
@@ -291,8 +301,14 @@ stop_pid_group() {
 }
 
 stop_services_concurrent() {
-  local all_pids=() system_pids=() stop_grace=() pidfile pid
+  local meta_pids=() all_pids=() system_pids=() stop_identity=() stop_grace=() pidfile pid
   local cleanup_failed=false
+
+  # Meta 在途扫描直接向 Manager 提交索引。只在共同停机时拆分阶段。
+  local drain_meta=false
+  if stop_process_selected meta-worker && stop_process_selected manager; then
+    drain_meta=true
+  fi
 
   # 先收集 PID，再卸载 launchd，避免卸载后丢失进程身份。
   if [ -d .dev-pids ]; then
@@ -324,6 +340,11 @@ stop_services_concurrent() {
   fi
   collect_workspace_listeners || return 1
   collect_selected_descendants || return 1
+
+  if [ "$drain_meta" = true ]; then
+    stop_workspace_launchd_jobs meta-worker || return 1
+    stop_pid_group "Meta 扫描 Worker" "${meta_pids[@]}" || return 1
+  fi
 
   # 保留 System 的 HTTP 和鉴权能力，供其他实例完成注销。
   stop_workspace_launchd_jobs modules || cleanup_failed=true
