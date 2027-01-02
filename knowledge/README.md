@@ -39,6 +39,10 @@ Git 文件在关联和刷新时绑定实际读取内容对应的 Git blob ID。K
 
 部署需先完成 System 000380 和 Knowledge 000010、000011 标准迁移，并加载支持 Git 单文件文档事实的 Meta。已有版本不自动创建发布或许可。
 
+本地专项验收用 `make test-knowledge-git-sync-chain`。需要 Docker、Go、Git、OpenSSL、curl 和已安装依赖的 `knowledge/backend/venv`。脚本用随机回环端口创建一次性 PostgreSQL 和 Meilisearch，退出时清理本次容器及其匿名卷。它不读取开发库连接或开启共享调度。
+
+测试在临时 Git 仓库提交 Markdown 改动，以本地接口模拟 GitHub 和服务身份解析，预置两个库对同一文件的关联及发布配置。从 System 办理来源许可、Meta 领取并执行扫描开始，核对 PostgreSQL 通知、Knowledge 后台任务与实际关键词检索。覆盖配置人退出租户、连续改版清除旧词、分别批准和撤销两库许可，以及撤权后事件和补查均不新增任务。该入口不覆盖浏览器登录、外部 GitHub、向量检索或共享环境部署。
+
 升级时先加载支持版本核验的 System，再按下方增量迁移入口执行 Knowledge 迁移 `000009_git_blob.sql` 并加载新版 Knowledge。旧索引仅有原件 SHA-256，无法据此推断当时的 Git 文件对象 ID。迁移保留原记录，不自动重建。请由维护者逐份刷新需继续检索的历史 Git 文档。
 
 本地文件不作为 Knowledge 自己注册的引擎。只有部署侧将其纳入现有受控 file 读取适配器，并由 Meta 生成 `item_type=file` 的正式事实时，才能按上表处理。Knowledge 不复制存储引擎注册表、连接信息或业务凭据。当前已验证的公开组合是 RustFS/MinIO object 与 NFS file，其他插件仍以其现有来源授权和格式事实为准。

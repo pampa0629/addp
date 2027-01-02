@@ -286,6 +286,10 @@ test-vector-topology-capacity-runner: test-online-dispatcher-unit test-online-en
 	@python3 scripts/ci/check-python-ci-registration.py --repository "$(CURDIR)"
 	@python3 scripts/ci/check-online-ci-registration.py --repository "$(CURDIR)"
 
+.PHONY: test-knowledge-git-sync-chain
+test-knowledge-git-sync-chain: ## 隔离验证 Meta 扫描、Git 来源许可与 Knowledge 后台重建
+	@bash scripts/test/knowledge-git-sync-chain.sh
+
 test-knowledge: ## Knowledge 请求授权、文档版本与离线批次事务验证
 	@bash scripts/test/knowledge-executor-gate.sh
 	@cd knowledge/backend && venv/bin/python -m unittest discover -s tests -v

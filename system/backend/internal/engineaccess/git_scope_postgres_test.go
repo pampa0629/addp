@@ -131,7 +131,7 @@ func gitScopePeer(t *testing.T, module, name string, setup any) string {
 	defer wr.Close()
 	cmd := exec.Command(filepath.Join(os.Getenv("ADDP_GIT_SCOPE_TEST_DIR"), module), "-test.run=^TestGitScope"+name+"$", "-test.timeout=2m")
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
-	cmd.Dir = "../../../../" + module + "/backend/internal/" + map[string]string{"manager": "api", "meta": "service"}[module]
+	cmd.Dir = "../../../../" + module + "/backend/internal/" + map[string]string{"manager": "api", "meta": "service", "system": "api"}[module]
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	cmd.ExtraFiles = []*os.File{wr}
 	input, err := cmd.StdinPipe()
