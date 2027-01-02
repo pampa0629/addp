@@ -473,6 +473,10 @@ Console 公开路由与 System standalone 路由使用同一模块内 path 和 q
 
 ## 十二、迁移演进
 
+### GIM 单文件授权
+
+PostgreSQL 000381 更新 `system.valid_source_file_composition`，只接受一个扩展名为 `.gim`（忽略大小写）、角色为 `model` 的必需主文件。System 对 [GIM](../../docs/spec/builtin-formats/三维模型与场景.md#gim) 继续限制为 NFS 单文件精确读取，目录授权只允许导航。迁移不新增权限、不改角色，也不回填或改写已有授权。
+
 ### Knowledge 批量索引
 
 PostgreSQL 000376、MySQL 与 OceanBase 的 IAM 57 及执行授权 11 对应角色清单 177。只给现有 `tenant.knowledge_runtime` 增加 `system.execution_authorization.execute`，更新受影响主体授权版本，不新增用户权限、角色分配、来源 Grant 或机器凭据。保留原有保护投影和登记权限。

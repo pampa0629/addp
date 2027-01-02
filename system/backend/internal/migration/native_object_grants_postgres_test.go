@@ -12,6 +12,7 @@ import (
 func TestExactNativeObjectGrantsForwardMigrationAgainstPostgres(t *testing.T) {
 	t.Run("JPEG single file and object", testJPEGCompositionUpgrade)
 	t.Run("HTML main file preserves JPEG", testHTMLCompositionUpgrade)
+	t.Run("GIM single model file", testGIMCompositionUpgrade)
 	testAuthorizationFactsMigration(t, "000297_exact_native_object_grants.up.sql", 297, 0, func(db *sql.DB) func() {
 		check := func(target plugin.EngineCatalogPath, mode string, want bool) {
 			t.Helper()
@@ -109,6 +110,23 @@ func testHTMLCompositionUpgrade(t *testing.T) {
 			checkSingleFileComposition(t, db, "jpeg", page, "image", false, false)
 			checkSingleFileComposition(t, db, "jpeg", plugin.FileItemPath(39, "images/a.jpg"), "main", false, false)
 			checkSingleFileComposition(t, db, "jpeg", plugin.FileItemPath(39, "images/a.jpg"), "image", true, false)
+		}
+	})
+}
+
+func testGIMCompositionUpgrade(t *testing.T) {
+	testAuthorizationFactsMigration(t, "000381_gim_file_grants.up.sql", 381, 0, func(db *sql.DB) func() {
+		model := plugin.FileItemPath(39, "models/line.GIM")
+		checkSingleFileComposition(t, db, "gim", model, "model", false, false)
+		return func() {
+			checkSingleFileComposition(t, db, "gim", model, "model", false, true)
+			checkSingleFileComposition(t, db, "gim", model, "main", false, false)
+			checkSingleFileComposition(t, db, "gim", model, "container", false, false)
+			checkSingleFileComposition(t, db, "gim", model, "model", true, false)
+			checkSingleFileComposition(t, db, "gim", plugin.FileItemPath(39, "models/line.gim.txt"), "model", false, false)
+			checkSingleFileComposition(t, db, "gim", plugin.ObjectItemPath(39, "models", "line.gim"), "model", false, false)
+			checkSingleFileComposition(t, db, "html", plugin.FileItemPath(39, "images/viewer.html"), "main", false, true)
+			checkSingleFileComposition(t, db, "jpeg", plugin.ObjectItemPath(39, "images", "a.jpeg"), "image", false, true)
 		}
 	})
 }
