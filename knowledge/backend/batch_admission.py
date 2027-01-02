@@ -1,8 +1,10 @@
 """One online confirmation on a private executor channel. No public HTTP endpoint."""
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
-from typing import BinaryIO
+import os
+from pathlib import Path
 from uuid import UUID
 
 from addp_common.client.system import SystemClient
@@ -29,40 +31,72 @@ async def _current_facts(access: RequestAccess) -> bytes:
     return json.dumps(facts, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
 
 
-async def admit_batch(access: RequestAccess, library: int, batch: UUID, reader: BinaryIO, writer: BinaryIO) -> UUID:
-    """The online caller owns both pipes and closes them on failure or cancellation."""
+@asynccontextmanager
+async def _helper(executable: Path, dsn: str):
+    process = await asyncio.create_subprocess_exec(
+        str(executable), env={"KNOWLEDGE_DSN": dsn},
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL, limit=1024,
+    )
+    try:
+        yield process.stdout, process.stdin
+        process.stdin.close()
+        # A valid reply follows commit. Give the helper time to close
+        # its DB connection normally. Reaping it cannot undo that commit.
+        try:
+            async with asyncio.timeout(1):
+                await process.wait()
+        except TimeoutError:
+            pass
+    finally:
+        process.stdin.close()
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+        # Drain any buffered output as well. wait() alone can hang on a
+        # stopped stream if the response exceeded the pipe's read limit.
+        await process.communicate()
+
+
+async def admit_batch(access: RequestAccess, library: int, batch: UUID, *, executable: Path) -> UUID:
+    """The helper path is a trusted deployment input, never a request parameter."""
+    if (not executable.is_absolute() or not executable.is_file()
+            or not os.access(executable, os.X_OK) or not access.settings.dsn):
+        raise BatchWorkerConflict("missing admission helper configuration")
     config, record, directories = await confirm_sources(access, library, batch)
     digest, _ = _manifest(config, record)
-
-    def exchange(facts: bytes, payload: bytes):
-        try:
-            for block in (facts, payload):
-                if writer.write(block + b"\n") != len(block) + 1:
-                    raise BatchWorkerConflict("incomplete admission request")
-            writer.flush()
-            reply = reader.readline(1025)
-            if len(reply) > 1024 or not reply.endswith(b"\n"):
-                raise BatchWorkerConflict("missing admission response")
-            return json.loads(reply.decode(), object_pairs_hook=_unique)
-        except (OSError, ValueError, RecursionError):
-            raise BatchWorkerConflict("invalid admission response") from None
-
-    pending = await asyncio.to_thread(exchange, await _current_facts(access), config)
-    try:
-        execution = UUID(pending["execution_id"])
-    except (AttributeError, KeyError, TypeError, ValueError):
-        raise BatchWorkerConflict("invalid pending execution") from None
-    if not execution.int or pending != {"execution_id": str(execution), "config_digest": digest}:
-        raise BatchWorkerConflict("pending execution scope mismatch")
-
-    grant = await issue_batch_grant(access, execution, record, config, confirmed_directories=directories)
     facts = await _current_facts(access)
-    grant.require_current(record.tenant, execution, digest)
-    reference = json.dumps({
-        "execution_id": str(execution), "config_digest": digest,
-        "authorization_id": grant.authorization_id, "expires_at": grant.expires_at.isoformat(),
-        "directories": [entry.directory_chain(directories) for entry in record.plan.entries],
-    }, separators=(",", ":")).encode()
-    if await asyncio.to_thread(exchange, facts, reference) != {"bound": str(execution)}:
-        raise BatchWorkerConflict("binding not confirmed")
-    return execution
+    async with _helper(executable, access.settings.dsn) as (reader, writer):
+        async def exchange(facts: bytes, payload: bytes):
+            try:
+                async with asyncio.timeout(30):
+                    writer.writelines((facts, b"\n", payload, b"\n"))
+                    await writer.drain()
+                    reply = await reader.readline()
+                if len(reply) > 1024 or not reply.endswith(b"\n"):
+                    raise BatchWorkerConflict("missing admission response")
+                return json.loads(reply.decode(), object_pairs_hook=_unique)
+            except (OSError, ValueError, RecursionError):
+                raise BatchWorkerConflict("invalid admission response") from None
+
+        pending = await exchange(facts, config)
+        try:
+            execution = UUID(pending["execution_id"])
+        except (AttributeError, KeyError, TypeError, ValueError):
+            raise BatchWorkerConflict("invalid pending execution") from None
+        if not execution.int or pending != {"execution_id": str(execution), "config_digest": digest}:
+            raise BatchWorkerConflict("pending execution scope mismatch")
+
+        grant = await issue_batch_grant(access, execution, record, config, confirmed_directories=directories)
+        facts = await _current_facts(access)
+        grant.require_current(record.tenant, execution, digest)
+        reference = json.dumps({
+            "execution_id": str(execution), "config_digest": digest,
+            "authorization_id": grant.authorization_id, "expires_at": grant.expires_at.isoformat(),
+            "directories": [entry.directory_chain(directories) for entry in record.plan.entries],
+        }, separators=(",", ":")).encode()
+        if await exchange(facts, reference) != {"bound": str(execution)}:
+            raise BatchWorkerConflict("binding not confirmed")
+        return execution
