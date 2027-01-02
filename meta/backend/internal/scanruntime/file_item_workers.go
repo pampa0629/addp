@@ -7,9 +7,9 @@ import (
 	"github.com/addp/meta/internal/scanresource"
 )
 
-// Git content reads are remote I/O. Keep their concurrency bounded so the
-// provider and Meta database are not overwhelmed, while native file engines
-// retain their existing serial behavior.
+// Only residual single items from an already normalized inventory may overlap.
+// Keep the NFS ceiling separate from Git's pinned blob reads.
+const nfsDirectoryWorkers = 2
 const scanFileItemConcurrency = 4
 
 type fileItemWorkResult[T any] struct {
