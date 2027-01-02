@@ -34,7 +34,7 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 		t.Run("STL single-primary SQL contract", func(t *testing.T) { exerciseSTLCompositionSQL(t, db) })
 		t.Run("glTF multi SQL contract", func(t *testing.T) { exerciseGLTFCompositionSQL(t, db) })
 		t.Run("TIFF PAM SQL contract", func(t *testing.T) { exerciseTIFFCompositionSQL(t, db) })
-		for _, fixture := range []struct{ kind, format string }{{"ftp", "csv"}, {"ftp", "json"}, {"ftp", "parquet"}, {"ftp", "geojson"}, {"ftp", "jpeg"}, {"ftp", "tiff"}, {"ftp", "3ds"}, {"nfs", "3ds"}, {"ftp", "dae"}, {"nfs", "dae"}, {"minio", "3ds"}, {"minio", "dae"}, {"ftp", "obj"}, {"nfs", "obj"}, {"minio", "obj"}, {"ftp", "stl"}, {"nfs", "stl"}, {"minio", "stl"}, {"ftp", "glb"}, {"nfs", "glb"}, {"minio", "glb"}, {"ftp", "gltf"}, {"nfs", "gltf"}, {"minio", "gltf"}, {"ftp", "fbx"}, {"nfs", "fbx"}, {"minio", "fbx"}, {"nfs", "filegdb"}, {"nfs", "smwu"}, {"nfs", "udb"}, {"nfs", "envi"}, {"minio", "envi"}, {"nfs", "geopackage"}, {"nfs", "kml"}, {"nfs", "kmz"}, {"nfs", "netcdf"}, {"nfs", "html"}, {"nfs", "gim"}, {"ftp", "gim"}, {"ftp", "html"}, {"ftp", "kml"}, {"ftp", "netcdf"}, {"ftp", "geopackage"}, {"nfs", "tiff"}, {"minio", "tiff"}, {"nfs", "jpeg"}, {"minio", "jpeg"}, {"minio", "geojson"}, {"rustfs", "csv"}, {"rustfs", "json"}, {"rustfs", "parquet"}, {"rustfs", "text"}, {"rustfs", "png"}, {"rustfs", "geojson"}, {"rustfs", "tiff"}, {"s3", "parquet"}, {"iceberg_rest", "iceberg"}} {
+		for _, fixture := range []struct{ kind, format string }{{"ftp", "csv"}, {"ftp", "json"}, {"ftp", "parquet"}, {"ftp", "geojson"}, {"ftp", "jpeg"}, {"ftp", "tiff"}, {"ftp", "3ds"}, {"nfs", "3ds"}, {"ftp", "dae"}, {"nfs", "dae"}, {"minio", "3ds"}, {"minio", "dae"}, {"ftp", "obj"}, {"nfs", "obj"}, {"minio", "obj"}, {"ftp", "stl"}, {"nfs", "stl"}, {"minio", "stl"}, {"ftp", "glb"}, {"nfs", "glb"}, {"minio", "glb"}, {"ftp", "gltf"}, {"nfs", "gltf"}, {"minio", "gltf"}, {"ftp", "fbx"}, {"nfs", "fbx"}, {"minio", "fbx"}, {"nfs", "filegdb"}, {"nfs", "smwu"}, {"nfs", "udb"}, {"nfs", "envi"}, {"minio", "envi"}, {"nfs", "geopackage"}, {"nfs", "kml"}, {"nfs", "kmz"}, {"nfs", "netcdf"}, {"nfs", "html"}, {"nfs", "gim"}, {"minio", "gim"}, {"ftp", "gim"}, {"ftp", "html"}, {"ftp", "kml"}, {"ftp", "netcdf"}, {"ftp", "geopackage"}, {"nfs", "tiff"}, {"minio", "tiff"}, {"nfs", "jpeg"}, {"minio", "jpeg"}, {"minio", "geojson"}, {"rustfs", "csv"}, {"rustfs", "json"}, {"rustfs", "parquet"}, {"rustfs", "text"}, {"rustfs", "png"}, {"rustfs", "geojson"}, {"rustfs", "tiff"}, {"s3", "parquet"}, {"iceberg_rest", "iceberg"}} {
 			kind, format := fixture.kind, fixture.format
 			t.Run(kind+"/"+format, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
@@ -646,14 +646,18 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 					exerciseExactObjectSourceRead(t, service, ctx, actor, reader, session.AccessToken, primary, &current)
 					return
 				}
-				if current.Boundary.FileComposition.RequiresExactNFSRead() {
-					if kind == "nfs" {
+				if current.Boundary.FileComposition.RequiresExactFileRead() {
+					if kind == "nfs" || kind == "minio" {
+						parent := plugin.FileDirectoryPath(engine.ID, "models")
+						if kind == "minio" {
+							parent = plugin.ObjectDirectoryPath(engine.ID, "models", "")
+						}
 						service.WithNodeIdentityReader(nodeIdentityReaderFunc(func(_ context.Context, tenant uint, q authorizationfacts.NodeIdentityQuery) (*authorizationfacts.NodeIdentity, error) {
 							return &authorizationfacts.NodeIdentity{TenantID: tenant, Target: q.Target, Exists: true}, nil
 						}))
-						direct := false
+						recursive := kind == "minio"
 						node, err := service.CreateIndependentGrant(ctx, CreateIndependentGrantInput{Actor: actor, EngineID: int64(engine.ID),
-							RequestID: uuid.New(), CatalogPath: plugin.FileDirectoryPath(engine.ID, "models"), NodeRecursive: &direct,
+							RequestID: uuid.New(), CatalogPath: parent, NodeRecursive: &recursive,
 							RecipientType: "user", RecipientID: reader.PrincipalID, Action: shared.SourceAccessRead,
 							ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: "Existing directory permission fixture"})
 						if err != nil {

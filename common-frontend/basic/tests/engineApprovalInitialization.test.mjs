@@ -430,7 +430,12 @@ test('KML, KMZ, NetCDF, GIM and HTML approval requires one exact file with the e
         return value
       }), /invalidDataItemBoundary/)
     }
-    for (const invalid of [filePath('field-sites.htm'), filePath('field-sites.gml'), filePath('field-sites.netcdf'), objectPath(`field-sites.${extension}`)]) {
+    const object = objectPath(`field-sites.${extension}`)
+    if (format === 'gim') {
+      const approved = await observeNativeApprovalBinding(object, async (_, fingerprint) => facts(object, fingerprint))
+      assert.deepEqual(approved.file_composition.refs[0].target, object)
+    }
+    for (const invalid of [filePath('field-sites.htm'), filePath('field-sites.gml'), filePath('field-sites.netcdf'), format === 'gim' ? objectPath('field-sites.gim.txt') : object]) {
       await assert.rejects(observeNativeApprovalBinding(invalid, async (_, fingerprint) => (
         facts(invalid, fingerprint)
       )), /invalidDataItemBoundary/)

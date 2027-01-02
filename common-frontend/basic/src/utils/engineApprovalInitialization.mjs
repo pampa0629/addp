@@ -139,7 +139,7 @@ function fileCompositionPrimary(composition) {
   const primaryRole = singleMainFile ? 'main' : exactContainer ? 'container' : { tiff: 'image', jpeg: 'image', geojson: 'data', envi: 'raster', gltf: 'manifest', smwu: 'main', udb: 'main' }[composition.format] || 'model'
   if (primary.length !== 1 || primary[0].required !== true || primary[0].role !== primaryRole) return boundaryError()
   const target = primary[0].target
-  if (!modelPath(target) || ((exactContainer || singleMainFile || singleModelFile) && (composition.refs.length !== 1 || (composition.format !== 'grib' && target.segments.at(-1).term !== 'file')))) return boundaryError()
+  if (!modelPath(target) || ((exactContainer || singleMainFile || singleModelFile) && (composition.refs.length !== 1 || (!singleModelFile && composition.format !== 'grib' && target.segments.at(-1).term !== 'file')))) return boundaryError()
   const primaryName = target.segments.at(-1).name
   const name = primaryName.toLowerCase()
   if (composition.format === 'netcdf' ? !/\.(nc|cdf|nc4)$/.test(name) :

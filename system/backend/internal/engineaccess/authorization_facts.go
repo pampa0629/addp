@@ -154,12 +154,17 @@ func (s *Service) resolveReadBindingFacts(ctx context.Context, tenantID int64, p
 			if !allowDatasetScope {
 				return nil, commonapi.ErrForbidden
 			}
-		} else if facts.TopicRead != nil || facts.KeyspaceRead != nil || facts.IndexRead != nil || binding.Scope != nil || binding.FileComposition.RequiresExactNFSRead() || binding.FileComposition.SingleTableFile() {
+		} else if facts.TopicRead != nil || facts.KeyspaceRead != nil || facts.IndexRead != nil || binding.Scope != nil || binding.FileComposition.RequiresExactFileRead() || binding.FileComposition.SingleTableFile() {
 			engine, engineErr := s.repository.engine(ctx, tenantID, int64(path.EngineID), false)
 			if engineErr != nil {
 				return nil, engineErr
 			}
-			if binding.FileComposition.ExternalTableFile() {
+			if binding.FileComposition.RequiresExactFileRead() {
+				engineType = binding.FileComposition.ExactReadEngine(path.Segments[len(path.Segments)-1].Term)
+				if engineType == "" || engine.EngineType != engineType {
+					return nil, commonapi.ErrForbidden
+				}
+			} else if binding.FileComposition.ExternalTableFile() {
 				if engine.EngineType != "nfs" && engine.EngineType != "hdfs" && engine.EngineType != "ftp" {
 					return nil, commonapi.ErrForbidden
 				}
