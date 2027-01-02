@@ -43,7 +43,7 @@ SQL 注入防护不能只放在 WAF，也不能只依赖一个解析器。责任
 
 ## 扫描基线
 
-`make test-dependency-security` 和 `.github/workflows/dependency-security-report.yml` 负责生成 Go 与前端依赖报告。工作流在依赖文件变化、主线推送、每周计划任务和手工触发时运行，报告上传为构建产物。漏洞发现不会阻断，扫描执行错误会失败。
+`make test-dependency-security` 和 `.github/workflows/dependency-security-report.yml` 负责生成 Go 与前端依赖报告。面向 main 的 PR 和主线推送仅在 go.mod、go.sum、package-lock.json、.node-version、扫描脚本、配套测试或工作流本身变化时触发全仓扫描。工作流直接调用扫描脚本，单独修改根 Makefile 不触发扫描。每周计划任务和手工触发仍扫描全仓，报告上传为构建产物。漏洞发现不会阻断，扫描执行错误会失败。
 
 首轮全仓基线已保留在会话临时目录，结论如下
 
