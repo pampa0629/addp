@@ -383,8 +383,8 @@ def validate_path_selected_scheduling(repository: Path) -> list[str]:
 """
             if allowed in block.partition("    steps:\n")[0]:
                 workflow = workflow.replace(block, block.replace(allowed, "", 1), 1)
-        # Both workflows replace superseded PR runs. On main only Release/T2
-        # cancels active runs. Platform replaces the pending push only.
+        # Both workflows replace superseded PR runs. On main each workflow
+        # finishes its active run and replaces only the pending push.
         # Keep tag, schedule and manual evidence in run-specific groups.
         reviewed = {
             "platform-ci.yml": """concurrency:
@@ -393,7 +393,7 @@ def validate_path_selected_scheduling(repository: Path) -> list[str]:
 """,
             "release-and-t2-gates.yml": """concurrency:
   group: ${{ github.event_name == 'pull_request' && format('release-t2-pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'release-t2-main') || format('release-t2-run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 """,
         }
         if path.name in reviewed:
