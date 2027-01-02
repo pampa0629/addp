@@ -722,3 +722,93 @@ func TestExecutionReadersRestrictOrchestrationOwnership(t *testing.T) {
 		}
 	}
 }
+
+func TestTransferDispatchIsFrozenBeforePostAndBoundToReceipt(t *testing.T) {
+	for _, mode := range []string{"success", "wrong receipt", "lost response"} {
+		t.Run(mode, func(t *testing.T) {
+			steps := models.Steps{
+				{ID: "第一步.A", Name: "A", Provider: "transfer", TaskType: "sync", TaskID: 42},
+				{ID: "B", Name: "B", Provider: "transfer", TaskType: "sync", TaskID: 42, DependsOn: []string{"第一步.A"}},
+			}
+			s, item, lease := reliabilityFixture(t, steps)
+			var posts atomic.Int32
+			executor := reliabilityProviderExecutor(t, s, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodGet {
+					fmt.Fprintf(w, `{"execution_id":%q,"status":"success"}`, strings.TrimPrefix(r.URL.Path, "/executions/"))
+					return
+				}
+				n := int(posts.Add(1))
+				var body map[string]any
+				if n > len(steps) || json.NewDecoder(r.Body).Decode(&body) != nil {
+					t.Error("unexpected submission")
+					return
+				}
+				stored, err := s.OwnedExecution(t.Context(), lease)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				results, err := readStepResults(stored.Metadata)
+				result := results[steps[n-1].ID]
+				d := result.TransferDispatch
+				if err != nil || d == nil || d.TaskID != "42" || d.StepID != *stored.CurrentStep || result.Phase != "dispatching" || body["dispatch_id"] != d.ID || body["parent_execution_id"] != item.ExecutionID || len(body) != 5 {
+					t.Error("POST does not match frozen dispatch")
+					return
+				}
+				if n == 2 && results[steps[0].ID].TransferDispatch.ID == d.ID {
+					t.Error("reused dispatch")
+				}
+				w.WriteHeader(http.StatusAccepted)
+				if mode == "lost response" {
+					return
+				}
+				child := d.ChildID
+				if mode == "wrong receipt" {
+					child = d.ID
+				}
+				fmt.Fprintf(w, `{"execution_id":%q}`, child)
+			}, "transfer", "sync")
+			for range 5 {
+				if err := executor.Advance(t.Context(), lease); err != nil {
+					t.Fatal(err)
+				}
+				if mode != "success" {
+					break
+				}
+			}
+			stored, err := s.GetExecution(t.Context(), uint(item.ID), 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			results, _ := readStepResults(stored.Metadata)
+			if mode == "success" {
+				if posts.Load() != 2 || stored.Status != "success" {
+					t.Fatal("legitimate steps", posts.Load(), stored.Status)
+				}
+			} else {
+				_ = executor.Advance(t.Context(), lease)
+				if posts.Load() != 1 || stored.Status != "failed" || results[steps[0].ID].ErrorCode != "orchestrator.execution.dispatch_uncertain" {
+					t.Fatal("ambiguous receipt replayed or accepted", posts.Load(), stored.Status)
+				}
+			}
+		})
+	}
+}
+
+func TestTransferDispatchCannotBeReplacedByStaleAdvance(t *testing.T) {
+	s, _, lease := reliabilityFixture(t, models.Steps{{ID: "A", Name: "A", Provider: "transfer", TaskType: "sync", TaskID: 42}})
+	save := func() error {
+		d, err := execution.NewTransferDispatch(lease, "manual", "A", 42, nil)
+		if err != nil {
+			return err
+		}
+		return s.UpdateStepResults(t.Context(), lease, models.StepResults{"A": {Status: "running", Phase: "dispatching", TransferDispatch: d}}, "A")
+	}
+	if err := save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := save(); !errors.Is(err, commonapi.ErrConflict) {
+		t.Fatal("dispatch replaced", err)
+	}
+}

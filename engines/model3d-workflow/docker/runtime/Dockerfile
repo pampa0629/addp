@@ -22,7 +22,7 @@ WORKDIR /app
 RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
   && apt-get -o Acquire::Retries=3 update && apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
     blender=4.3.2+dfsg-2 python3-numpy=1:2.2.4+ds-1 \
-    ca-certificates libgl1 libglu1-mesa libx11-6 libxrandr2 libxi6 libxxf86vm1 nodejs npm \
+    ca-certificates libarchive13t64 libgl1 libglu1-mesa libx11-6 libxrandr2 libxi6 libxxf86vm1 nodejs npm \
   && rm -rf /var/lib/apt/lists/*
 
 COPY engines/model3d-workflow/requirements.txt /app/requirements.txt
@@ -58,6 +58,8 @@ COPY engines/model3d-workflow/blender_setup.py engines/model3d-workflow/blender-
 RUN python blender_setup.py install-addon /opt/addp/model3d-workflow/max-importer
 COPY engines/model3d-workflow/api_server.py engines/model3d-workflow/operators.py engines/model3d-workflow/photogrammetry.py engines/model3d-workflow/building_model.py engines/model3d-workflow/building_texture.py engines/model3d-workflow/building_facade.py engines/model3d-workflow/building_roof.py engines/model3d-workflow/glb_validation.py engines/model3d-workflow/gltf_model.py engines/model3d-workflow/fbx_model.py engines/model3d-workflow/exchange_model.py engines/model3d-workflow/obj_model.py engines/model3d-workflow/skp_converter.py engines/model3d-workflow/max_converter.py engines/model3d-workflow/create_ksplat.mjs /app/
 COPY engines/model3d-workflow/terrain_model.py engines/model3d-workflow/aerial_model.py engines/model3d-workflow/scene_compose.py engines/model3d-workflow/scene_polygons.py engines/model3d-workflow/vehicle_model.py engines/model3d-workflow/tree_model.py engines/model3d-workflow/road_model.py /app/
+COPY engines/model3d-workflow/gim_reader.py /app/
+RUN python -I -c 'import sys; sys.path.insert(0, "/app"); import gim_reader; assert gim_reader.available()'
 COPY engines/model3d-workflow/glb_viewer.py engines/model3d-workflow/viewer.html /app/
 RUN python -c 'import glb_viewer as v; assert v.available() and v.import_map()'
 COPY engines/model3d-workflow/assets/vehicles.glb engines/model3d-workflow/assets/foliage.png /app/assets/

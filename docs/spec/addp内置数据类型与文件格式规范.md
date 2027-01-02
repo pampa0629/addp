@@ -38,7 +38,7 @@
 | media | 图片、`tiff`、`img`、`jpeg2000`、`envi`、`grd`、`pmtiles`、`raster_mosaic` 及音视频。ENVI 需完整双文件，GRD 仅支持声明的 Surfer 编码。 |
 | container | `excel`、`sqlite`、`geopackage`、`udb/udbx`、`access`、`filegdb`、`pgeo`、`kml/kmz/gml/topojson`、`netcdf`、`grib`、`zip`。child 由各自 provider 读取。 |
 | cad | `dwg`、`dxf`，保留 CAD 原生语义。 |
-| model_3d | `glb`、`gltf`、`obj`、`stl`、`fbx`、`dae`、`3ds`、`ifc`、`ply`(mesh)、`3dtiles`、`s3m`、`osgb`、`osgb_scene`、`sgm`、`skp`、`max`。 |
+| model_3d | `glb`、`gltf`、`obj`、`stl`、`fbx`、`dae`、`3ds`、`ifc`、`gim`、`ply`(mesh)、`3dtiles`、`s3m`、`osgb`、`osgb_scene`、`sgm`、`skp`、`max`。 |
 | point_cloud | `las`、`laz`、`copc`、`e57`、`pcd`、`xyz`、`ept` 及按 header 识别的点云 PLY。 |
 | gaussian_splat | `splat`、`ksplat` 及满足 3DGS/SuperSplat 判据的 PLY。 |
 | unknown | 未识别二进制和 `mongodb_extended_jsonl`。不创建 `file` 或 `binary` data type。 |

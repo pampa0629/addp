@@ -21,11 +21,11 @@
       "kind": "implementation",
       "path": "transfer/backend/internal/api/task_handler.go",
       "anchor": "func validDelegatedTaskCreation(",
-      "commit": "5ba0611e84db35fb2349e2c1a78946b16c7df2cf",
-      "sha256": "60ed35eba97aa0653e09a68ea4abe8767b288aa57dde3d3950345ddecde8dfc5",
+      "commit": "5f5691e8f86288032caeb61d52ad3f0cc544a8d8",
+      "sha256": "678701b3d1d6e8e7f12df158e88ad6c5359ea6a10d3b1cafc11a2fd863f5ef41",
       "use": {
-        "zh-cn": "委托创建只保存禁用、无调度、无自动扫描的原生表快照。业务 Kafka 回放单独核验用户凭据和主题读取权。创建不触发回放。",
-        "en": "Delegated creation only saves disabled, unscheduled native table snapshots without automatic scans. Business Kafka replay checks user credentials and topic read access separately. Creation never starts replay."
+        "zh-cn": "委托创建只保存禁用、无调度、无自动扫描的原生表快照。业务 Kafka 回放单独核验用户凭据和主题读取权。创建不触发回放。TaskProvider 的派发标识不属于委托创建请求。",
+        "en": "Delegated creation only saves disabled, unscheduled native table snapshots without automatic scans. Business Kafka replay checks user credentials and topic read access separately. Creation never starts replay. The TaskProvider dispatch ID is not part of delegated creation."
       }
     },
     {
@@ -34,11 +34,11 @@
       "kind": "implementation",
       "path": "transfer/backend/internal/service/task_service.go",
       "anchor": "Status:       models.TaskStatusIdle,",
-      "commit": "3512b059599c1293fcae0daf25af13b381eb7e71",
-      "sha256": "894dfa75748fc124555333db9359a775ebcc469bf5dfbda69009614f891900a3",
+      "commit": "5f5691e8f86288032caeb61d52ad3f0cc544a8d8",
+      "sha256": "6a86230f00699d7b88153e60a9f0981e644e985f26cbbf826060d7c381f63b7c",
       "use": {
-        "zh-cn": "普通任务拒绝专用 object_source，保存为 idle。创建不授予表写权，启动前的首次保护同步和领取时的授权检查各自独立。业务 Kafka 启动、恢复和回放另核当前主题读取权，创建不授予读取权。数据库 CDC 仍核逐表审批和源表 Grant。",
-        "en": "Regular creation rejects reserved object_source and saves idle. Creation grants no table write access. Initial protection sync before start and authorization at claim are separate checks. Business Kafka start, resume and replay check current topic access separately. Creation grants no read access. Database CDC retains per-table approvals and source grants."
+        "zh-cn": "普通任务拒绝专用 object_source，保存为 idle。创建不授予表写权，启动前的首次保护同步和领取时的授权检查各自独立。业务 Kafka 启动、恢复和回放另核当前主题读取权，创建不授予读取权。数据库 CDC 仍核逐表审批和源表 Grant。普通编排受理另核当前派发，不改变创建效果。",
+        "en": "Regular creation rejects reserved object_source and saves idle. Creation grants no table write access. Initial protection sync before start and authorization at claim are separate checks. Business Kafka start, resume and replay check current topic access separately. Creation grants no read access. Database CDC retains per-table approvals and source grants. Bounded orchestration admission checks the current dispatch separately and leaves creation effects unchanged."
       }
     },
     {

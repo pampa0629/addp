@@ -126,7 +126,7 @@ func runtimeCapabilityNames(snapshot format.FormatImplementationSnapshot) []stri
 	if snapshot.RuntimeTable {
 		result = append(result, "table")
 	}
-	if snapshot.RuntimeFormatDetector {
+	if snapshot.RuntimeFormatDetector || snapshot.RuntimeModel3D {
 		result = append(result, "format_detection")
 	}
 	if snapshot.RuntimeContainerInfo {
@@ -134,6 +134,9 @@ func runtimeCapabilityNames(snapshot format.FormatImplementationSnapshot) []stri
 	}
 	if snapshot.RuntimeContainerSlice {
 		result = append(result, "container_slice")
+	}
+	if snapshot.RuntimeModel3D {
+		result = append(result, "model_3d_info")
 	}
 	if snapshot.RuntimeMediaInfo {
 		result = append(result, "media_info")
@@ -196,8 +199,9 @@ func formatSearchPattern(search string) string {
 
 func formatHosts(ctx context.Context, db *gorm.DB) *gorm.DB {
 	return db.WithContext(ctx).Table("engines").
-		Where("tenant_id IS NULL AND is_builtin = ? AND engine_type = ? AND runtime_registrar = ?",
-			true, "geopython_workflow", "addp-geopython").Order("name, id")
+		Where("tenant_id IS NULL AND is_builtin = ? AND deleted_at IS NULL", true).
+		Where("((engine_type = ? AND runtime_registrar = ?) OR (engine_type = ? AND runtime_registrar = ?))",
+			"geopython_workflow", "addp-geopython", "model3d_workflow", "addp-model3d").Order("name, id")
 }
 
 // ListFormatPluginHosts only exposes active deployment candidates for approval.

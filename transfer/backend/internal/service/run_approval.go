@@ -258,7 +258,7 @@ func (s *TaskService) StartApprovedTask(ctx context.Context, a authorization.Aut
 		return nil, err
 	}
 	principal, _ := strconv.ParseUint(a.Principal.ID, 10, 64)
-	return s.startTaskWithContext(ctx, taskID, item.TenantID, uint(principal), commonExecution.TriggerTypeManual, commonExecution.ModuleTransfer, nil, nil, item)
+	return s.startTaskWithContext(ctx, taskID, item.TenantID, uint(principal), commonExecution.TriggerTypeManual, commonExecution.ModuleTransfer, nil, "", nil, item)
 }
 
 func consumeRunApproval(expected *models.RunApproval, executionID string) func(*gorm.DB, *models.TransferTask) error {

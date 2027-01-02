@@ -21,6 +21,10 @@ import (
 
 func formatHost(t *testing.T, db *gorm.DB, name, state, connection string, names ...string) *atomic.Int32 {
 	t.Helper()
+	return typedFormatHost(t, db, "geopython_workflow", "addp-geopython", name, state, connection, names...)
+}
+func typedFormatHost(t *testing.T, db *gorm.DB, kind, registrar, name, state, connection string, names ...string) *atomic.Int32 {
+	t.Helper()
 	calls := new(atomic.Int32)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -41,7 +45,7 @@ func formatHost(t *testing.T, db *gorm.DB, name, state, connection string, names
 			ops = append(ops, map[string]any{
 				"name": name, "id": name, "display_name": name,
 				"category": "format", "category_path": []string{"format"},
-				"engine_type": "geopython_workflow", "description": "test",
+				"engine_type": kind, "description": "test",
 				"execution_modes": []string{mode}, "effects": []string{"read"},
 				"parameters": []string{}, "output_ports": []string{},
 			})
@@ -51,8 +55,9 @@ func formatHost(t *testing.T, db *gorm.DB, name, state, connection string, names
 	t.Cleanup(server.Close)
 	addr := server.Listener.Addr().(*net.TCPAddr)
 	caps := models.JSONString(`{"schema_version":"engine.capabilities/v1","engine_type":"geopython_workflow","engine_family":"workflow","compute":{"workflow":{"supported":true,"runtime_api":"addp.workflow/v1","dynamic_operators":true}}}`)
+	caps = models.JSONString(strings.ReplaceAll(string(caps), "geopython_workflow", kind))
 	if err := db.Create(&models.Engine{
-		Name: name, EngineType: "geopython_workflow", RuntimeRegistrar: "addp-geopython",
+		Name: name, EngineType: kind, RuntimeRegistrar: registrar,
 		IsBuiltin: true, LifecycleState: state, ConnectionStatus: connection,
 		ConnectionInfo: models.ConnectionInfo{"host": addr.IP.String(), "port": addr.Port, "protocol": "http"}, Capabilities: &caps,
 	}).Error; err != nil {
@@ -74,9 +79,10 @@ func TestListFormatCapabilitiesReportsBuiltinAndSystemPluginInventory(t *testing
 	if err := db.AutoMigrate(&models.Engine{}); err != nil {
 		t.Fatal(err)
 	}
+	model := typedFormatHost(t, db, "model3d_workflow", "addp-model3d", "Model3D", "active", "online", "gim_probe", "gim_inspect")
 	calls := formatHost(t, db, "GeoPython online", "active", "online", "feather.inspect", "feather.read_batch", "netcdf.inspect", "!netcdf.read_slice")
 	rows, err := service.NewEngineService(repository.NewEngineRepository(db), nil, nil).ListFormatCapabilities(t.Context())
-	if calls.Load() != 1 {
+	if calls.Load() != 1 || model.Load() != 1 {
 		t.Fatalf("inventory requests = %d", calls.Load())
 	}
 	if err != nil {
@@ -88,6 +94,13 @@ func TestListFormatCapabilitiesReportsBuiltinAndSystemPluginInventory(t *testing
 	var feather, netcdf, csv *repository.RuntimeFormatCapability
 	for i := range rows {
 		switch rows[i].FormatID {
+		case "gim":
+			g := rows[i]
+			if !g.RuntimeAvailable || g.ExternalTableOverride || g.ManagementKind != "format_plugin" || g.RuntimeHosts[0].EngineName != "Model3D" ||
+				g.Operations.Identify.Method != "probe" || g.Operations.Metadata.Method != "inspect" || g.Operations.Read.Method != "undeclared" ||
+				g.Operations.Preview.Method != "undeclared" || g.Operations.Write.Method != "undeclared" {
+				t.Fatalf("GIM capability: %+v", g)
+			}
 		case "feather":
 			feather = &rows[i]
 		case "netcdf":
@@ -182,5 +195,60 @@ func TestFormatOperationsCannotCombineHostsOrLeakDiscoveryErrors(t *testing.T) {
 	}
 	if k := rows["kml"]; !k.RuntimeAvailable || k.Operations.Write.RuntimeRequired {
 		t.Fatalf("kml %+v", k)
+	}
+}
+
+func TestGIMAvailabilityRequiresManagedModel3D(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := db.AutoMigrate(&models.Engine{}); err != nil {
+		t.Fatal(err)
+	}
+	svc := service.NewEngineService(repository.NewEngineRepository(db), nil, nil)
+	gim := func() repository.RuntimeFormatCapability {
+		t.Helper()
+		rows, err := svc.ListFormatCapabilities(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range rows {
+			if row.FormatID == "gim" {
+				return row
+			}
+		}
+		t.Fatal("missing GIM")
+		return repository.RuntimeFormatCapability{}
+	}
+	formatHost(t, db, "GeoPython", "active", "online", "gim_probe", "gim_inspect")
+	foreign := typedFormatHost(t, db, "model3d_workflow", "addp-geopython", "Foreign", "active", "online", "gim_probe", "gim_inspect")
+	if g := gim(); g.RuntimeStatus != "missing" || len(g.RuntimeHosts) != 0 || foreign.Load() != 0 {
+		t.Fatalf("wrong host: %+v", g)
+	}
+	add := func(name, state, connection string, names ...string) *atomic.Int32 {
+		return typedFormatHost(t, db, "model3d_workflow", "addp-model3d", name, state, connection, names...)
+	}
+	offline := add("A", "active", "offline", "gim_probe", "gim_inspect")
+	disabled := add("B", "disabled", "online", "gim_probe", "gim_inspect")
+	add("C", "active", "online", "gim_probe", "!gim_inspect")
+	g := gim()
+	if g.RuntimeStatus != "partial" || g.RuntimeAvailable || g.Operations.Identify.Status != "available" || len(g.Operations.Metadata.Hosts) != 3 ||
+		g.Operations.Metadata.Hosts[0].Status != "offline" || g.Operations.Metadata.Hosts[1].Status != "disabled" || g.Operations.Metadata.Hosts[2].Status != "workflow_only" ||
+		offline.Load() != 0 || disabled.Load() != 0 {
+		t.Fatalf("partial: %+v", g)
+	}
+	add("D", "active", "online", "gim_inspect")
+	if g := gim(); g.RuntimeAvailable || g.RuntimeStatus != "partial" || g.Operations.Metadata.Status != "available" || g.Operations.Identify.Hosts[3].Status != "missing_operators" {
+		t.Fatalf("split: %+v", g)
+	}
+	add("E", "active", "online", "gim_probe", "gim_inspect")
+	if g := gim(); !g.RuntimeAvailable || g.RuntimeStatus != "available" {
+		t.Fatalf("complete: %+v", g)
 	}
 }
