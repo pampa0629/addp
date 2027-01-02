@@ -89,7 +89,7 @@ func (h *MetaScanManagementScopeHandler) Execute(c *gin.Context) { h.check(c, "e
 
 // Cancel godoc
 // @Summary 核验当前用户的扫描取消范围 | Check current User scan cancel scope
-// @Description 核对当次功能权限与 PG 引擎管理范围，不批准任务或授予数据权限 | Checks current function permission and PG engine management scope; does not approve tasks or grant data access
+// @Description 核对当次功能权限与 PG 或 NFS 引擎管理范围，不批准任务或授予数据权限 | Checks current function permission and PG or NFS engine management scope; does not approve tasks or grant data access
 // @Tags 元数据集中采集 | Centralized Metadata Collection
 // @Produce json
 // @Security BearerAuth

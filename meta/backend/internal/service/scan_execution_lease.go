@@ -199,6 +199,10 @@ func (s *ScanExecutionService) completeBoundedExecution(ctx context.Context, exe
 		}
 		if cancellation, requested := current.Metadata[scanCancellationKey]; requested {
 			status = commonExecution.ExecutionStatusCancelled
+			// Do not publish the losing completion's failure or 100% progress.
+			delete(fields, "progress")
+			delete(fields, "error_details")
+			fields["current_step"] = "cancelled"
 			metadata, ok := fields["metadata"].(commonModels.JSONMap)
 			if !ok {
 				metadata = commonModels.JSONMap{}

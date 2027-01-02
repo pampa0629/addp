@@ -57,6 +57,22 @@ func exerciseMetaCollectionManagement(t *testing.T, db *gorm.DB, tenantID, admin
 				t.Fatalf("current scope %v %v", observation, err)
 			}
 		}
+		setType := func(kind string) {
+			t.Helper()
+			if err := db.Table("system.engines").Where("id=? AND tenant_id=?", engine.ID, tenantID).Update("engine_type", kind).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		setType("nfs")
+		if _, err := svc.GetMetaScanManagementScope(ctx, actor, int64(engine.ID), "cancel"); err != nil {
+			t.Fatal("NFS directory cancellation denied", err)
+		}
+		for _, operation := range []string{"create", "update", "delete", "execute"} {
+			if _, err := svc.GetMetaScanManagementScope(ctx, actor, int64(engine.ID), operation); !errors.Is(err, commonapi.ErrForbidden) {
+				t.Fatal("NFS task management allowed", operation, err)
+			}
+		}
+		setType(engine.EngineType)
 		root := plugin.EngineCatalogRootPath(plugin.TabularCatalogModel("schema"), engine.ID)
 		checkAfterRevocation := exerciseFrozenRefreshRuntime(t, db, svc, &shared.MetadataRefreshScope{
 			TenantID: tenantID, EngineVersion: strconv.FormatInt(engine.Version, 10), ObservedAt: testDatabaseClock(t, db)().UTC(),

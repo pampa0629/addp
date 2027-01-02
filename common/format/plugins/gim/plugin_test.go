@@ -177,3 +177,31 @@ func TestCoincidentTowerOffsetsAreRejected(t *testing.T) {
 		t.Fatal("coincident towers must not be positioned")
 	}
 }
+
+func TestWireAttachmentEvidence(t *testing.T) {
+	const a, b = "0000000000000001", "0000000000000002"
+	rows := []map[string]any{{"kind": "tower", "id": a}, {"kind": "wire", "id": b}}
+	check := func(ends any, k string, left, right any) error {
+		wire := map[string]any{"paths": [][]int{}, "ends": ends, "k_value": k, "attachments": []any{left, right}}
+		return attachDetails(rows, map[string]any{a: ObjectDetail{Paths: [][]int{}}, b: wire})
+	}
+	point := []int{1, 2, 3}
+	pair := []string{a, a}
+	end := map[string]any{"name": "导1", "anchor_mm": point, "tips_mm": [][]int{point}}
+	if err := check(pair, "0.001", end, end); err != nil {
+		t.Fatal(err)
+	}
+	if check(nil, "", end, end) == nil || check(pair, "NaN", end, end) == nil {
+		t.Fatal("missing tower references or invalid K")
+	}
+	for key, value := range map[string]any{
+		"name": "../private", "tips_mm": [][]int{point, {2, 3, 4}}, "template_mm": []int{0, 500001, 0},
+		"anchor_mm": []any{1, nil, 2}, "BLHA": point,
+	} {
+		bad := map[string]any{"name": "导1", "anchor_mm": point, "tips_mm": [][]int{point}}
+		bad[key] = value
+		if check(pair, "0", bad, end) == nil {
+			t.Errorf("accepted invalid %s", key)
+		}
+	}
+}

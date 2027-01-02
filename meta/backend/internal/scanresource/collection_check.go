@@ -2,6 +2,7 @@ package scanresource
 
 import (
 	"context"
+	"errors"
 
 	commonmodels "github.com/addp/common/models"
 )
@@ -30,4 +31,23 @@ func CheckCollectionRead(ctx context.Context, resource *commonmodels.Engine) err
 func HasDelegatedContentScope(ctx context.Context) bool {
 	check, _ := ctx.Value(collectionReadCheckKey{}).(CollectionReadCheck)
 	return check != nil && (MetadataRefreshScope(ctx) != nil || hasCommittedContentTargets(ctx))
+}
+
+var ErrScanCancellationRequested = errors.New("Meta scan cancellation requested")
+
+type scanCheckpointKey struct{}
+
+// WithScanCheckpoint checks durable stop intent even for work that needs no
+// source read. It does not replace the authorization check on source I/O.
+func WithScanCheckpoint(ctx context.Context, check func(context.Context) error) context.Context {
+	return context.WithValue(ctx, scanCheckpointKey{}, check)
+}
+func CheckScanContinuation(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if check, ok := ctx.Value(scanCheckpointKey{}).(func(context.Context) error); ok {
+		return check(ctx)
+	}
+	return nil
 }

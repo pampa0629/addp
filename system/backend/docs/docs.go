@@ -6664,7 +6664,7 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "核对当次功能权限与 PG 引擎管理范围，不批准任务或授予数据权限 | Checks current function permission and PG engine management scope; does not approve tasks or grant data access",
+                "description": "核对当次功能权限与 PG 或 NFS 引擎管理范围，不批准任务或授予数据权限 | Checks current function permission and PG or NFS engine management scope; does not approve tasks or grant data access",
                 "produces": [
                     "application/json"
                 ],

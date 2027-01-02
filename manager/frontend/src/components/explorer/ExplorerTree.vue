@@ -34,6 +34,9 @@
           <span class="scan-status__title">{{ activeScan.title }}</span>
           <span class="scan-status__percent" :title="t('manager.explorer.scanProgress.itemRatio')">{{ !scanView.totalKnown ? t('manager.explorer.scanProgress.totalPending') : scanView.indeterminate ? scanView.title : `${scanView.percent}%` }}</span>
         </div>
+        <el-button v-if="cancellableRunId" size="small" :disabled="cancelling" @click="cancelNodeScan">
+          {{ t(cancelling ? 'manager.explorer.cancellingScan' : 'manager.explorer.cancelScan') }}
+        </el-button>
         <div v-if="scanView.indeterminate" class="scan-status__indeterminate" role="progressbar" :aria-label="activeScan.title" />
         <el-progress
           v-else
@@ -97,6 +100,7 @@ import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { ResourceTree } from '@addp/common-frontend'
 import { parseLocator } from '@addp/common-frontend'
+import { dataExplorerAPI } from '@/api/dataExplorer'
 import { useExplorerStore } from '@/stores/explorer'
 import { executionFailurePresentation } from '@common-ui/utils/executionFailure.mjs'
 import {
@@ -127,6 +131,28 @@ let selectionRequestSeq = 0
 let scanStatusTimer = 0
 const scanClock = ref(Date.now())
 const scanRun = ref(null)
+const cancelRequests = ref(new Set())
+const cancellableRunId = computed(() => {
+  const run = scanRun.value
+  return run?.scan_context?.node_refresh && ['pending', 'running'].includes(run.status) ? run.execution_id : ''
+})
+const cancelling = computed(() => cancelRequests.value.has(cancellableRunId.value) || scanRun.value?.scan_context?.cancellation_requested)
+
+async function cancelNodeScan() {
+  const id = cancellableRunId.value
+  if (!id || cancelling.value) return
+  cancelRequests.value.add(id)
+  try {
+    // Acceptance only records intent. The existing poll owns the terminal state.
+    await dataExplorerAPI.cancelOwnNodeScan(id)
+  } catch (error) {
+    cancelRequests.value.delete(id)
+    if (cancellableRunId.value === id) {
+      ElMessage.error(error?.response?.data?.error || t('manager.explorer.cancelScanFailed'))
+    }
+  }
+}
+
 let scanClockTimer = 0
 const scanView = computed(() => scanProgressView(scanRun.value || { progress: activeScan.value.percent }, t, scanClock.value))
 onBeforeUnmount(() => {
@@ -238,7 +264,8 @@ const handleNodeAction = async ({ node, action }) => {
   if (action === 'refresh-node' || action === 'refresh-item') {
     try {
       if (resourceTreeRefreshKind(locator) === 'node') {
-        await store.refreshNode(locator, scanHooks)
+        const result = await store.refreshNode(locator, scanHooks)
+        if (result?.cancelled) return
       } else {
         startScanStatus(t('manager.explorer.scanSubmitting'), t('manager.explorer.scanSubmitting'))
         await store.refreshItem(locator)
@@ -371,6 +398,7 @@ function startScanStatus(title, detail, percent = 0) {
 function updateScanStatusFromRun(run, title = '') {
   cancelScanStatusTimer()
   scanRun.value = run
+  if (!cancellableRunId.value) cancelRequests.value.delete(run.execution_id)
   startScanClock()
   const view = scanProgressView(run, t)
   activeScan.value = {
@@ -401,6 +429,18 @@ function scanFailureMessage(error) {
   return error?.execution
     ? executionFailurePresentation(error.execution.error_details, t).reason
     : error?.response?.data?.error || error?.message || t('manager.explorer.scanFailed')
+}
+
+function cancelledScanStatus(run) {
+  cancelScanStatusTimer()
+  window.clearInterval(scanClockTimer)
+  scanClockTimer = 0
+  scanRun.value = run
+  activeScan.value = {
+    visible: true, title: t('manager.explorer.scanCancelled'), detail: '',
+    percent: clampScanPercent(run.progress), status: 'warning'
+  }
+  scanStatusTimer = window.setTimeout(clearScanStatus, 5000)
 }
 
 function completeScanStatus() {
@@ -465,6 +505,7 @@ const scanHooks = {
   onProgress: updateScanStatusFromRun,
   onScanCompleted: (run) => updateScanStatusFromRun(run, t('manager.explorer.treeRefreshing')),
   onCompleted: completeScanStatus,
+  onCancelled: cancelledScanStatus,
   onFailed: failScanStatus
 }
 
