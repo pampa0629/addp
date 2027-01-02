@@ -12,6 +12,32 @@ const TIDB_ENGINE = {
 const ROOT_LOCATOR = 'addp://engine/25/path/?type=server&node_id=377'
 const BUSINESS_LOCATOR = 'addp://engine/25/path/business?type=database&node_id=378'
 
+test('only spins the tree action while refreshing a directory with previous deep metadata', async ({ page }) => {
+  const locator = 'addp://engine/25/path/3d?type=dir&node_id=34'
+  const node = { id: locator, locator, type: 'dir', label: '3d', hasChildren: true, children: [], metadata: { scanned_depth: 'deep' } }
+  const engine = { ...TIDB_ENGINE, name: 'NFS demo', engine_type: 'nfs' }
+  const tree = { ...shallowTree(), label: engine.name, children: [node] }
+  const backend = await installMockBackend(page, { engine, tree, node, executionStatus: 'running' })
+  await page.goto('/data-explorer')
+  await treeNodeContent(page, engine.name).click()
+  const directory = treeNodeContent(page, '3d')
+  await directory.click()
+  const basic = directory.locator('.node-action')
+  const deep = page.getByRole('button', { name: '深度扫描', exact: true })
+  await basic.click()
+  await expect(page.locator('.scan-status__percent')).toHaveText('41%')
+  await expect(deep).toBeDisabled()
+  await expect(deep).not.toHaveClass(/is-loading/)
+  await expect(basic).toHaveClass(/disabled/)
+  await expect(basic).toHaveClass(/loading/)
+  await expect(basic.locator('.el-icon')).not.toHaveCSS('animation-name', 'none')
+  backend.executionStatus = 'success'
+  await expect(deep).toBeEnabled()
+  await expect(basic).not.toHaveClass(/disabled|loading/)
+  expect(backend.refreshRequests).toEqual([locator])
+  expect(backend.deepScanRequests).toEqual([])
+})
+
 for (const [locale, label, completedDepth] of [['zh-cn', '深度扫描', '深度'], ['en', 'Deep Scan', 'Deep']]) {
   test(`deep scans only the selected node and updates its range facts (${locale})`, async ({ page }) => {
     const backend = await installMockBackend(page, { locale, executionStatus: 'running' })
@@ -21,6 +47,11 @@ for (const [locale, label, completedDepth] of [['zh-cn', '深度扫描', '深度
     const button = page.getByRole('button', { name: label, exact: true })
     await button.click()
     await expect(button).toBeDisabled()
+    await expect(button).toHaveClass(/is-loading/)
+    const basic = treeNodeContent(page, 'business').locator('.node-action')
+    await expect(basic).toHaveClass(/disabled/)
+    await expect(basic).not.toHaveClass(/loading/)
+    await basic.dispatchEvent('click')
     await expect(page.locator('.scan-status')).toHaveCount(1)
     await expect(page.locator('.scan-status .el-progress')).toBeVisible()
     await expect(page.locator('.scan-status__percent')).toHaveText('41%')
@@ -32,6 +63,7 @@ for (const [locale, label, completedDepth] of [['zh-cn', '深度扫描', '深度
     expect(backend.refreshRequests).toEqual([])
     backend.executionStatus = 'success'
     await expect(button).toBeEnabled()
+    await expect(basic).not.toHaveClass(/disabled|loading/)
     await expect(page.locator('.scan-status__percent')).toHaveText('100%')
     await expect(page.locator('.scan-status .el-progress')).toHaveClass(/is-success/)
     await expect(page.locator('.node-panel .el-descriptions')).toContainText(completedDepth)
@@ -236,7 +268,11 @@ test('shows a scan submission conflict without marking a scan as failed', async 
 })
 
 test('preserves an active scan progress when another submission conflicts', async ({ page }) => {
-  const backend = await installMockBackend(page, { conflictLocator: BUSINESS_LOCATOR, executionStatus: 'running' })
+  const locator = 'addp://engine/25/path/reports?type=database&node_id=379'
+  const node = businessNode(false)
+  const reports = { ...node, id: locator, locator, label: 'reports' }
+  const tree = { ...shallowTree(), children: [node, reports] }
+  const backend = await installMockBackend(page, { tree, node, conflictLocator: locator, executionStatus: 'running' })
   await page.goto('/data-explorer')
   await treeNodeContent(page, TIDB_ENGINE.name).click()
   await expect(treeNodeContent(page, 'business')).toBeVisible()
@@ -244,14 +280,14 @@ test('preserves an active scan progress when another submission conflicts', asyn
   await page.getByRole('button', { name: '深度扫描', exact: true }).click()
   await expect.poll(() => backend.deepScanRequests.length).toBe(1)
   await expect(page.locator('.scan-status__percent')).toHaveText('41%')
-  await treeNodeContent(page, 'business').getByTitle('基础刷新：重新发现此节点下的新资源').click()
+  await treeNodeContent(page, 'reports').getByTitle('基础刷新：重新发现此节点下的新资源').click()
   await expect(page.locator('.el-message--warning')).toBeVisible()
   await expect(page.locator('.scan-status__percent')).toHaveText('41%')
   await expect(page.locator('.scan-status__title')).toHaveText('后台扫描进行中')
   await expect(page.locator('.el-progress.is-exception')).toHaveCount(0)
   backend.executionStatus = 'success'
   await expect(page.locator('.scan-status__title')).toHaveText('扫描已完成，资源树已刷新')
-  await expect.poll(() => backend.refreshRequests).toEqual([BUSINESS_LOCATOR])
+  await expect.poll(() => backend.refreshRequests).toEqual([locator])
 })
 
 test('keeps real server errors visible with their returned explanation', async ({ page }) => {
@@ -263,6 +299,7 @@ test('keeps real server errors visible with their returned explanation', async (
   await expect(page.locator('.scan-status__title')).toHaveText('后台扫描失败')
   await expect(page.locator('.scan-status__detail')).toHaveText('扫描服务暂时不可用')
   await expect(page.locator('.el-message--error')).toContainText('扫描服务暂时不可用')
+  await expect(treeNodeContent(page, 'business').locator('.node-action')).not.toHaveClass(/disabled|loading/)
 })
 
 async function installMockBackend(page, options = {}) {

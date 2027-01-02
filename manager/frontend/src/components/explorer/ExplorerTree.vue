@@ -52,7 +52,6 @@
         ref="resourceTreeRef"
         :tree-data="treeData"
         :loading="refreshingCatalog"
-        :refreshing-node-ids="refreshingNodeIds"
         v-model:expanded-keys="expandedKeys"
         :default-expand-root="false"
         :current-node-key="currentNodeKey"
@@ -156,7 +155,8 @@ const nodeActions = computed(() => {
       label: t('manager.explorer.refresh'),
       tooltip: t('manager.explorer.refreshNodeTooltip'),
       icon: 'Refresh',
-      disabled: (node) => !isNodeEngineAvailable(node),
+      disabled: (node) => !isNodeEngineAvailable(node) || store.isRefreshing(node.locator || node.id),
+      loading: (node) => store.isRefreshing(node.locator || node.id, 'basic'),
       visible: (node) => refreshKindForNode(node) === 'node'
     },
     {
@@ -185,11 +185,6 @@ const expandedKeys = computed({
     if (props.refreshingCatalog) return
     store.expandedLocators = new Set(keys)
   }
-})
-
-// 计算属性：正在刷新的节点 IDs
-const refreshingNodeIds = computed(() => {
-  return Array.from(store.refreshingLocators)
 })
 
 // 计算属性：当前选中的节点 key
@@ -577,6 +572,10 @@ defineExpose({
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+:deep(.node-action.loading .el-icon) {
+  animation: rotating 2s linear infinite;
 }
 
 :deep(.engine-resource-offline .tree-node) {

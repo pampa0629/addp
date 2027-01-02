@@ -138,3 +138,27 @@ func TestInventoryRejectsUnexpectedOrInconsistentRecords(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectDetailsBoundToThisInventory(t *testing.T) {
+	const a = "0000000000000001"
+	const b = "0000000000000002"
+	rows := []map[string]any{{"kind": "tower", "id": a}, {"kind": "wire", "id": b}}
+	segment := []int{0, 0, 0, 5, 6, 7}
+	tower := ObjectDetail{Paths: [][]int{{0, 0}, {0, 1}}, Parts: &TowerParts{Body: segment, Legs: segment, Feet: segment}}
+	wire := ObjectDetail{Paths: [][]int{}, Ends: []string{a, a}, Declared: []string{"T1", "T2"}, Type: "jumper"}
+	if err := attachDetails(rows, map[string]ObjectDetail{a: tower, b: wire}); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []any{
+		map[string]any{a: tower},
+		map[string]any{a: tower, b: map[string]any{"paths": [][]int{}, "owner": "private"}},
+		map[string]any{a: wire, b: tower},
+		map[string]any{a: tower, b: ObjectDetail{Paths: wire.Paths, Ends: []string{a, b}}},
+		map[string]any{a: tower, b: ObjectDetail{Paths: [][]int{{0, -1}}}},
+		map[string]any{a: ObjectDetail{Paths: tower.Paths, Parts: &TowerParts{Body: segment, Legs: segment, Feet: []int{1, 2, 3}}}, b: wire},
+	} {
+		if attachDetails(rows, bad) == nil {
+			t.Errorf("accepted invalid details: %v", bad)
+		}
+	}
+}

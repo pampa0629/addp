@@ -1,13 +1,18 @@
 <template>
-  <el-button text :icon="List" @click="open">{{ t('knowledge.imports.title') }}</el-button>
+  <el-button text :icon="List" @click="open()">{{ t('knowledge.imports.title') }}</el-button>
   <el-dialog v-model="visible" class="addp-dialog" destroy-on-close :title="t('knowledge.imports.title')"
              width="min(780px, calc(100vw - 24px))"
              :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving" @close="reset">
     <div class="toolbar">
-      <el-button v-if="detail" text :disabled="busy" @click="load()">{{ t('knowledge.imports.back') }}</el-button>
+      <el-button v-if="target" text :disabled="busy" @click="load()">{{ t('knowledge.imports.back') }}</el-button>
       <span v-else>{{ t('knowledge.imports.recent') }}</span>
-      <el-button :loading="busy" @click="load(detail?.batch)">{{ t('knowledge.imports.refresh') }}</el-button>
+      <el-button :loading="busy" @click="load(target)">{{ t('knowledge.imports.refresh') }}</el-button>
     </div>
+    <form v-if="!target" class="lookup" @submit.prevent="lookup">
+      <el-input v-model="query" :aria-label="t('knowledge.imports.batchId')" :placeholder="t('knowledge.imports.batchId')"
+                :disabled="busy" clearable />
+      <el-button native-type="submit" :disabled="busy || !validQuery">{{ t('knowledge.imports.lookup') }}</el-button>
+    </form>
     <el-alert v-if="error" :title="t('knowledge.' + error)" type="warning" :closable="false" />
     <el-skeleton v-else-if="busy" :rows="4" animated />
     <template v-else-if="detail">
@@ -72,6 +77,12 @@ const role = ref('')
 const visible = ref(false), busy = ref(false), confirming = ref(false), saving = ref(false)
 const rows = ref([]), detail = ref(null), error = ref('')
 const selected = ref('')
+const target = ref(''), query = ref('')
+const validQuery = computed(() => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(query.value.trim()))
+
+function lookup() {
+  if (validQuery.value) load(query.value.trim().toLowerCase())
+}
 const itemStatuses = ['failed', 'building', 'pending', 'succeeded', 'skipped', 'canceled']
 const filters = computed(() => {
   const states = Object.values(detail.value.item_states)
@@ -111,6 +122,7 @@ function confirmCancel() {
 function reset() {
   const ticket = scope.invalidate()
   selected.value = ''
+  target.value = query.value = ''
   role.value = ''
   rows.value = []
   detail.value = null
@@ -119,10 +131,12 @@ function reset() {
   return ticket
 }
 
-function open() {
+function open(id) {
   visible.value = true
-  load()
+  load(id)
 }
+
+defineExpose({ open })
 
 async function load(id, cancel = false) {
   if (busy.value || (cancel && (!canCancel.value || !confirming.value || id !== detail.value.batch))) return
@@ -130,6 +144,8 @@ async function load(id, cancel = false) {
   const ticket = reset()
   busy.value = true
   saving.value = cancel
+  // Keep refresh on the requested batch even if the first lookup failed.
+  if (id && !cancel) target.value = id
   const base = props.library + '/batches'
   try {
     const result = await scope.request(options => {
@@ -139,12 +155,13 @@ async function load(id, cancel = false) {
     })
     if (!scope.current(ticket)) return
     if (id) {
-      if (result?.batch !== id) throw new Error('unexpected_batch')
+      if (result?.batch !== id || String(result.library) !== props.library) throw new Error('unexpected_batch')
       if (!cancel && props.canEdit && cancelable(result)) {
         const members = await scope.request(options => libraries.get(props.library + '/members', options))
         if (!scope.current(ticket)) return
         role.value = currentLibraryRole(members, auth.authContext)
       }
+      target.value = id
       detail.value = result
       if (previous && filters.value.some(option => option.status === previous)) selected.value = previous
     } else {
@@ -165,6 +182,7 @@ onBeforeUnmount(() => scope.dispose())
 </script>
 
 <style scoped>
+.lookup { display: flex; gap: 8px; margin-bottom: 12px; }
 .toolbar, .summary, .filters, li { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .toolbar { justify-content: space-between; margin-bottom: 12px; }
 .summary, .filters { margin: 12px 0; }

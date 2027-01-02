@@ -8,7 +8,7 @@
             <el-button
               size="small"
               :icon="Refresh"
-              :loading="scanning"
+              :loading="store.isRefreshing(selectedNode?.locator, 'deep')"
               :disabled="scanning || !store.isEngineAvailable(selectedEngineId)"
               @click="handleDeepScanNode"
             >
@@ -256,7 +256,7 @@ const currentScanStatus = computed(() => {
   return t(`common.executionSteps.states.${status}`)
 })
 const scanSummary = computed(() => buildNodeScanSummary(props.selectedNode?.metadata, t))
-const scanning = computed(() => store.refreshingLocators.has(props.selectedNode?.locator))
+const scanning = computed(() => store.isRefreshing(props.selectedNode?.locator))
 const selectedEngineId = computed(() => {
   const direct = Number(props.selectedNode?.engineId || props.selectedNode?.engine_id || 0)
   if (direct > 0) {

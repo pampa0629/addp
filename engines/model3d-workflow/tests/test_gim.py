@@ -118,3 +118,66 @@ def test_inventory_only_returns_allowlisted_fields(tmp_path):
     assert b"N27" not in request(raw).data
     history = app.test_client().get("/api/executions/" + response.json["execution_id"])
     assert history.status_code == 200 and b"N27" not in history.data
+
+
+def line_rows():
+    unit = "1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1"
+    link = f"SOLIDMODELS.NUM=1\nTRANSFORMMATRIX0={unit}\nSOLIDMODEL0="
+    return [
+        ("Cbm/project.cbm", b"SUBSYSTEM=line.cbm"),
+        ("Cbm/line.cbm", b"ENTITYNAME=F1System\nSECTION0=section.cbm"),
+        ("Cbm/section.cbm", b"ENTITYNAME=F2System\nSTRAINSECTION0=a.cbm\nSTRAINSECTION1=b.cbm"),
+        ("Cbm/a.cbm", b"ENTITYNAME=F3System\nGROUP0=g.cbm\nGROUP1=h.cbm"),
+        ("Cbm/b.cbm", b"ENTITYNAME=F3System\nGROUP0=g.cbm"),
+        ("Cbm/g.cbm", b"ENTITYNAME=F4System\nGROUPTYPE=TOWER\nBLHA=1,2,3,4\nTOWER=t.cbm\n"
+                      b"STRING0.STRING=s.cbm\nMODLEG=0,0,0,0"),
+        ("Cbm/s.cbm", b"ENTITYNAME=TOWER_DEVICE"),
+        ("Cbm/t.cbm", f"ENTITYNAME=TOWER_DEVICE\nBASEFAMILY=t.fam\nOBJECTMODELPOINTER=t.dev\nTRANSFORMMATRIX={unit}".encode()),
+        ("Cbm/t.fam", b"TOWERNUMBER=T01\nNOMINALHEIGHT=12"),
+        ("Dev/t.dev", ("DEVICETYPE=TOWER\n" + link + "t.phm").encode()),
+        ("Phm/t.phm", (link + "t.mod").encode()),
+        ("Mod/t.mod", b"HNum,1\nH,12000,Body1,Leg1\nBody1\nP,1,0,0,16000\nP,2,0,0,4000\n"
+                      b"Leg1\nP,3,0,0,4000\nP,4,500,0,1000\nSubLeg1\nHSubLeg1,0\n"
+                      b"P,5,500,0,1000\nP,6,700,0,0\nR,1,2\nR,3,4\nR,5,6"),
+        ("Cbm/h.cbm", b"ENTITYNAME=F4System\nGROUPTYPE=WIRE\nWIRETYPE=CONDUCTOR\nISJUMPER=1\n"
+                      b"SUBDEVICE0=w.cbm\nBACKSTRING=s.cbm\nFRONTSTRING=s.cbm"),
+        ("Cbm/w.cbm", b"ENTITYNAME=WIRE\nBASEFAMILY=w.fam\nPOINT0.BLHA=1,2,3,4\nPOINT1.BLHA=1,2,3,4"),
+        ("Cbm/w.fam", "起始杆塔=T01\n终止杆塔=T02\nOWNER=private".encode()),
+    ]
+
+
+def test_project_paths_evidence_and_parts(tmp_path):
+    raw = archive(tmp_path, line_rows())
+    response = request(raw, "gim_inventory")
+    assert response.status_code == 200
+    assert all(field not in response.data for field in (b"private", b"BLHA", b".cbm", b".dev"))
+    result = response.json["result"]
+    tower, wire = [r["id"] for r in result["inventory"]]
+    detail = result["details"][tower]
+    assert detail["paths"] == [[0, 0], [0, 1]]
+    assert detail["strings"] == 1
+    assert detail["parts"]["body"] == [0, 0, 16000, 0, 0, 4000]
+    assert result["details"][wire] == {"paths": [[0, 0]], "type": "jumper", "ends": [tower, tower],
+                                        "declared": ["T01", "T02"]}
+    assert "details" not in gim.inspect(raw)
+
+
+@pytest.mark.parametrize("before,after", [
+    (b"POINT0.BLHA=1", b"POINT0.BLHA=9"),
+    (b"BACKSTRING=s", b"BACKSTRING=absent"),
+    (b"TOWER=t.cbm", b"TOWER=t.cbm\nTOWER1=s.cbm"),
+])
+def test_ambiguous_or_incomplete_links_are_not_guessed(tmp_path, before, after):
+    result = gim.inspect(archive(tmp_path, [(p, v.replace(before, after)) for p, v in line_rows()]), True)
+    assert all("ends" not in d for d in result["details"].values())
+
+
+@pytest.mark.parametrize("before,after", [
+    (b"R,1,2", b"R,1,9"), (b"NOMINALHEIGHT=12", b"NOMINALHEIGHT=14"),
+    (b"TOWER\nSOLIDMODELS.NUM=1", b"TOWER\nSOLIDMODELS.NUM=2"),
+    (b"0,0,16000", b"0,0,nan"), (b"t.mod", b"../t.mod"),
+])
+def test_incomplete_templates_keep_inventory_without_guessing_geometry(tmp_path, before, after):
+    result = gim.inspect(archive(tmp_path, [(p, v.replace(before, after)) for p, v in line_rows()]), True)
+    assert len(result["inventory"]) == 2
+    assert all("parts" not in d for d in result["details"].values())

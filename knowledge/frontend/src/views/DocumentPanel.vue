@@ -11,7 +11,8 @@
     </div>
     <p>{{ t('knowledge.hint') }}</p>
     <BatchLinkList v-if="batch && canEdit" :library="library" :selections="batch" :documents="documents"
-                   @preview="previewNode" @finished="loadDocuments(true)" @close="batch = null" />
+                   @preview="previewNode" @finished="loadDocuments(true)" @close="batch = null"
+                   @view-batch="emit('view-batch', $event)" />
     <section class="documents" :aria-label="t('knowledge.indexedDocuments')">
       <div class="row">
         <h4>{{ t('knowledge.indexedDocuments') }}</h4>
@@ -187,6 +188,7 @@ import { sourcePreviewError } from '../sourceReadRequest'
 import { buildSearchPayload, mergeSearchHits } from '../searchFilters'
 import { batchLimit, discoverFolderDocuments, selectableDocument, selectableFolder, supportedFormats } from '../folderDocuments'
 
+const emit = defineEmits(['view-batch'])
 const props = defineProps({ library: { type: String, required: true }, canEdit: Boolean })
 const { t } = useI18n()
 const canEdit = toRef(props, 'canEdit')

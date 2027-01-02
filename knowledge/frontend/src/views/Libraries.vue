@@ -47,12 +47,13 @@
                 {{ t('knowledge.renameLibrary') }}
               </el-button>
               <el-button text :icon="User" @click="showMembers">{{ t('knowledge.members') }}</el-button>
-              <ImportBatches v-if="auth.hasPermission('meta.catalog.read')" :key="current.id"
+              <ImportBatches ref="imports" v-if="auth.hasPermission('meta.catalog.read')" :key="current.id"
                              :library="current.id" :can-edit="canManageLibrary" />
               <el-button text :icon="Folder" @click="showDirectories">{{ t('knowledge.directories') }}</el-button>
             </div>
           </div>
-          <DocumentPanel v-if="auth.hasPermission('meta.catalog.read')" :key="current.id" :library="current.id" :can-edit="canManageLibrary" />
+          <DocumentPanel v-if="auth.hasPermission('meta.catalog.read')" :key="current.id" :library="current.id"
+                         :can-edit="canManageLibrary" @view-batch="imports?.open($event)" />
           <el-alert v-else type="info" :closable="false" :title="t('knowledge.needMeta')" />
         </template>
         <el-empty v-else :description="t(failure ? 'knowledge.unavailable' : 'knowledge.pickLibrary')" />
@@ -232,6 +233,7 @@ import TenantSearch from './TenantSearch.vue'
 const { t } = useI18n()
 const auth = useAuthStore()
 const router = useRouter()
+const imports = ref(null)
 const standalone = window.top === window.self
 const canRead = computed(() => auth.contextType === 'tenant' && auth.hasPermission('knowledge.library.read'))
 const canRequestJoin = computed(() => canRead.value)
