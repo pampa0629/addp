@@ -71,6 +71,7 @@ test('query draft protects SQL, nested parameters, source and publishing inputs;
     () => { s.filterableFieldsInput.value = ['id'] },
     () => { s.metricSource.value = { implementation_id: 3, revision_id: 4 } },
     () => { s.enableOgcFeatures.value = true },
+    () => { s.enableRestApi.value = false },
     () => { s.inputValue.value = 'unfinished keyword' }
   ]) {
     change()
@@ -85,6 +86,20 @@ test('query draft protects SQL, nested parameters, source and publishing inputs;
   s.form.version = 3
   assert.equal(h.guard.isDirty(), false)
   assert.doesNotMatch(source, /beforeunload|localStorage|sessionStorage|onBeforeRouteLeave/)
+})
+
+test('creating after an OGC-only service restores the default REST selection', async () => {
+  const h = harness({ getService: async id => ({
+    ...service(id),
+    protocols: { rest_api: { enabled: false }, ogc_features: { enabled: true } }
+  }) }, { id: '41' })
+  await h.mount()
+  assert.equal(h.state.enableRestApi.value, false)
+  await h.switchTo(null)
+  assert.equal(h.state.enableRestApi.value, true)
+  assert.equal(h.state.enableOgcFeatures.value, false)
+  assert.equal(h.guard.isDirty(), false)
+  h.unmount()
 })
 
 test('initial async discovery cannot mark user input as saved; reverting restores clean state', async () => {
