@@ -33,7 +33,7 @@ Manager、Transfer 和 item refresh 使用 detector 结果：single 用 primary�
 
 - **Shapefile**：`.shp/.shx/.dbf/.prj` 归一项 multi，`readme.pdf`、`raw.csv` 独立 single，不得把 `.shp` 当 whole。
 - **TIFF/GeoTIFF**：`.tif/.tiff` 为 primary，`.tfw/.prj/.aux.xml/.ovr/.hdr/.msk` 为白名单 related refs。COG 是 profile/生成结果，不是新的基础 format。
-- **OSGB/S3M Scene**：强命中 manifest 后生成一个 whole item，manifest 为主 ref，叶子进入 claims，不重复落单文件 item。
+- **OSGB Scene、3D Tiles、S3M** 在完整文件目录内由基础扫描和深度扫描使用同一格式插件限量校验已观察到的入口清单。强命中后生成一个 whole item，清单为主 ref，叶子进入 claims，不重复落单文件 item。基础扫描只确定身份和组成。普通同名 XML、JSON 不能独占目录，读取失败或枚举不完整时禁止据此拆分或清理既有组成。
 - **raster mosaic**：必须有内容匹配的 `mosaic.addp.json`，根目录是 full_name，leaf COG 属于内部组成，不自动成为同级 item。
 - **glTF multi**：manifest、buffer 和 image 组成 multi，缺 URI、非法 manifest、外部 URL、未知扩展或不完整声明时不得生成完整组成。
 - **OBJ/STL/FBX/IFC**：首期按 single 处理，写入可稳定证明的格式摘要，不猜材质、动画、楼层或专有场景图。
