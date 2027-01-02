@@ -116,6 +116,13 @@ class TestBatchAuthorization(unittest.IsolatedAsyncioTestCase):
             await self.issue()
         self.assertEqual(len(self.requests), 1)
 
+    async def test_directory_change_between_confirmation_and_issue_stops_before_system(self):
+        with self.assertRaisesRegex(BatchWorkerConflict, "since confirmation"):
+            await issue_batch_grant(
+                self.access, self.lease.execution, self.record, self.raw, confirmed_directories={("目录",): 16},
+            )
+        self.assertFalse(self.requests)
+
     async def test_directory_loss_or_replacement_prevents_grant_delivery(self):
         self.store.resolve_directories.side_effect = BatchWorkerConflict("batch directory missing")
         with self.assertRaises(BatchWorkerConflict):

@@ -82,6 +82,7 @@ def _require_status(response: httpx.Response, expected: int) -> None:
 
 async def issue_batch_grant(
     access: RequestAccess, pending: UUID, record: BatchRecord, config: bytes,
+    *, confirmed_directories: dict[tuple[str, ...], int] | None = None,
 ) -> BatchGrant:
     """Only the online initiator requests a reference for an existing pending task.
 
@@ -100,6 +101,8 @@ async def issue_batch_grant(
         return await store.resolve_directories(record.plan)
 
     directories = await confirm()
+    if confirmed_directories is not None and directories != confirmed_directories:
+        raise BatchWorkerConflict("batch directories changed since confirmation")
     async with _client(access.settings.system_url) as client:
         response = await client.post(
             "/api/v1/system/auth/execution-authorizations/knowledge-batches",

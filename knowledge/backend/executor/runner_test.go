@@ -16,7 +16,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func runnerFixture(t *testing.T, size int) (*gorm.DB, Pending, string) {
+func plannedFixture(t *testing.T, size int) (*gorm.DB, string, []byte, string) {
 	t.Helper()
 	db := postgresDB(t)
 	raw, err := os.ReadFile("../migrations/000008_index_delivery.sql")
@@ -46,13 +46,25 @@ func runnerFixture(t *testing.T, size int) (*gorm.DB, Pending, string) {
 	must(t, db.Exec("UPDATE knowledge_batch SET plan=jsonb_set(plan,'{entries}',?::jsonb), item_states=?::jsonb WHERE batch=?", string(body), string(progress), id).Error)
 	raw, err = json.Marshal(config)
 	must(t, err)
+	var schema string
+	must(t, db.Raw("SELECT current_schema()").Row().Scan(&schema))
+	return db, id, raw, schema
+}
+
+func runnerFixture(t *testing.T, size int) (*gorm.DB, Pending, string) {
+	t.Helper()
+	db, _, raw, schema := plannedFixture(t, size)
 	ctx := actor(t.Context(), "31")
 	p, err := Prepare(ctx, db, 7, raw)
 	must(t, err)
 	must(t, Bind(ctx, db, grant(p)))
-	var schema string
-	must(t, db.Raw("SELECT current_schema()").Row().Scan(&schema))
 	return db, p, schema
+}
+
+func runnerProbe(ctx context.Context, schema, phase string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "venv/bin/python", "-m", "tests.batch_runner_probe", schema, phase)
+	cmd.Dir = ".."
+	return cmd
 }
 
 func TestRunNextBatch(t *testing.T) {
@@ -76,9 +88,7 @@ func TestRunNextBatch(t *testing.T) {
 			calls := 0
 			child := func(ctx context.Context) *exec.Cmd {
 				calls++
-				cmd := exec.CommandContext(ctx, "venv/bin/python", "-m", "tests.batch_runner_probe", schema, tc.phase)
-				cmd.Dir = ".."
-				return cmd
+				return runnerProbe(ctx, schema, tc.phase)
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()

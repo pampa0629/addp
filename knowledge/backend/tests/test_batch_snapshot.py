@@ -48,7 +48,7 @@ class TestBatchSnapshot(unittest.IsolatedAsyncioTestCase):
         self.stream = AsyncMock()
         self.stream.read.side_effect = self.data
         self.access = RequestAccess(
-            None, SimpleNamespace(meta_url="https://meta.invalid"), "synthetic-token",
+            None, SimpleNamespace(meta_url="https://meta.invalid", security_enabled=False), "synthetic-token",
             AuthorizationContext(principal_id=11, tenant_id=1, tenant_membership_id=21), self.stream,
         )
         self.access.library = AsyncMock()
@@ -153,6 +153,31 @@ class TestBatchSnapshot(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(PermissionError):
             await self.freeze()
         self.assertEqual(self.stream.read.await_count, 1)
+
+    async def test_enabled_protection_requires_consistent_policy_around_each_read(self):
+        self.access.settings.security_enabled = True
+        with self.assertRaises(PermissionError):
+            await self.freeze()
+        self.stream.read.assert_not_awaited()
+        policy = AsyncMock(side_effect=PermissionError("denied"))
+        self.access.protection = SimpleNamespace(enabled=True, db=self.access.db, require_index_policy=policy)
+        with self.assertRaisesRegex(PermissionError, "denied"):
+            await self.freeze()
+        self.stream.read.assert_not_awaited()
+        policy.assert_awaited_once_with(1, self.meta[0]["fingerprint"], 4)
+        policy.side_effect = [object(), object()]
+        with self.assertRaisesRegex(PermissionError, "protection changed"):
+            await self.freeze()
+        self.assertEqual(self.stream.read.await_count, 1)
+
+    async def test_confirmed_policy_is_checked_twice_per_source_without_extra_reads(self):
+        self.access.settings.security_enabled = True
+        policy = AsyncMock(return_value=object())
+        self.access.protection = SimpleNamespace(enabled=True, db=self.access.db, require_index_policy=policy)
+        await self.freeze()
+        self.assertEqual(self.stream.read.await_count, 3)
+        self.assertEqual([c.args for c in policy.await_args_list],
+                         [(1, row["fingerprint"], 4) for row in self.meta for _ in range(2)])
 
     async def test_source_denial_is_not_retried(self):
         self.stream.read.side_effect = PermissionError()

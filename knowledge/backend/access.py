@@ -417,7 +417,22 @@ class RequestAccess:
         """Read exactly the projected item, using the same protected stream as single links."""
         await self.require_library(doc, "index")
         target = document_target(doc, metadata, (source_format,))
-        return sha256(await self._read_target(doc, "index", target)).hexdigest()
+        protection = self.protection
+        enabled = self.settings.security_enabled
+        if (type(enabled) is not bool or (enabled and protection is None)
+                or (protection is not None and (protection.enabled is not enabled or protection.db is not self.db))):
+            raise PermissionError("missing batch protection configuration")
+        if not enabled:
+            return sha256(await self._read_target(doc, "index", target)).hexdigest()
+
+        # Confirmation hashes raw bytes but must still honor the same index
+        # decision as the worker. Full text verification stays with the parser.
+        fingerprint = metadata["fingerprint"]
+        policy = await protection.require_index_policy(doc.tenant, fingerprint, doc.engine)
+        digest = sha256(await self._read_target(doc, "index", target)).hexdigest()
+        if policy != await protection.require_index_policy(doc.tenant, fingerprint, doc.engine):
+            raise PermissionError("index protection changed during confirmation")
+        return digest
 
     async def current_digest(self, doc, operation):
         return sha256(await self._source(doc, operation)).hexdigest()
