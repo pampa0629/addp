@@ -57,7 +57,7 @@ var failureReasons = map[string]bool{
 	"protection_schema_mismatch": true, "protection_operation_unsupported": true,
 	"json_invalid": true, "array_invalid": true, "bytes_invalid": true,
 	"delimited_header_empty": true, "delimited_header_duplicate": true,
-	"table_write_failed": true, "execution_failed": true,
+	"table_write_failed": true, "execution_failed": true, "scan_index_unconfirmed": true,
 	"target_exists":                 true,
 	"operator_match_fields_invalid": true, "operator_output_fields_invalid": true, "operator_group_fields_invalid": true, "operator_dissolve_fields_conflict": true, "operator_wkt_properties_invalid": true,
 	"operator_input_overlap": true, "operator_reference_overlap": true,

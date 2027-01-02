@@ -99,9 +99,24 @@ func RunningExecutionFields() map[string]interface{} {
 	}
 }
 
+type IndexDeliveryError struct {
+	MetadataDocuments, ContentDocuments int64
+}
+
+func (e *IndexDeliveryError) Error() string {
+	return fmt.Sprintf("Manager index delivery unconfirmed (technical_metadata=%d, extracted_content=%d)", e.MetadataDocuments, e.ContentDocuments)
+}
+
 func FailedExecutionFields(resp *metaModels.ScanResponse, storageType string, scanErr error) map[string]interface{} {
 	errorDetails := commonModels.JSONMap{
 		"message": scanErr.Error(),
+	}
+	var delivery *IndexDeliveryError
+	if errors.As(scanErr, &delivery) {
+		errorDetails["code"] = "meta.scan.index_unconfirmed"
+		errorDetails["diagnostic"] = commonExecution.NewFailureDiagnostic("result", "scan_index_unconfirmed")
+		errorDetails["unconfirmed_metadata_documents"] = delivery.MetadataDocuments
+		errorDetails["unconfirmed_content_documents"] = delivery.ContentDocuments
 	}
 	if errors.Is(scanErr, commonapi.ErrForbidden) {
 		// Safe execution observations consume this existing machine code. Do not

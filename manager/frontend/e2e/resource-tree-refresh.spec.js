@@ -556,3 +556,27 @@ test('reports discovery, recursive item totals and large-file reads separately f
   await expect(progress.locator('.scan-status__percent')).toHaveText('20%')
   await expect(progress).toContainText('成功 19，失败 1')
 })
+
+test('NFS directory refresh distinguishes saved metadata from unconfirmed search writes', async ({ page }) => {
+  const locator = 'addp://engine/25/path/3d?type=dir&node_id=34'
+  const node = { id: locator, locator, type: 'dir', label: '3d', hasChildren: true, children: [] }
+  const engine = { ...TIDB_ENGINE, name: 'NFS demo', engine_type: 'nfs' }
+  const tree = { ...shallowTree(), label: engine.name, children: [node] }
+  const backend = await installMockBackend(page, { engine, tree, node })
+  await page.route('**/api/v1/meta/executions/tidb-root-refresh-execution-1', route => fulfillJSON(route, {
+    execution_id: 'tidb-root-refresh-execution-1', status: 'failed', progress: 99,
+    error_details: { category: 'execution_failed', code: 'meta.scan.index_unconfirmed',
+      diagnostic: { schema_version: 'addp.execution-failure/v3', stage: 'result', reason: 'scan_index_unconfirmed' } }
+  }))
+  await page.goto('/data-explorer')
+  await treeNodeContent(page, engine.name).click()
+  const directory = treeNodeContent(page, '3d')
+  await directory.click()
+  await directory.locator('.node-action').click()
+  await expect(page.locator('.scan-status__detail')).toContainText(/已保存元数据.*搜索结果可能不完整/)
+  await expect(page.locator('.scan-status .el-progress')).toHaveClass(/is-exception/)
+  await expect(page.locator('.el-message--success')).toHaveCount(0)
+  await expect(directory.locator('.node-action')).not.toHaveClass(/disabled|loading/)
+  expect(backend.refreshRequests).toEqual([locator])
+  expect(backend.deepScanRequests).toEqual([])
+})
