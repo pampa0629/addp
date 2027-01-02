@@ -2445,9 +2445,18 @@ for path, contents in (
 (common/'addp_common/new_module.py').unlink()
 result, arguments = run()
 assert result.returncode == 0 and any(args[:3] == ['-m', 'pip', 'install'] for args in arguments), arguments
+# 元数据丢失及恢复都应改变指纹。不能忽略缺失的分发包或复用损坏前的记录。
+installed = fingerprint.read_text()
 (metadata/'METADATA').unlink()
 result, arguments = run()
-assert result.returncode == 0 and any(args[:3] == ['-m', 'pip', 'install'] for args in arguments), arguments
+assert result.returncode == 0, result.stdout+result.stderr
+assert sum(args[:3] == ['-m', 'pip', 'install'] for args in arguments) == 1, arguments
+assert fingerprint.read_text() != installed
+(metadata/'METADATA').write_text('Name: fixture\nVersion: 2.0\n')
+result, arguments = run()
+assert result.returncode == 0, result.stdout+result.stderr
+assert sum(args[:3] == ['-m', 'pip', 'install'] for args in arguments) == 1, arguments
+assert fingerprint.read_text() == installed
 
 # requirements 的引用文件也属于输入，不能只检查顶层文件。
 nested = engine/'extra.txt'

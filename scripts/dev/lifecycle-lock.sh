@@ -194,10 +194,22 @@ for project in editable_projects:
 inputs = [('python-dependencies-v2', [str(path) for path in editable_projects])]
 inputs.extend((str(path), hashlib.sha256(path.read_bytes()).hexdigest())
               for path in sorted(files))
-packages = sorted((dist.metadata['Name'] or '', dist.version,
-                   str(dist.locate_file('')), dist.requires or [],
-                   dist.read_text('direct_url.json') or '')
-                  for dist in importlib.metadata.distributions())
+
+# Missing METADATA yields empty fields on older Python and raises
+# MetadataNotFound on newer Python. Keep the entry so loss and repair both
+# invalidate the cache, while unrelated read errors still fail preparation.
+missing_metadata = getattr(importlib.metadata, 'MetadataNotFound', ())
+
+def package_record(dist):
+    try:
+        metadata = dist.metadata
+        name, version = metadata.get('Name') or '', metadata.get('Version') or ''
+        requires = dist.requires or []
+    except missing_metadata:
+        name, version, requires = '', '', []
+    return name, version, str(dist.locate_file('')), requires, dist.read_text('direct_url.json') or ''
+
+packages = sorted(package_record(dist) for dist in importlib.metadata.distributions())
 environment = (sys.executable, sys.prefix, sys.base_prefix, sys.version, packages)
 
 def digest(value):
