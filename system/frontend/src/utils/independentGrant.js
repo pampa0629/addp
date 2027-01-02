@@ -24,6 +24,7 @@ export function independentGrantBinding(observed, engineType, action) {
 export function grantReadLimit(binding, engineType) {
   const metadata = binding?.metadata_target
   const composition = binding?.file_composition
+  if ((composition || metadata)?.format === 'gim' && engineType !== 'nfs') return 'nfsOnly'
   if (engineType === 'ftp' && (composition || metadata)) {
     const model = composition
       ? composition.refs.some(ref => ref.primary && ['model', 'manifest'].includes(ref.role))
@@ -36,7 +37,7 @@ export function grantReadLimit(binding, engineType) {
   if (metadata.layout === 'multi' || ['obj', 'gltf', '3ds', 'dae', 'tiff', 'envi', 'udb'].includes(metadata.format)) return 'checkCompanions'
   if (engineType === 'ftp' && ['csv', 'json', 'parquet'].includes(metadata.format)) return 'checkTable'
   if (metadata.format === 'glb') return 'checkGLB'
-  if (['fbx', 'stl', 'ifc', 'netcdf', 'grib', 'geopackage'].includes(metadata.format)) return 'checkFile'
+  if (['fbx', 'stl', 'ifc', 'gim', 'netcdf', 'grib', 'geopackage'].includes(metadata.format)) return 'checkFile'
   return 'noContent'
 }
 

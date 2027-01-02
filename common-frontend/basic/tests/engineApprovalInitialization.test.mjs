@@ -392,10 +392,10 @@ test('ENVI approval requires a complete same-directory raster/header pair', asyn
  }
 })
 
-test('KML, KMZ, NetCDF and HTML approval requires one exact file with the expected role', async () => {
-  for (const extension of ['kml', 'kmz', 'nc', 'nc4', 'cdf', 'html']) {
+test('KML, KMZ, NetCDF, GIM and HTML approval requires one exact file with the expected role', async () => {
+  for (const extension of ['kml', 'kmz', 'nc', 'nc4', 'cdf', 'html', 'gim']) {
     const format = ['nc', 'nc4', 'cdf'].includes(extension) ? 'netcdf' : extension
-    const role = format === 'html' ? 'main' : 'container'
+    const role = { html: 'main', gim: 'model' }[format] || 'container'
     const target = filePath(`field-sites.${extension.toUpperCase()}`)
     const facts = (path, fingerprint) => ({
       schema_version: 'meta.data_item_authorization_facts/v1',
@@ -416,8 +416,9 @@ test('KML, KMZ, NetCDF and HTML approval requires one exact file with the expect
     const binding = await observeNativeApprovalBinding(target, async (_, fingerprint) => facts(target, fingerprint))
     assert.deepEqual(binding.file_composition.refs[0].target, target)
     for (const change of [
-      value => { value.boundary.file_composition.refs[0].role = role === 'main' ? 'container' : 'main' },
-      value => { value.boundary.file_composition.refs[0].role = 'model' },
+      ...['main', 'container', 'model'].filter(other => other !== role).map(other => value => {
+        value.boundary.file_composition.refs[0].role = other
+      }),
       value => { value.boundary.layout = 'multi' },
       value => { value.boundary.file_composition.refs[0].target = filePath(`another.${extension}`) },
       value => { value.boundary.file_composition.refs[0].required = false },

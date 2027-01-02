@@ -113,7 +113,7 @@ async function fixture(page, { allowed = permissions, conflict = false, denied =
         const format = { nc: 'netcdf', gpkg: 'geopackage', grb2: 'grib', tif: 'tiff' }[ftp] || ftp
         const tiff = format === 'tiff'
         const tableFile = ['ftp', 'hdfs'].includes(sourceType) && ['csv', 'json', 'parquet'].includes(format)
-        const model = ['glb', 'obj', 'gltf', '3ds', 'dae', 'ifc', 'stl', 'fbx'].includes(format)
+        const model = ['glb', 'obj', 'gltf', '3ds', 'dae', 'ifc', 'stl', 'fbx', 'gim'].includes(format)
         const primary = modelPath(`model.${ftp}`), candidate = createHash('sha256').update(`2:Models/model.${ftp}`).digest('hex')
         if (fingerprint !== candidate) return reply({ error: 'Not a model DataItem', error_code: 'authorization_target_not_found' }, 404)
         return reply({ schema_version: 'meta.data_item_authorization_facts/v1', engine_id: 2, item_fingerprint: fingerprint, item_type: modelKind,
@@ -881,7 +881,7 @@ async function selectFTPModel(page, format) {
   await tree.getByRole('textbox').fill(`model.${format}`)
   await resourceOption(tree, `model.${format}`).click()
 }
-for (const [sourceType, format] of [['ftp','tif'], ['ftp','jpeg'], ['ftp','geojson'], ['ftp','ifc'], ['ftp','3ds'], ['ftp','dae'], ['minio','ifc'], ['minio','3ds'], ['minio','dae'], ['ftp','obj'], ['minio','obj'], ['ftp','stl'], ['nfs','stl'], ['minio','stl'], ['ftp','glb'], ['nfs','glb'], ['minio','glb'], ['ftp','fbx'], ['nfs','fbx'], ['minio','fbx'], ['nfs','gdb'], ['nfs','html'], ['nfs','kml'], ['nfs','kmz'], ['nfs','nc'], ['nfs','gpkg'], ['nfs','grb2'], ['minio','grb2'], ['nfs','tif'], ['minio','tif']]) test(`${sourceType} ${format} uses one full DataItem Grant, confirms constituents and supports exact filtering and revocation`, async ({ page }, testInfo) => {
+for (const [sourceType, format] of [['ftp','tif'], ['ftp','jpeg'], ['ftp','geojson'], ['ftp','ifc'], ['ftp','3ds'], ['ftp','dae'], ['minio','ifc'], ['minio','3ds'], ['minio','dae'], ['ftp','obj'], ['minio','obj'], ['ftp','stl'], ['nfs','stl'], ['minio','stl'], ['ftp','glb'], ['nfs','glb'], ['minio','glb'], ['ftp','fbx'], ['nfs','fbx'], ['minio','fbx'], ['nfs','gdb'], ['nfs','html'], ['nfs','gim'], ['nfs','kml'], ['nfs','kmz'], ['nfs','nc'], ['nfs','gpkg'], ['nfs','grb2'], ['minio','grb2'], ['nfs','tif'], ['minio','tif']]) test(`${sourceType} ${format} uses one full DataItem Grant, confirms constituents and supports exact filtering and revocation`, async ({ page }, testInfo) => {
   const { reads, writes } = await fixture(page, { allowed: [...grantPermissions, 'catalog.entry.read'], ftp: format, sourceType })
   const expectedPath = format === 'gdb' ? gdbPath : sourceType === 'minio' ? minioObjectPath : ftpFilePath
   await selectFTPModel(page, format)
@@ -891,7 +891,7 @@ for (const [sourceType, format] of [['ftp','tif'], ['ftp','jpeg'], ['ftp','geojs
   const confirmation = page.locator('.el-message-box')
   await expect(confirmation).toContainText(format === 'gdb' ? '当前和以后新增的专属组成成员' : '完整文件组成')
   await expect(confirmation).toContainText(`Models / model.${format}`)
-  if (['stl', 'glb', 'fbx', 'html', 'kml', 'kmz', 'nc'].includes(format)) {
+  if (['stl', 'glb', 'fbx', 'html', 'gim', 'kml', 'kmz', 'nc'].includes(format)) {
     await expect(confirmation).not.toContainText('TEST.PNG')
     await expect(confirmation).not.toContainText('model.mtl')
   }
@@ -1659,6 +1659,8 @@ for (const [sourceType, extension, format, reason, metadataOnly = true] of [
   ['nfs', 'gpkg', 'GeoPackage', '深度扫描'],
   ['minio', 'gpkg', 'GeoPackage', '仅支持 NFS 文件'],
   ['nfs', 'nc', 'NetCDF', '深度扫描'],
+  ['nfs', 'gim', 'GIM', '深度扫描'],
+  ['minio', 'gim', 'GIM', '仅支持 NFS 文件'],
   ['minio', 'glb', 'GLB', '深度扫描'],
   ['ftp', 'obj', 'OBJ', '配套文件'],
   ['ftp', 'glb', 'GLB', '不支持的扩展'],
