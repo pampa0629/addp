@@ -2247,3 +2247,37 @@ test('Git version scope defaults to current and requires explicit history select
   expect(writes[0].body).toMatchObject({ version_scope: 'history', action: 'read', node_recursive: true, catalog_path: minioRootPath })
   await expect(page.getByTestId('source-grant-list')).toContainText('当前及历史版本')
 })
+
+test('Git history grant locates the issued branch and excludes a same-name tag', async ({ page }) => {
+  const branch = { ...minioRootPath, segments: [...minioRootPath.segments,
+    { term: 'namespace', kind: 'namespace', name: 'team' },
+    { term: 'repository', kind: 'repository', name: 'repo' },
+    { term: 'ref', kind: 'branch', name: 'main' }] }
+  const tag = { ...branch, segments: [...branch.segments.slice(0, -1), { term: 'ref', kind: 'tag', name: 'main' }] }
+  const { writes, reads } = await fixture(page, { allowed: grantPermissions, sourceType: 'git', identityRows: [],
+    history: [{ ...historicalGrant(), catalog_path: tag, node_recursive: false }] })
+  await page.route('**/authorization-nodes/query', async route => {
+    const { target, page, page_size } = route.request().postDataJSON()
+    const fact = path => ({ tenant_id: 2, target: path, exists: true })
+    const depth = target.segments.length
+    const nodes = depth < branch.segments.length ? [fact({ ...branch, segments: branch.segments.slice(0, depth + 1) })] : []
+    await route.fulfill({ json: { parent: fact(target), nodes, total: nodes.length, page, page_size } })
+  })
+  await page.goto('/engines/2?tab=data-authorization')
+  await openNewAuthorization(page)
+  const tree = page.getByTestId('approval-resource-tree')
+  await expandSchema(tree, 'team')
+  await expandSchema(tree, 'repo')
+  await resourceOption(tree, 'branch:main').click()
+  await grantDraft(page)
+  await page.getByTestId('source-grant-version').getByText('当前及历史版本').click()
+  await confirmGrant(page)
+  expect(writes[0].body).toMatchObject({ version_scope: 'history', node_recursive: false, catalog_path: branch })
+  const list = page.getByTestId('source-grant-list')
+  await expect(list).toContainText('当前及历史版本', { timeout: 4000 })
+  await expect(list).toContainText('team / repo / branch:main')
+  await expect(list).not.toContainText('tag:main')
+  const query = new URL(reads.filter(url => url.includes('/access_grants?')).at(-1)).searchParams
+  expect(JSON.parse(query.get('catalog_path'))).toEqual(branch)
+  expect(query.has('table_search')).toBe(false)
+})

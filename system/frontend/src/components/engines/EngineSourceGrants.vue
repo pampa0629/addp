@@ -318,6 +318,9 @@ function scheduleFilters() {
   loading.value = true
   filterTimer = setTimeout(applyFilters, 300)
 }
+function fitsCatalogFilter(path) {
+  return new TextEncoder().encode(serializeEngineCatalogTarget(path)).length <= 4096
+}
 async function selectFilterTarget(selection) {
   if (!selection) return
   const epoch = generation, seq = ++filterSelectionSequence
@@ -328,7 +331,7 @@ async function selectFilterTarget(selection) {
     const path = { ...resolved, engine_id: String(resolved.engine_id) }
     if (path.engine_id !== String(props.engine.id)) throw new Error('invalidCatalogTarget')
     if (epoch !== generation || seq !== filterSelectionSequence) return
-    if (new TextEncoder().encode(serializeEngineCatalogTarget(path)).length > 4096) throw new Error('invalidCatalogTarget')
+    if (!fitsCatalogFilter(path)) throw new Error('invalidCatalogTarget')
     filterPath.value = path; filterDraft.tableSearch = approvalPathLabel(path) || props.engine.name
     applyFilters()
     nextTick(() => tableFilterInput.value?.focus())
@@ -427,8 +430,15 @@ async function create() {
       // Locate only this batch's recipient; keep list filtering server-side.
       filterDraft.recipientType = first.recipientType
       filterDraft.recipientID = first.recipientID
-      filterDraft.tableSearch = captured.length === 1 && !first.engineRoot ? first.targetLabel : ''
+      const singleTarget = captured.length === 1 && !first.engineRoot
+      filterDraft.tableSearch = singleTarget ? first.targetLabel : ''
       filterPath.value = null
+      // Git labels include the ref kind (branch:main), but text search only matches names.
+      if (singleTarget && props.engine.engine_type === 'git') {
+        const path = { ...props.requirements[0].catalog_path, engine_id: String(props.engine.id) }
+        if (fitsCatalogFilter(path)) filterPath.value = path
+        else filterDraft.tableSearch = ''
+      }
       captureFilters()
       saving.value = false; attempt.value = null; emit('busy', false); emit('issued')
     } else {
