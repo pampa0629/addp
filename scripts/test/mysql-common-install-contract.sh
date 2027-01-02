@@ -21,7 +21,12 @@ SQL
 "$work/system-server" prepare-database common
 "$work/system-server" prepare-database common
 version=$(echo "SELECT version FROM startup_schema_revision WHERE owner='common' AND pending_version=0" | admin)
-test "$version" -gt 0
+test "$version" -gt 4
+# The shared revision advances on MySQL too, without installing the PostgreSQL view.
+echo "UPDATE startup_schema_revision SET version=4 WHERE owner='common'" | admin
+"$work/system-server" prepare-database common
+test "$(echo "SELECT version FROM startup_schema_revision WHERE owner='common' AND pending_version=0" | admin)" = "$version"
+test "$(echo "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='common' AND table_name='knowledge_task_executions'" | admin)" = 0
 test "$(echo "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='common' AND table_name IN ('task_executions','execution_events','background_runtime_heartbeats')" | admin)" = 3
 # Matching revisions in the local module databases must never mask missing Common state.
 admin <<SQL

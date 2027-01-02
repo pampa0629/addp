@@ -51,13 +51,35 @@ def test_land_conversion_is_a_standard_authorized_workflow(tmp_path):
              "params": {"manifest": {"$ref": "load_confirmed_candidates", "port": "result"}},
              "depends_on": ["load_confirmed_candidates"]},
             {"id": "save_review_result", "operator": "land_conversion_save",
-             "params": {"reviewed": {"$ref": "dual_temporal_evidence_review", "port": "reviewed"},
+             "params": {"reviewed": {"$ref": "dual_temporal_evidence_review", "port": "result"},
                         "access_plan": target},
              "depends_on": ["dual_temporal_evidence_review"]},
         ]},
     }
     app = create_app(lambda request: None, lambda request, tenant, operation: None)
     client = app.test_client()
+    for field, value in (("manifest", {"schema": "forged"}), ("reviewed", str(early)),
+                         ("reviewed", {"$ref": "dual_temporal_evidence_review", "port": "other"})):
+        index = 1 if field == "manifest" else 2
+        params = body["workflow_def"]["tasks"][index]["params"]
+        ref, params[field] = params[field], value
+        assert client.post("/api/workflow", json=body).status_code == 400
+        params[field] = ref
+        assert not output_path.exists()
+    auth = body["runtime"]["execution_authorization"]
+    auth["id"] = 0
+    assert client.post("/api/workflow", json=body).status_code == 400
+    auth["id"] = 7
+    auth["effects"] = ["read"]
+    assert client.post("/api/workflow", json=body).status_code == 400
+    auth["effects"] = ["read", "write"]
+
+    def deny(*args):
+        raise PermissionError
+
+    forbidden = create_app(deny, deny).test_client()
+    assert forbidden.post("/api/workflow", json=body).status_code == 403
+    assert not output_path.exists()
     response = client.post("/api/workflow", json=body)
     assert response.status_code == 202
     execution_id = response.json["execution_id"]
@@ -74,6 +96,24 @@ def test_land_conversion_is_a_standard_authorized_workflow(tmp_path):
     assert result["properties"]["candidate_count"] == 1
     assert result["features"][0]["properties"]["review_status"] == "user_confirmed"
     assert str(tmp_path) not in status.text
+    assert result["properties"]["workflow_tasks"] == status.json["task_order"]
+
+    # Editor-generated IDs may differ. A rerun must still refuse replacement.
+    previous = output_path.read_bytes()
+    tasks = body["workflow_def"]["tasks"]
+    tasks[0]["id"] = "source_1"
+    tasks[1]["depends_on"] = ["source_1"]
+    tasks[1]["params"]["manifest"] = {"$ref": "source_1"}
+    response = client.post("/api/workflow", json=body)
+    assert response.status_code == 202
+    for _ in range(200):
+        status = client.get("/api/executions/" + response.json["execution_id"])
+        if status.json["status"] not in {"pending", "running"}:
+            break
+        time.sleep(0.01)
+    assert status.json["status"] == "failed"
+    assert status.json["error_code"] == "TARGET_ALREADY_EXISTS"
+    assert output_path.read_bytes() == previous
 
 
 def test_land_conversion_rejects_target_outside_bound_root(tmp_path):
