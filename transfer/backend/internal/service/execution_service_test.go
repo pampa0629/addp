@@ -398,6 +398,7 @@ func TestTableProgressCallbackStoresResumeAndCommitMarkers(t *testing.T) {
 	execution := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
 	executionService := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
 	ctx := executionServiceTestContext(t, db, &execution)
+	bindProgressSummary(t, db, task, execution)
 	engineService := &ExecutionEngineService{
 		taskRepo:         repositoryForExecutionServiceTest(db),
 		executionService: executionService,
@@ -468,6 +469,7 @@ func TestRawCopyProgressCallbackStoresByteMetricsAndContentCheckpoint(t *testing
 	execution := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
 	executionService := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
 	ctx := executionServiceTestContext(t, db, &execution)
+	bindProgressSummary(t, db, task, execution)
 	engineService := &ExecutionEngineService{
 		taskRepo:         repositoryForExecutionServiceTest(db),
 		executionService: executionService,
@@ -1002,12 +1004,65 @@ func TestBatchProgressRollsBackOnEventFailure(t *testing.T) {
 	}
 }
 
+func bindProgressSummary(t *testing.T, db *gorm.DB, task models.TransferTask, item commonExecution.TaskExecution) {
+	t.Helper()
+	if err := db.Model(&task).Updates(map[string]any{
+		"status": models.TaskStatusRunning, "last_execution_id": item.ExecutionID, "last_execution_status": commonExecution.ExecutionStatusRunning,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTaskProgressRequiresCurrentSummaryAndAttempt(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		task, run map[string]any
+	}{
+		{"successor", map[string]any{"last_execution_id": "next"}, nil},
+		{"other tenant", map[string]any{"tenant_id": 8}, nil},
+		{"settled", map[string]any{"last_execution_status": commonExecution.ExecutionStatusFailed}, nil},
+		{"idle", map[string]any{"status": models.TaskStatusIdle}, nil},
+		{"lease replaced", nil, map[string]any{"lease_token": "00000000-0000-0000-0000-000000000002"}},
+		{"lease expired", nil, map[string]any{"lease_expires_at": time.Now().UTC().Add(-time.Hour)}},
+		{"other attempt", nil, map[string]any{"attempt": 2}},
+		{"other task", nil, map[string]any{"source_task_id": "999"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newExecutionServiceTestDB(t)
+			task := createExecutionServiceTestTask(t, db)
+			item := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
+			ctx := executionServiceTestContext(t, db, &item)
+			bindProgressSummary(t, db, task, item)
+			repo := repositoryForExecutionServiceTest(db)
+			if err := repo.UpdateProgress(ctx, task.ID, 17); err != nil {
+				t.Fatal(err)
+			}
+			// A previous batch was recorded before the summary or lease changed.
+			if tc.task != nil {
+				if err := db.Model(&task).Updates(tc.task).Error; err != nil {
+					t.Fatal(err)
+				}
+			} else if err := db.Model(&item).Updates(tc.run).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.UpdateProgress(ctx, task.ID, 71); err != nil {
+				t.Fatal(err)
+			}
+			var stored models.TransferTask
+			if err := db.First(&stored, task.ID).Error; err != nil || stored.Progress != 17 {
+				t.Fatalf("late progress = %v, err=%v", stored.Progress, err)
+			}
+		})
+	}
+}
+
 func TestTableProgressWritesOnlyChangedTaskPercent(t *testing.T) {
 	db := newExecutionServiceTestDB(t)
 	task := createExecutionServiceTestTask(t, db)
 	item := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
 	service := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
 	ctx := executionServiceTestContext(t, db, &item)
+	bindProgressSummary(t, db, task, item)
 	engine := &ExecutionEngineService{executionService: service, taskRepo: repositoryForExecutionServiceTest(db)}
 	updates := 0
 	if err := db.Callback().Update().After("gorm:update").Register("test:task-updates", func(tx *gorm.DB) {

@@ -29,11 +29,7 @@ func (s *IndexerService) IndexTechnicalMetadata(ctx context.Context, resource *c
 	if len(documents) == 0 {
 		return false
 	}
-	if err := s.contentIndex.WithTenantID(tenantID).UpsertDocuments(ctx, documents); err != nil {
-		s.log.Warn("提交 DataItem 技术元数据批次失败", "items", len(documents), "error", err)
-		return false
-	}
-	return true
+	return s.submitIndexDocuments(ctx, tenantID, documents)
 }
 
 func technicalMetadataDocument(resource *commonModels.Engine, parent *models.MetaNode, item *models.MetaItem) commonClient.ManagerContentDocument {

@@ -651,3 +651,30 @@ func exerciseTableFileReadProof(t *testing.T, db *gorm.DB, kind string) {
 		read(false)
 	}
 }
+
+// A recognized suffix or a completed generic scan cannot stand in for the
+// managed GIM inspection, even if the caller can navigate the bucket.
+func TestGIMObjectAuthorizationRequiresMatchingScan(t *testing.T) {
+	for _, tc := range []struct {
+		engine, term, depth string
+		want                authorizationfacts.AuthorizationBasisState
+	}{
+		{"minio", "object", "basic", authorizationfacts.AuthorizationBasisIncomplete},
+		{"minio", "object", "deep", authorizationfacts.AuthorizationBasisIncomplete},
+		{"minio", "file", "deep", authorizationfacts.AuthorizationBasisUnsupported},
+		{"nfs", "object", "deep", authorizationfacts.AuthorizationBasisUnsupported},
+		{"rustfs", "object", "deep", authorizationfacts.AuthorizationBasisUnsupported},
+	} {
+		t.Run(tc.engine+"/"+tc.term+"/"+tc.depth, func(t *testing.T) {
+			const name = "models/line.gim"
+			item := models.MetaItem{TenantID: 7, EngineID: 71, Name: "line.gim", FullName: name, ItemType: tc.term, ScannedDepth: tc.depth, Attributes: models.JSONMap{
+				"item":    map[string]any{"layout": "single", "data_type": "model_3d", "format": "gim"},
+				"storage": map[string]any{"physical_path": name, "engine_type": tc.engine},
+			}}
+			facts := &authorizationfacts.AuthorizationFacts{SchemaVersion: authorizationfacts.AuthorizationFactsSchemaV1, EngineID: 71, ItemType: tc.term, FullName: name, ItemFingerprint: commonModels.GenerateItemFingerprint(71, name), ObservedAt: time.Now()}
+			if err := projectFileAuthorizationFacts(nil, item, facts); err != nil || facts.BasisState != tc.want || facts.Boundary != nil {
+				t.Fatalf("unexpected GIM projection %+v err=%v", facts, err)
+			}
+		})
+	}
+}

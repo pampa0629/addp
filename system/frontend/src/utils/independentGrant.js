@@ -24,7 +24,10 @@ export function independentGrantBinding(observed, engineType, action) {
 export function grantReadLimit(binding, engineType) {
   const metadata = binding?.metadata_target
   const composition = binding?.file_composition
-  if ((composition || metadata)?.format === 'gim' && engineType !== 'nfs') return 'nfsOnly'
+  if ((composition || metadata)?.format === 'gim') {
+    const term = (composition?.refs?.[0]?.target || metadata?.target)?.segments?.at(-1)?.term
+    if (!(engineType === 'nfs' && term === 'file') && !(engineType === 'minio' && term === 'object')) return 'noContent'
+  }
   if (engineType === 'ftp' && (composition || metadata)) {
     const model = composition
       ? composition.refs.some(ref => ref.primary && ['model', 'manifest'].includes(ref.role))
