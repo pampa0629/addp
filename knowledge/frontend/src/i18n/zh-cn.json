@@ -106,6 +106,8 @@
     "folderLimit": "文档或需遍历的文件夹超过 {limit} 个，请选择更小的文件夹。本次未关联任何文档。",
     "folderIncomplete": "无法核对完整清单，请检查元数据权限并重新选择文件夹。本次未关联任何文档。",
     "imports": {
+      "batchId": "输入完整批次号",
+      "lookup": "按批次号查询",
       "title": "导入批次",
       "filter": "按文档状态筛选",
       "count": "{status}（{count}）",
@@ -133,6 +135,7 @@
       "skipped": "已跳过"
     },
     "background": {
+      "view": "查看本批次",
       "action": "提交后台索引",
       "confirm": "确认提交后台索引",
       "back": "返回核对",

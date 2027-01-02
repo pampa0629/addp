@@ -414,6 +414,14 @@ async function reviewDocuments(page, labels) {
   return review
 }
 
+function completedBatch(batch) {
+  return {
+    batch, library: 2, state: 'succeeded', cancel_requested: false, unknown_remote_writes: false,
+    plan: { entries: [{ idempotency_key: '9:version', relative_path: 'manual.md' }] },
+    item_states: { '9:version': 'succeeded' }
+  }
+}
+
 test('background indexing requires a second confirmation and sends only unlinked sources once', async ({ page }) => {
   const state = await visit(page, [read, meta, 'knowledge.library.update'])
   state.setLinked(true)
@@ -445,6 +453,18 @@ test('background indexing requires a second confirmation and sends only unlinked
   await route.fulfill({ status: 202, json: { batch, execution_id: revision } })
   await expect(review).toContainText('批次 ' + batch + ' 已提交')
   await expect(review.getByText('关联成功')).toHaveCount(0)
+  const lookups = []
+  await page.route('**' + root + '/2/batches**', route => {
+    lookups.push(route.request().method() + ' ' + new URL(route.request().url()).pathname)
+    return route.fulfill({ json: completedBatch(batch) })
+  })
+  await button(review, '查看本批次').click()
+  const dialog = page.getByRole('dialog', { name: '导入批次' })
+  await expect(dialog.getByText('已处理 1 / 1')).toBeVisible()
+  await expect(dialog.getByText(batch)).toBeVisible()
+  await expect(button(dialog, '取消批次')).toHaveCount(0)
+  expect(lookups).toEqual(['GET ' + root + '/2/batches/' + batch])
+  expect(requests).toHaveLength(1)
   expect(state.previewRefs).toEqual([])
   expect(state.unexpected).toEqual([])
 })
@@ -465,15 +485,30 @@ for (const status of [202, 401]) {
     state.background = { enabled: true, pdf: true }
     const review = await reviewDocuments(page, ['manual.pdf'])
     await button(review, '提交后台索引').click()
-    let requests = 0
+    let requests = 0, submitted
     await page.route('**' + root + '/2/background-indexing', route => {
       requests++
+      submitted = route.request().postDataJSON().batch
       return route.fulfill({ status, json: { batch: secondRevision, execution_id: revision } })
     })
     await button(review, '确认提交后台索引').click()
     await expect(review).toContainText(status === 401 ? '请求被拒绝' : '请先查看“导入批次”')
     await expect(button(review, '提交后台索引')).toHaveCount(0)
     await expect(button(review, '确认关联（1）')).toHaveCount(0)
+    if (status === 401) {
+      await expect(button(review, '查看本批次')).toHaveCount(0)
+    } else {
+      const reads = []
+      await page.route('**' + root + '/2/batches**', route => {
+        reads.push(route.request().method() + ' ' + new URL(route.request().url()).pathname)
+        return route.fulfill({ status: 403, json: {} })
+      })
+      await button(review, '查看本批次').click()
+      const dialog = page.getByRole('dialog', { name: '导入批次' })
+      await expect(dialog.getByText(/操作未获授权/)).toBeVisible()
+      await expect(button(dialog, '取消批次')).toHaveCount(0)
+      expect(reads).toEqual(['GET ' + root + '/2/batches/' + submitted])
+    }
     expect(requests).toBe(1)
     expect(state.unexpected).toEqual([])
   })
@@ -1206,6 +1241,39 @@ test('list errors remove old rows and retry without Meta access', async ({ page 
   state.down = false
   await button(page, '刷新列表').click()
   await expect(page.getByRole('heading', { name: '水利工程档案' })).toBeVisible()
+  expect(state.unexpected).toEqual([])
+})
+
+test('an exact batch lookup bypasses the recent limit and never shows a different library', async ({ page }) => {
+  const state = await visit(page, [read, meta])
+  const requests = []
+  await page.route('**' + root + '/2/batches**', route => {
+    const req = route.request(), url = new URL(req.url())
+    requests.push(req.method() + ' ' + url.pathname + url.search)
+    if (url.search) return route.fulfill({ json: { data: [], limit: 20 } })
+    const result = completedBatch(revision)
+    if (requests.length === 2) result.library = 3
+    return route.fulfill({ json: result })
+  })
+  await button(page, '导入批次').click()
+  const dialog = page.getByRole('dialog', { name: '导入批次' })
+  await expect(dialog.getByText('暂无可见的已保存批次')).toBeVisible()
+  const input = dialog.getByRole('textbox', { name: '输入完整批次号' })
+  await input.fill('../' + revision)
+  await expect(button(dialog, '按批次号查询')).toBeDisabled()
+  await input.press('Enter')
+  await input.fill(' ' + revision.toUpperCase() + ' ')
+  await button(dialog, '按批次号查询').click()
+  await expect(dialog.getByRole('alert')).toBeVisible()
+  await expect(dialog.getByText('manual.md')).toHaveCount(0)
+  await button(dialog, '刷新批次').click()
+  await expect(dialog.getByText('manual.md')).toBeVisible()
+  await expect(dialog.getByText(revision)).toBeVisible()
+  await button(dialog, '返回批次列表').click()
+  await expect(input).toHaveValue('')
+  const list = 'GET ' + root + '/2/batches?limit=20'
+  const detail = 'GET ' + root + '/2/batches/' + revision
+  expect(requests).toEqual([list, detail, detail, list])
   expect(state.unexpected).toEqual([])
 })
 
