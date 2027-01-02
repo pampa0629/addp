@@ -72,6 +72,10 @@ ENGINE_TYPES = {
 class InventoryError(ValueError):
     """Safe operator-facing diagnosis, without raw Docker response contents."""
 
+    def __init__(self, message, *, cause='invalid_source'):
+        super().__init__(message)
+        self.cause = cause
+
 
 def identifier(value):
     return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value) is not None
@@ -98,7 +102,7 @@ class DockerReader:
     def __call__(self, *args):
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
-            raise InventoryError('部署来源读取超过 30 秒期限')
+            raise InventoryError('部署来源读取超过 30 秒期限', cause='docker_timeout')
         try:
             observer_checkpoint()
             deadline = time.monotonic() + min(10, remaining)
@@ -123,8 +127,10 @@ class DockerReader:
                         process.kill()
                     process.wait()
                     raise
+        except subprocess.TimeoutExpired:
+            raise InventoryError('Docker 部署来源查询超时', cause='docker_timeout') from None
         except (OSError, subprocess.SubprocessError):
-            raise InventoryError('无法读取 Docker 部署来源；请检查本地 Context 及服务状态') from None
+            raise InventoryError('无法读取 Docker 部署来源；请检查本地 Context 及服务状态', cause='docker_query_failed') from None
         if len(output) > 64 * 1024:
             raise InventoryError('Docker 来源响应超过大小限制')
         return output.decode('utf-8').strip()
@@ -156,12 +162,14 @@ def observed_at():
 
 def discovery_container(value, project, root):
     service = value.get('service')
-    if (not identifier(value.get('id')) or value.get('project') != project
-            or not isinstance(service, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}', service)
-            or value.get('oneoff') != 'False' or not isinstance(value.get('working_dir'), str)
+    if (not isinstance(value.get('working_dir'), str)
             or not Path(value['working_dir']).is_absolute()
             or Path(value['working_dir']).resolve() != root.resolve()):
-        raise InventoryError('发现的服务不属于当前工作区')
+        raise InventoryError('发现的服务不属于当前工作区', cause='workspace_mismatch')
+    if (not identifier(value.get('id')) or value.get('project') != project
+            or not isinstance(service, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}', service)
+            or value.get('oneoff') != 'False'):
+        raise InventoryError('发现的服务身份无效', cause='identity_mismatch')
     status = value.get('status')
     if (status not in ('created', 'running', 'paused', 'restarting', 'exited', 'dead', 'removing')
             or type(value.get('running')) is not bool
@@ -355,11 +363,11 @@ def discover(scope, *, env=None, reader=None, system=None, root=None):
             batch = container_ids[offset:offset + 8]
             lines = docker('inspect', '--type', 'container', '--format', CONTAINER, *batch).split('\n')
             if len(lines) != len(batch):
-                raise InventoryError('部署发现容器批次不完整')
+                raise InventoryError('部署发现容器批次不完整', cause='incomplete_batch')
             for cid, line in zip(batch, lines):
                 value = json.loads(line)
                 if not isinstance(value, dict) or value.get('id') != cid:
-                    raise InventoryError('部署发现运行身份不一致')
+                    raise InventoryError('部署发现运行身份不一致', cause='identity_mismatch')
                 result[cid] = discovery_container(value, project, workspace)
         return result
 
@@ -378,7 +386,7 @@ def discover(scope, *, env=None, reader=None, system=None, root=None):
     if (read() != first or postgres_metrics(docker, scope, first) != metrics or redis_metrics(docker, scope, first) != redis or minio_metrics(docker, scope, first) != minio or cdc_metrics(docker, scope, first) != cdc or product_metrics(first) != products or ids() != container_ids
             or (scope == 'infra' and single_deployment_metrics(docker, scope, first, 'meilisearch', metrics_project.PROJECT) != meili)
             or json.loads(docker('info', '--format', INFO)) != info):
-        raise InventoryError('部署发现期间来源发生变化')
+        raise InventoryError('部署发现期间来源发生变化', cause='source_changed')
     services = {}
     for service, container in first.values():
         services.setdefault(service, []).append(container)
@@ -728,16 +736,18 @@ def publish(scope, directory, **kwargs):
     directory = Path(directory)
     private_directory(directory)
     with private_lock(directory, scope+'.lock'):
-        failed = False
         try:
             value = discover(scope, **kwargs)
-        except (ValueError, TypeError, KeyError, OSError):
-            # Never retain an earlier successful snapshot as the current result.
-            failed = True
+        except (ValueError, TypeError, KeyError, OSError) as error:
+            # Invalidate first. Keep a single private diagnostic across recovery,
+            # without changing the discovery contract or persisting Docker output.
             value = unavailable_snapshot(scope)
+            write_document(directory, scope+'.json', value)
+            cause = error.cause if isinstance(error, InventoryError) else 'invalid_source'
+            write_document(directory, scope+'-last-failure.json',
+                           {'observed_at': value['observed_at'], 'cause': cause})
+            raise InventoryError(f'部署发现来源不可用，已清除当前有效候选 ({cause})', cause=cause) from None
         write_document(directory, scope+'.json', value)
-        if failed:
-            raise InventoryError('部署发现来源不可用，已清除当前有效候选')
         return value
 
 

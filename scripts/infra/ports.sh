@@ -44,10 +44,10 @@ EOF
 }
 
 addp_infra_verify_container() {
-  local service="$1" container="$2" labels root
+  local service="$1" container="$2" project="${3:-addp-infra}" labels root
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
   labels=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$container" 2>/dev/null) || return 1
-  [ "$labels" = "addp-infra|${service}|${root}" ] || {
+  [ "$labels" = "${project}|${service}|${root}" ] || {
     echo "✗ 容器名 ${container} 已存在，但不属于当前工作区的 ADDP Infra ${service} 服务" >&2
     return 2
   }

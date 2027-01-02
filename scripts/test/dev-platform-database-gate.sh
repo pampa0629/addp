@@ -29,14 +29,19 @@ cp "$repo/scripts/infra/"{platform-database,ports}.sh "$work/scripts/infra/"
 cp "$repo/scripts/utils/"{observability-env.sh,run-with-timeout.py} "$work/scripts/utils/"
 source "$work/scripts/dev/platform-database.sh"
 source "$work/scripts/infra/ports.sh"
-# Discovery uses the isolated workspace label. Cleanup uses only the created ID.
+# A foreign working_dir in the live addp-infra project invalidates its entire
+# discovery snapshot. Use a private project for both selection and installation.
+pg_project="addp-dev-platform-postgres-$$"
+prepare_fixture_database() {
+  addp_dev_prepare_database "$1" "$pg_project"
+}
 unset ADDP_DATABASE_RUNTIME_MODULES ADDP_DATABASE_RUNTIME_USER ADDP_DATABASE_RUNTIME_PASSWORD ADDP_ONLINE_HOST ADDP_ONLINE_HOSTED ADDP_INFRA_DATABASE_PROVIDER ADDP_DATABASE_DEPLOY_USER ADDP_DATABASE_DEPLOY_PASSWORD
 export ADDP_DEV_ENV_READY=1 PROJECT_ROOT="$work"
 export POSTGRES_DB=addp_test POSTGRES_HOST=127.0.0.1 POSTGRES_USER=postgres
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
 export POSTGRES_PASSWORD
-docker run -d --cidfile "$work/container.id" --name "addp-dev-platform-postgres-$$" \
-  --label com.docker.compose.project=addp-infra --label com.docker.compose.service=postgres \
+docker run -d --cidfile "$work/container.id" --name "$pg_project" \
+  --label "com.docker.compose.project=$pg_project" --label com.docker.compose.service=postgres \
   --label "com.docker.compose.project.working_dir=$ROOT_DIR" -e POSTGRES_DB -e POSTGRES_USER -e POSTGRES_PASSWORD \
   -p 127.0.0.1::5432 "$image" >/dev/null
 pg() {
@@ -48,13 +53,13 @@ for ((i=0;i<90;i++)); do
   sleep 1
 done
 [[ "$(pg -c 'SELECT current_database()')" == addp_test ]]
-addp_dev_select_database
+addp_dev_select_database "$pg_project"
 [[ "$ADDP_INFRA_DATABASE_PROVIDER" == postgres ]]
 POSTGRES_PORT=$(addp_infra_mapped_port "$(cat "$work/container.id")" 5432)
 export POSTGRES_PORT
 (cd "$repo/system/backend" && GOWORK=off go build -o "$work/.dev-bins/addp-system" ./cmd/server)
 cd "$work"
-addp_dev_prepare_database system
+prepare_fixture_database system
 pg -c "SELECT version,dirty FROM system.schema_migrations"
 # Reproduce a pre-016 installation only in this gate's disposable container.
 # Revision 4 also shipped briefly with 016 already recorded on fresh installs.
@@ -66,7 +71,7 @@ UPDATE common.startup_schema_revision SET version=4;
 INSERT INTO common.task_executions(tenant_id,execution_id,module,source,task_type,trigger_type,status,created_at,updated_at)
  VALUES (71,'pre-016','transfer','transfer','sync','manual','pending',now(),now());
 SQL
-addp_dev_prepare_database system
+prepare_fixture_database system
 pg <<'SQL'
 DO $check$
 BEGIN
@@ -79,13 +84,13 @@ $check$;
 SQL
 [[ "$common_version" -gt 4 && "$(pg -c 'SELECT version FROM common.startup_schema_revision')" == "$common_version" ]]
 pg -c "UPDATE common.startup_schema_revision SET version=4"
-addp_dev_prepare_database system
+prepare_fixture_database system
 [[ "$(pg -c 'SELECT version FROM common.startup_schema_revision')" == "$common_version" ]]
 [[ "$(pg -c "SELECT count(*) FROM common.task_executions WHERE execution_id='pre-016' AND status='pending'")" == 1 ]]
 [[ "$(pg -c "SELECT count(*) FROM common.knowledge_task_executions WHERE execution_id='pre-016'")" == 0 ]]
 pg -c "DELETE FROM common.task_executions WHERE execution_id='pre-016'"
 echo 'Common 4 upgraded with and without preinstalled execution 016; pending peer preserved and isolated.'
-PGOPTIONS='-c default_transaction_read_only=on' addp_dev_prepare_database system
+PGOPTIONS='-c default_transaction_read_only=on' prepare_fixture_database system
 # Exercise the actual pre-stop binary. A usable parent login must never mask a revoked private login.
 (
   export ADDP_DATABASE_RUNTIME_MODULES=system
@@ -156,9 +161,9 @@ check_manager() (
   grep -q '^--- PASS: TestManagerPreparedRuntime ' "$work/manager.log"
 )
 check_manager missing
-addp_dev_prepare_database manager
+prepare_fixture_database manager
 check_manager "$capability"
-PGOPTIONS='-c default_transaction_read_only=on' addp_dev_prepare_database manager
+PGOPTIONS='-c default_transaction_read_only=on' prepare_fixture_database manager
 check_manager "$capability"
 if [[ "$capability" = vector ]]; then
   (cd "$repo/manager/backend/internal/repository" && ADDP_POSTGRES_INTEGRATION=1 \
@@ -178,9 +183,9 @@ check_security() (
   grep -q '^--- PASS: TestSecurityPreparedRuntime ' "$work/security.log"
 )
 check_security missing
-addp_dev_prepare_database security
+prepare_fixture_database security
 check_security ready
-PGOPTIONS='-c default_transaction_read_only=on' addp_dev_prepare_database security
+PGOPTIONS='-c default_transaction_read_only=on' prepare_fixture_database security
 check_security ready
 echo 'Security native installation and two restricted runtime openings passed.'
 
@@ -210,7 +215,7 @@ INSERT INTO $owner.upgrade_probe (value) VALUES ('legacy');
 SQL
   if pg_runtime -c "SELECT value FROM $owner.upgrade_probe" >"$work/old-permissions.log" 2>&1; then exit 1; fi
   grep -F "permission denied for schema $owner" "$work/old-permissions.log"
-  addp_dev_prepare_database "$owner"
+  prepare_fixture_database "$owner"
   [[ $(pg_runtime -c "SELECT version > 0 FROM $owner.startup_schema_revision") == t ]]
   [[ $(pg_runtime -c "SELECT value FROM $owner.upgrade_probe") == legacy ]]
   [[ $(pg_runtime -c "SELECT NOT has_schema_privilege('unrelated','USAGE')") == t ]]
@@ -222,7 +227,7 @@ UPDATE $owner.upgrade_probe SET value='changed' WHERE value='new';
 DELETE FROM $owner.upgrade_probe WHERE value='changed';
 ROLLBACK;
 SQL
-  PGOPTIONS='-c default_transaction_read_only=on' addp_dev_prepare_database "$owner"
+  PGOPTIONS='-c default_transaction_read_only=on' prepare_fixture_database "$owner"
   if [[ "$owner" == ontology ]]; then
     falkor_project="addp-dev-platform-falkor-$$"
     "${falkor[@]}" up -d --wait
@@ -242,7 +247,7 @@ done
   pg <<SQL
 CREATE ROLE addp_transfer_runtime LOGIN PASSWORD '$password';
 SQL
-  addp_dev_prepare_database transfer
+  prepare_fixture_database transfer
   [[ "$ADDP_DATABASE_RUNTIME_USER" == platform_run_gate ]]
   check_isolation() {
     pg -v peer=addp_transfer_runtime < "$repo/scripts/infra/check-system-isolation.sql"
@@ -313,12 +318,12 @@ RECEIVER
 )
 
 pg -c 'DELETE FROM system.schema_migration_checksums WHERE version=37'
-if addp_dev_prepare_database system >"$work/missing.log" 2>&1; then exit 1; fi
+if prepare_fixture_database system >"$work/missing.log" 2>&1; then exit 1; fi
 grep -F '000037 is missing' "$work/missing.log"
 [[ "$(pg -c 'SELECT count(*) FROM system.schema_migration_checksums WHERE version=37')" == 0 ]]
 ADDP_DATABASE_DEPLOY_USER="$POSTGRES_USER" ADDP_DATABASE_DEPLOY_PASSWORD="$POSTGRES_PASSWORD" \
   "$work/.dev-bins/addp-system" prepare-database system
-PGOPTIONS='-c default_transaction_read_only=on' addp_dev_prepare_database system
+PGOPTIONS='-c default_transaction_read_only=on' prepare_fixture_database system
 echo 'Verified native preparation, read-only repeat, missing checksum rejection and explicit recovery.'
 
 # Exercise the optional owner cutover after all normal installation checks.

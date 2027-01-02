@@ -18,30 +18,75 @@ PROCESS_TIMEOUT_SECONDS = 30
 
 
 class DevDatabaseFixtureTest(unittest.TestCase):
-    def test_isolated_workspace_runs_bounded_inventory_and_propagates_failure(self):
+    def test_private_project_never_falls_back_to_the_live_container(self):
+        result = subprocess.run(["bash", "-eu", "-c", """
+source scripts/infra/platform-database.sh
+addp_bounded_docker_query() { return 124; }
+addp_confirm_saved_postgres_fallback() { echo unexpected-fallback; }
+addp_select_managed_database "$PWD" addp-dev-platform-postgres-123
+"""], cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, timeout=PROCESS_TIMEOUT_SECONDS)
+        self.assertEqual(result.returncode, 124, result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_isolated_workspace_uses_private_project_for_inventory_and_installation(self):
         with tempfile.TemporaryDirectory() as directory:
             # Exercise the real gate through discovery without starting a database.
             docker = Path(directory) / "docker"
-            docker.write_text("""#!/bin/bash
+            docker.write_text(r"""#!/bin/bash
 case "$1" in
   run)
+    for arg in "$@"; do
+      case "$arg" in
+        com.docker.compose.project=*) echo "$arg" > "$TRACE" ;;
+        com.docker.compose.project.working_dir=*) echo "${arg#*=}" > "$TRACE.root" ;;
+      esac
+    done
     while [[ $# -gt 1 && "$1" != --cidfile ]]; do shift; done
     [[ "$1" == --cidfile ]] || exit 91
     echo fixture > "$2" ;;
   exec) echo addp_test ;;
-  ps) echo inventory-error >&2; exit 73 ;;
+  ps)
+    for arg in "$@"; do
+      case "$arg" in label=com.docker.compose.project=*) echo "${arg#label=}" >> "$TRACE";; esac
+    done
+    if [[ "$MODE" == fail ]]; then echo inventory-error >&2; exit 73; fi
+    if [[ "$2" == -a ]]; then echo postgres; else printf '%064d\n' 1; fi ;;
+  port) echo 127.0.0.1:15432 ;;
+  inspect)
+    project=$(head -n 1 "$TRACE")
+    [[ "$MODE" != foreign ]] || project=addp-infra
+    echo "${project#*=}|postgres|$(cat "$TRACE.root")" ;;
   rm) exit 0 ;;
   *) exit 91 ;;
 esac
 """)
             docker.chmod(0o755)
-            result = subprocess.run(
-                ["bash", str(Path(__file__).with_name("dev-platform-database-gate.sh"))],
-                env={"PATH": directory + os.pathsep + os.environ["PATH"], "DOCKER_HOST": "unix:///fixture"},
-                capture_output=True, text=True, timeout=PROCESS_TIMEOUT_SECONDS,
-            )
-            self.assertEqual(result.returncode, 73, result.stderr)
-            self.assertIn("inventory-error", result.stderr)
+            trace = Path(directory) / "project-labels"
+            # Stop at the first installer invocation. No build, Docker or database.
+            go = Path(directory) / "go"
+            go.write_text("""#!/bin/bash
+[[ "$1 $2" == 'build -o' ]] || exit 91
+echo '#!/bin/bash' > "$3"
+echo 'exit 74' >> "$3"
+chmod +x "$3"
+""")
+            go.chmod(0o755)
+            for mode, expected in (("fail", 73), ("owned", 74), ("foreign", 1)):
+                with self.subTest(mode=mode):
+                    result = subprocess.run(
+                        ["bash", str(Path(__file__).with_name("dev-platform-database-gate.sh"))],
+                        env={"PATH": directory + os.pathsep + os.environ["PATH"], "DOCKER_HOST": "unix:///fixture",
+                             "TRACE": str(trace), "MODE": mode},
+                        capture_output=True, text=True, timeout=PROCESS_TIMEOUT_SECONDS,
+                    )
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    if mode == "fail":
+                        self.assertIn("inventory-error", result.stderr)
+                    if mode == "foreign":
+                        self.assertIn("不属于当前工作区", result.stderr)
+                    created, *selected = trace.read_text().splitlines()
+                    self.assertRegex(created, r"^com\.docker\.compose\.project=addp-dev-platform-postgres-[0-9]+$")
+                    self.assertEqual(selected, [created] * (1 if mode == "fail" else 2))
 
 
 class SystemIAMGateLockTest(unittest.TestCase):
