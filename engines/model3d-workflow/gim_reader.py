@@ -123,9 +123,10 @@ def _fields(content):
     for line in content.decode("utf-8-sig").splitlines():
         key, _, value = line.partition("=")
         key = key.strip().upper()
-        if key in {"GROUPTYPE", "WIRETYPE", "ISJUMPER", "BLHA", "POINT0.BLHA", "POINT1.BLHA",
+        if key in {"SPLIT", "KVALUE", "GROUPTYPE", "WIRETYPE", "ISJUMPER", "BLHA", "POINT0.BLHA", "POINT1.BLHA",
                    "FRONTSTRING", "BACKSTRING", "OBJECTMODELPOINTER", "TRANSFORMMATRIX",
-                   "MODLEG", "DEVICETYPE", "SOLIDMODELS.NUM", "SOLIDMODEL0", "TRANSFORMMATRIX0"}:
+                   "MODLEG", "DEVICETYPE", "SOLIDMODELS.NUM", "SOLIDMODEL0", "TRANSFORMMATRIX0"} or (
+                re.fullmatch(r"STRING[0-9]+\.GPOINT|POINT[01]\.MATRIX[0-9]+", key)):
             value = value.strip()
             result[key] = value if key not in result and len(value) <= 512 else ""
     return result
@@ -251,7 +252,70 @@ def _tower_parts(raw, height):
             rods[part].extend((*a, *b))
     if not wanted.issubset(selected) or not all(rods.get(part) for part in ("body", "legs", "feet")):
         return None
-    return rods
+    # H selects a leg. Its bottom can be above template zero. Align G points
+    # and members to the same support plane as the instance matrices.
+    z0 = min(rods["feet"][2::3])
+    for data in rods.values():
+        for i in range(2, len(data), 3):
+            data[i] -= z0
+            if abs(data[i]) > 500000:
+                return None
+    mounts = {}
+    for line in lines:
+        cols = line.strip().split(",")
+        if len(cols) != 6 or cols[0].upper() != "G":
+            continue
+        tag = cols[2].strip()
+        try:
+            x, y, z = (round(float(v)) for v in cols[3:])
+            pos = (x, y, z - z0)
+        except (ValueError, OverflowError):
+            pos = None
+        mounts[tag] = pos if tag not in mounts and pos and max(map(abs, pos)) <= 500000 else None
+    return rods, mounts
+
+
+def _translation_mm(text):
+    """Last row of a rigid instance matrix. Its translation is in metres."""
+    try:
+        m = tuple(map(float, text.split(",")))
+    except ValueError:
+        return None
+    if (len(m) != 16 or not all(map(math.isfinite, m))
+            or m[3::4] != (0, 0, 0, 1) or max(map(abs, m[12:15])) > 500):
+        return None
+    axes = [m[i:i + 3] for i in (0, 4, 8)]
+    for i, a in enumerate(axes):
+        if max(map(abs, a)) > 2:
+            return None
+        for j, b in enumerate(axes[:i + 1]):
+            if abs(sum(x * y for x, y in zip(a, b)) - int(i == j)) > 1e-5:
+                return None
+    return tuple(round(x * 1000) for x in m[12:15])
+
+
+def _attachments(wire, refs, slots, templates):
+    # A missing lane must never shift the pairing of subsequent conductors.
+    if wire.get("SPLIT") not in {"1", "2", "3", "4", "5", "6", "7", "8"}:
+        return None
+    count = int(wire["SPLIT"])
+    if sum(".MATRIX" in key for key in wire) != 2 * count:
+        return None
+    result = []
+    for i, ref in enumerate(refs):
+        slot = slots.get(ref)
+        if not slot:
+            return None
+        tower, label, anchor = slot
+        tips = [_translation_mm(wire.get(f"POINT{i}.MATRIX{n}", "")) for n in range(count)]
+        if None in tips or len(set(tips)) != count:
+            return None
+        end = {"name": label, "anchor_mm": anchor, "tips_mm": tips}
+        template = templates.get(tower, {}).get(label)
+        if template:
+            end["template_mm"] = template
+        result.append(end)
+    return result
 
 
 def _local_offsets(points):
@@ -279,7 +343,7 @@ def _local_offsets(points):
 def _details(nodes, first, seen, families, files, towers, wires):
     paths = _line_paths(nodes, first)
     parents = {}
-    anchors, strings, string_counts = {}, {}, {}
+    anchors, strings, string_counts, slots = {}, {}, {}, {}
     fields = {k: _fields(files[k]) for k in seen if nodes[k][0] == "F4SYSTEM" or k in towers or k in wires}
     for group in seen:
         if nodes[group][0] != "F4SYSTEM":
@@ -301,11 +365,20 @@ def _details(nodes, first, seen, families, files, towers, wires):
                     if len(hits) <= 1:
                         hits.update(devices if len(devices) == 1 else {None})
 
-    details, cache, locations = {}, {}, {}
+                    label = fields[group].get(tag.split(".")[0] + ".GPOINT", "")
+                    if (child in slots or len(devices) != 1 or nodes[child][0] != "TOWER_DEVICE"
+                            or not re.fullmatch(r"[\w+()-]{1,32}", label)):
+                        slots[child] = None
+                    else:
+                        anchor = _translation_mm(_fields(files[child]).get("TRANSFORMMATRIX", ""))
+                        slots[child] = (next(iter(devices)), label, anchor) if anchor else None
+
+    details, cache, locations, templates = {}, {}, {}, {}
     remaining = 32768
     work = 32 << 20
     path_budget = 65536
-    for obj in sorted(towers | wires):
+    # Wire evidence is resolved only after all referenced tower templates.
+    for obj in sorted(towers) + sorted(wires):
         groups = parents.get(obj, set())
         branches = set()
         for group in groups:
@@ -342,11 +415,12 @@ def _details(nodes, first, seen, families, files, towers, wires):
                         continue
                     work -= len(files[name])
                     cache[key] = _tower_parts(files[name], height)
-                parts = cache[key]
-                if parts:
+                if cache[key]:
+                    parts, mounts = cache[key]
                     count = sum(len(p) for p in parts.values()) // 6
                     if count <= remaining:
                         detail["parts"] = parts
+                        templates[obj] = mounts
                         remaining -= count
             except (KeyError, ValueError, OverflowError):
                 # A missing or unsupported template never substitutes a different height.
@@ -358,7 +432,10 @@ def _details(nodes, first, seen, families, files, towers, wires):
                 detail["type"] = "ground"
             elif meta.get("WIRETYPE") == "CONDUCTOR":
                 detail["type"] = "jumper" if meta.get("ISJUMPER") == "1" else "conductor"
-            ends = []
+            coefficient = fields[obj].get("KVALUE", "")
+            if re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,18})?", coefficient):
+                detail["k_value"] = coefficient
+            ends, refs = [], []
             for i, field in enumerate(("BACKSTRING", "FRONTSTRING")):
                 point = _blha(fields[obj].get(f"POINT{i}.BLHA"))
                 ref = _reference("cbm", meta.get(field), ".cbm")
@@ -366,12 +443,17 @@ def _details(nodes, first, seen, families, files, towers, wires):
                 if len(hits) != 1 or hits != strings.get(ref):
                     break
                 ends.append(_object_id(next(iter(hits))))
+                refs.append(ref)
             if len(ends) == 2:
                 detail["ends"] = ends
+                attachments = _attachments(fields[obj], refs, slots, templates)
+                if attachments:
+                    detail["attachments"] = attachments
     offsets = _local_offsets(locations)
     if len(offsets) >= 2:
         for obj, offset in offsets.items():
             details[_object_id(obj)]["offset_dm"] = offset
+            details[_object_id(obj)]["axis_mdeg"] = round(locations[obj][3] * 1000)
     return details
 
 def _inventory(nodes, families, towers, wires):

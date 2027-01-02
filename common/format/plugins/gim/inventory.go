@@ -88,9 +88,11 @@ func ValidFacts(attrs map[string]any) bool {
 }
 
 var (
-	idPattern    = regexp.MustCompile("^[0-9a-f]{16}$")
-	valuePattern = regexp.MustCompile(`^[\p{L}\p{N}_.+()-]{0,32}$`)
-	errInventory = errors.New("invalid GIM inventory")
+	mountPattern       = regexp.MustCompile(`^[\p{L}\p{N}_+()-]{1,32}$`)
+	coefficientPattern = regexp.MustCompile(`^[0-9]{1,6}(\.[0-9]{1,18})?$`)
+	idPattern          = regexp.MustCompile("^[0-9a-f]{16}$")
+	valuePattern       = regexp.MustCompile(`^[\p{L}\p{N}_.+()-]{0,32}$`)
+	errInventory       = errors.New("invalid GIM inventory")
 )
 
 // Inventory returns allowlisted family fields and validated project details.
@@ -148,13 +150,53 @@ func Inventory(ctx context.Context, host *models.Engine, input io.Reader, towers
 // source SECTION and STRAINSECTION indices. Ends are independently checked
 // model references, never substitutions for the original declared tower numbers.
 type ObjectDetail struct {
-	OffsetDM *LocalOffset `json:"offset_dm,omitempty"` // Local east, north and relative height in decimetres.
-	Paths    [][]int      `json:"paths"`
-	Strings  *int         `json:"strings,omitempty"`
-	Parts    *TowerParts  `json:"parts,omitempty"`
-	Type     string       `json:"type,omitempty"`
-	Declared []string     `json:"declared,omitempty"`
-	Ends     []string     `json:"ends,omitempty"`
+	AxisMdeg    *int             `json:"axis_mdeg,omitempty"`
+	KValue      string           `json:"k_value,omitempty"`
+	Attachments []WireAttachment `json:"attachments,omitempty"`
+	OffsetDM    *LocalOffset     `json:"offset_dm,omitempty"` // Local east, north and relative height in decimetres.
+	Paths       [][]int          `json:"paths"`
+	Strings     *int             `json:"strings,omitempty"`
+	Parts       *TowerParts      `json:"parts,omitempty"`
+	Type        string           `json:"type,omitempty"`
+	Declared    []string         `json:"declared,omitempty"`
+	Ends        []string         `json:"ends,omitempty"`
+}
+
+// WireAttachment keeps instance placement and template evidence separate.
+type WireAttachment struct {
+	Name     string       `json:"name"`
+	Anchor   *LocalPoint  `json:"anchor_mm"`
+	Template *LocalPoint  `json:"template_mm,omitempty"`
+	Tips     []LocalPoint `json:"tips_mm"`
+}
+
+type LocalPoint [3]int
+
+func (v *LocalPoint) UnmarshalJSON(data []byte) error {
+	return decodeXYZ(data, (*[3]int)(v), 500000, 500000)
+}
+
+func validAttachments(d ObjectDetail) bool {
+	if d.KValue != "" && !coefficientPattern.MatchString(d.KValue) {
+		return false
+	}
+	if d.Attachments == nil {
+		return true
+	}
+	if len(d.Ends) != 2 || len(d.Attachments) != 2 || len(d.Attachments[0].Tips) != len(d.Attachments[1].Tips) {
+		return false
+	}
+	for _, end := range d.Attachments {
+		if !mountPattern.MatchString(end.Name) || end.Anchor == nil || len(end.Tips) < 1 || len(end.Tips) > 8 {
+			return false
+		}
+		for i, tip := range end.Tips {
+			if slices.Contains(end.Tips[:i], tip) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // LocalOffset is one complete triplet. Decoding JSON directly into [3]int
@@ -162,14 +204,18 @@ type ObjectDetail struct {
 type LocalOffset [3]int
 
 func (v *LocalOffset) UnmarshalJSON(data []byte) error {
+	return decodeXYZ(data, (*[3]int)(v), 1000000, 400000)
+}
+
+func decodeXYZ(data []byte, v *[3]int, horizontal, vertical int) error {
 	var values []*int
 	if json.Unmarshal(data, &values) != nil || len(values) != 3 {
 		return errInventory
 	}
 	for i, n := range values {
-		limit := 1000000
+		limit := horizontal
 		if i == 2 {
-			limit = 400000
+			limit = vertical
 		}
 		if n == nil || *n < -limit || *n > limit {
 			return errInventory
@@ -218,6 +264,9 @@ func attachDetails(rows []map[string]any, raw any) error {
 			}
 		}
 		if towers[id] {
+			if d.Attachments != nil || d.KValue != "" || d.AxisMdeg != nil && (d.OffsetDM == nil || *d.AxisMdeg < -360000 || *d.AxisMdeg > 360000) {
+				return errInventory
+			}
 			if d.Ends != nil || d.Type != "" || d.Declared != nil || d.Strings != nil && (*d.Strings < 0 || *d.Strings > 65536) {
 				return errInventory
 			}
@@ -241,6 +290,9 @@ func attachDetails(rows []map[string]any, raw any) error {
 				}
 			}
 		} else {
+			if d.AxisMdeg != nil || !validAttachments(d) {
+				return errInventory
+			}
 			if d.OffsetDM != nil || d.Parts != nil || d.Strings != nil || !slices.Contains([]string{"", "ground", "jumper", "conductor"}, d.Type) {
 				return errInventory
 			}

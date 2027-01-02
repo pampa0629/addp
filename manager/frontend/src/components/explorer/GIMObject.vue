@@ -2,8 +2,10 @@
   <section class="object" :aria-label="tr('details')">
     <div class="top">
       <el-button link type="primary" @click="$emit('back')">← {{ tr(fromLine ? 'backLine' : 'back') }}</el-button>
+      <strong v-if="detail.attachments">{{ title }} {{ row.label }}</strong>
       <span>{{ tr('id') }} · {{ row.id }}</span>
     </div>
+    <GIMWire v-if="detail.attachments" :ends="detail.attachments" :towers="detail.ends.map(id => byID.get(id))" />
     <div class="layout" :class="{ model: parts }">
       <GIMTower v-if="parts" :parts="parts" />
       <div class="properties">
@@ -13,6 +15,7 @@
           <template v-for="(field, i) in fields" :key="field">
             <dt>{{ tr(field) }}</dt><dd>{{ row[['label', 'parameter', 'measure'][i]] || '—' }}</dd>
           </template>
+          <template v-if="detail.k_value"><dt>{{ tr('kValue') }}</dt><dd>{{ detail.k_value }}</dd></template>
           <template v-if="detail.strings != null"><dt>{{ tr('strings') }}</dt><dd>{{ detail.strings }}</dd></template>
         </dl>
         <template v-if="tower">
@@ -43,6 +46,7 @@
             </div>
             <el-alert v-if="conflict" type="warning" :closable="false" :title="tr('conflict')" />
             <p>{{ tr('evidence') }}</p>
+            <p v-if="!detail.attachments">{{ tr('noAttachments') }}</p>
           </template>
           <p v-else>{{ tr('unverified') }}</p>
         </template>
@@ -54,6 +58,7 @@
 <script setup>
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import GIMWire from './GIMWire.vue'
 import GIMTower from './GIMTower.vue'
 const props = defineProps({ fromLine: Boolean, row: { type: Object, required: true }, rows: { type: Array, required: true } })
 defineEmits(['back', 'open'])
