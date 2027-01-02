@@ -38,6 +38,38 @@ test('only spins the tree action while refreshing a directory with previous deep
   expect(backend.deepScanRequests).toEqual([])
 })
 
+for (const deep of [false, true]) {
+  test(`cancels the displayed ${deep ? 'deep' : 'basic'} directory execution only after worker acknowledgement`, async ({ page }) => {
+    const locator = 'addp://engine/25/path/3d?type=dir&node_id=34'
+    const node = { id: locator, locator, type: 'dir', label: '3d', hasChildren: true, children: [] }
+    const engine = { ...TIDB_ENGINE, name: 'NFS demo', engine_type: 'nfs' }
+    const tree = { ...shallowTree(), label: engine.name, children: [node] }
+    const options = { engine, tree, node, cancellable: true, executionStatus: 'running', denyCancel: true }
+    const backend = await installMockBackend(page, options)
+    await page.goto('/data-explorer')
+    await treeNodeContent(page, engine.name).click()
+    const directory = treeNodeContent(page, '3d')
+    await directory.click()
+    const button = page.getByRole('button', { name: '深度扫描', exact: true })
+    await (deep ? button : directory.locator('.node-action')).click()
+    const cancel = page.getByRole('button', { name: '取消扫描', exact: true })
+    await cancel.click()
+    await expect(page.locator('.el-message--error')).toContainText('Permission denied')
+    await expect(cancel).toBeEnabled()
+    options.denyCancel = false
+    await cancel.click()
+    await expect(page.getByRole('button', { name: '正在取消' })).toBeDisabled()
+    await expect(button).toBeDisabled()
+    const id = deep ? 'node-deep-scan-1' : 'tidb-root-refresh-execution-1'
+    await expect.poll(() => backend.cancellations).toEqual(Array(2).fill(`/api/v1/meta/executions/${id}/cancel-own`))
+    backend.executionStatus = 'cancelled'
+    await expect(page.locator('.scan-status__title')).toHaveText('扫描已取消')
+    await expect(button).toBeEnabled()
+    await expect(directory.locator('.node-action')).not.toHaveClass(/disabled|loading/)
+    await expect(page.locator('.el-message--success, .execution-failure')).toHaveCount(0)
+  })
+}
+
 for (const [locale, label, completedDepth] of [['zh-cn', '深度扫描', '深度'], ['en', 'Deep Scan', 'Deep']]) {
   test(`deep scans only the selected node and updates its range facts (${locale})`, async ({ page }) => {
     const backend = await installMockBackend(page, { locale, executionStatus: 'running' })
@@ -304,6 +336,7 @@ test('keeps real server errors visible with their returned explanation', async (
 
 async function installMockBackend(page, options = {}) {
   const state = {
+    cancellations: [],
     refreshRequests: [],
     deepScanRequests: [],
     deepScanConflict: options.deepScanConflict || false,
@@ -346,6 +379,11 @@ async function installMockBackend(page, options = {}) {
       state.itemRefreshRequests.push(url.searchParams.get('locator') || '')
       return fulfillJSON(route, {})
     }
+    if (path.endsWith('/cancel-own') && request.method() === 'POST') {
+      state.cancellations.push(path)
+      if (options.denyCancel) return fulfillJSON(route, { error: 'Permission denied' }, 403)
+      return fulfillJSON(route, { status: 'running' }, 202)
+    }
     if (path === '/api/v1/meta/scan/run/manual' && request.method() === 'POST') {
       state.deepScanRequests.push(request.postDataJSON())
       if (state.deepScanConflict) {
@@ -356,6 +394,7 @@ async function installMockBackend(page, options = {}) {
     if (path === '/api/v1/meta/executions/node-deep-scan-1') {
       return fulfillJSON(route, {
         execution_id: 'node-deep-scan-1', status: state.executionStatus,
+        scan_context: { node_refresh: options.cancellable },
         started_at: new Date(Date.now() - 120000).toISOString(),
         execution_time_ms: state.executionTimeMs,
         scan_progress: state.scanProgress,
@@ -388,6 +427,7 @@ async function installMockBackend(page, options = {}) {
       return fulfillJSON(route, {
         execution_id: 'tidb-root-refresh-execution-1',
         status: state.executionStatus,
+        scan_context: { node_refresh: options.cancellable },
         progress: state.executionStatus === 'success' ? 100 : 41,
         current_step: state.executionStatus === 'success' ? 'completed' : 'scanning'
       })

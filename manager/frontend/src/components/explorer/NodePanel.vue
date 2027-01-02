@@ -291,7 +291,8 @@ const handleDeepScanNode = async () => {
   const hooks = props.scanHooks
   failedScanExecution.value = null
   try {
-    await store.deepScanNode(locator, hooks)
+    const result = await store.deepScanNode(locator, hooks)
+    if (result?.cancelled) return
     hooks.onCompleted?.()
     ElMessage.success(t('manager.explorer.scanCompleted'))
   } catch (error) {

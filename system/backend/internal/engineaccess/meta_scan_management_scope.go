@@ -32,7 +32,7 @@ func (s *Service) GetMetaScanManagementScope(ctx context.Context, actor Actor, e
 		}
 		// Cancellation remains available when an administrator disables the engine.
 		// The shared management check still rejects deleted or purging engines.
-		if engine == nil || engine.EngineType != "postgresql" || engine.Version <= 0 {
+		if engine == nil || (engine.EngineType != "postgresql" && !(operation == "cancel" && engine.EngineType == "nfs")) || engine.Version <= 0 {
 			return commonapi.ErrForbidden
 		}
 		if operation != "cancel" && operation != "delete" && !collectionEngineAvailable(engine) {

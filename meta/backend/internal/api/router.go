@@ -97,6 +97,7 @@ func SetupRouter(cfg *config.Config, db *gorm.DB, engineService *service.EngineS
 		api.POST("/scan/run/manual", permission(metaauthorization.PermissionMetaScanTaskExecute), handler.CreateManualScanRun)
 		api.POST("/inspect", auth.MustNewServiceClientGuard("addp-transfer"), permission(metaauthorization.PermissionMetaInspectExecute), handler.InspectAttributes)
 		api.GET("/scan/runs", permission(metaauthorization.PermissionMetaScanTaskRead), handler.ListScanRuns)
+		api.POST("/executions/:execution_id/cancel-own", permission(metaauthorization.PermissionMetaScanTaskExecute), handler.CancelOwnNodeScan)
 		api.POST("/executions/:execution_id/cancel", permission(metaauthorization.PermissionMetaScanTaskCancel), handler.CancelScanExecution)
 		api.GET("/executions/:execution_id", permission(metaauthorization.PermissionMetaScanTaskRead), handler.GetExecution)
 		api.GET("/runtime/mosaic-scans/:execution_id/result", auth.MustNewServiceClientGuard("addp-manager"), permission(metaauthorization.PermissionMetaScanTaskExecute), handler.GetMosaicScanResult)

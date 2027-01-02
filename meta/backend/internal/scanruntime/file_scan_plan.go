@@ -51,7 +51,7 @@ func (s *FilesystemCatalogRuntime) prepareFileScanWithCatalogPaths(ctx context.C
 	visiting := make(map[string]bool)
 	var discover func(string, plugin.EngineCatalogPath) (string, error)
 	discover = func(path string, catalogPath plugin.EngineCatalogPath) (string, error) {
-		if err := ctx.Err(); err != nil {
+		if err := scanresource.CheckScanContinuation(ctx); err != nil {
 			return "", err
 		}
 		if catalogPath.Version == "" {
@@ -142,7 +142,7 @@ func (s *FilesystemCatalogRuntime) prepareFileScanWithCatalogPaths(ctx context.C
 	plan.progress.Update(func(p *models.ScanProgress) { p.FilesTotalKnown = plan.complete; p.Phase = "identifying" })
 	var identify func(string, bool) error
 	identify = func(key string, isRoot bool) error {
-		if err := ctx.Err(); err != nil {
+		if err := scanresource.CheckScanContinuation(ctx); err != nil {
 			return err
 		}
 		d := plan.catalogDirectories[key]
