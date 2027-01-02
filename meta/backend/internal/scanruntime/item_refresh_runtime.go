@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"path"
 	"strings"
 	"time"
 
+	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/dataitem"
 	"github.com/addp/common/dataprotection"
 	"github.com/addp/common/datatype"
@@ -189,6 +191,20 @@ func (r *ItemRefreshRuntime) RefreshKnownItemWithPlugin(
 			return scanprocessor.Result{}, fmt.Errorf("unsupported engine type: %s", resource.EngineType)
 		}
 	}
+	// The GIM processor probes and inspects the same bounded snapshot.
+	// A generic peek here would read before the GIM scope checks and open it twice.
+	gimObject := resource.EngineType == "minio" && scanDepth == scanflow.ScanDepthDeep && strings.EqualFold(path.Ext(item.FullName), ".gim")
+	if gimObject && !scanresource.HasDelegatedContentScope(ctx) {
+		return scanprocessor.Result{}, commonapi.ErrForbidden
+	}
+	if target, ok := scanresource.ExactRefreshObject(ctx); ok {
+		desc := scanflow.KnownItemDescriptorFromAttributes(item.Attributes)
+		if !gimObject || target.EngineID != item.EngineID || target.StringPath() != item.FullName ||
+			item.ItemType != plugin.EngineCatalogTermObject || desc.Layout != format.LayoutSingle || len(desc.Refs) != 0 || desc.PhysicalPath != item.FullName ||
+			item.Fingerprint != commonModels.GenerateItemFingerprint(item.EngineID, item.FullName) {
+			return scanprocessor.Result{}, commonapi.ErrForbidden
+		}
+	}
 	if result, handled, err := r.refreshKnownDynamicSchemaItem(ctx, resource, tenantID, p, item, parentNode, scanDepth); handled || err != nil {
 		return result, err
 	}
@@ -239,7 +255,7 @@ func (r *ItemRefreshRuntime) RefreshKnownItemWithPlugin(
 		restoreKnownItemStorage(attrs, descriptor)
 		detected = redetected
 	} else {
-		if scanDepth == scanflow.ScanDepthDeep {
+		if scanDepth == scanflow.ScanDepthDeep && !gimObject {
 			descriptor = r.reDetectKnownSingleItemFormat(ctx, contentReader, connInfo, catalogPathFor, descriptor, physicalPath)
 		}
 		attrs = metaattr.JSONMap(cloneJSONMap(item.Attributes))
