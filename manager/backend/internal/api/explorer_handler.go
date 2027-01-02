@@ -21,6 +21,7 @@ import (
 	"github.com/addp/common/dataprotection"
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/execution"
 	commonjson "github.com/addp/common/jsonmap"
 	"github.com/addp/common/logger"
 	commonauth "github.com/addp/common/middleware/auth"
@@ -302,7 +303,7 @@ func (h *ExplorerHandler) Preview(c *gin.Context) {
 		}
 		req.CheckNativeTableRead = req.CheckWholeContainerRead
 		req.CheckModelInventoryRead = func(ctx context.Context, target plugin.EngineCatalogPath) error {
-			if h.tableReadSystem == nil || req.Engine.EngineType != "nfs" || req.Engine.Version <= 0 {
+			if h.tableReadSystem == nil || req.Engine.Version <= 0 {
 				return managerprotection.ErrRequired
 			}
 			if err := checkUnmanagedFileRead(ctx, target); err != nil {
@@ -311,7 +312,7 @@ func (h *ExplorerHandler) Preview(c *gin.Context) {
 			composition, err := authorizationfacts.NewFileCompositionBoundary("gim", []authorizationfacts.FileCompositionRef{
 				{Target: target, Role: "model", Primary: true, Required: true},
 			})
-			if err != nil {
+			if err != nil || !execution.ManagerCurrentFileSourceComposition(req.Engine.EngineType, composition) {
 				return managerprotection.ErrRequired
 			}
 			return h.tableReadSystem.CheckManagerFileRead(ctx, bearerToken(c), commonClient.ManagerFileExpectedSource{
