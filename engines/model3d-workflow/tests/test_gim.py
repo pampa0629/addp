@@ -1,4 +1,5 @@
 import base64
+import struct
 import subprocess
 
 import libarchive
@@ -261,3 +262,64 @@ def test_tower_and_template_share_selected_foot_plane(tmp_path):
     details = gim.inspect(archive(tmp_path, list(rows.items())), True)["details"]
     assert details[gim._object_id("cbm/t.cbm")]["parts"]["feet"][-1] == 0
     assert details[gim._object_id("cbm/w.cbm")]["attachments"][0]["template_mm"][2] == 14000
+
+
+def string_rows():
+    rows = attachment_rows()
+    rows["Cbm/s.cbm"] += b"\nOBJECTMODELPOINTER=string.dev"
+    rows["Mod/t.mod"] = rows["Mod/t.mod"].replace(b"arm1,1000", b"arm1,-1000")
+    rows["Mod/t.mod"] += b"\nG,C,arm3,1000,0,15000\nG,C,arm2,1000,0,15000\nG,C,arm4,1000,1,15000"
+    link = b"SOLIDMODELS.NUM=1\nTRANSFORMMATRIX0=1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1\nSOLIDMODEL0="
+    rows["Dev/string.dev"] = (b"DEVICETYPE=STRING\nSOLIDMODELS.NUM=2\nSOLIDMODEL0=a.dev\nSOLIDMODEL1=b.dev"
+                              b"\nTRANSFORMMATRIX0=0,1,0,0,-1,0,0,0,0,0,1,0,0.1,0,-1,1"
+                              b"\nTRANSFORMMATRIX1=1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1")
+    rows["Dev/a.dev"] = b"DEVICETYPE=INSULATOR\n" + link + b"x.phm"
+    rows["Dev/b.dev"] = b"DEVICETYPE=FITTINGS\n" + link + b"x.phm"
+    rows["Phm/x.phm"] = link + b"private.stl"
+    rows["Mod/private.stl"] = struct.pack("<80sI12fH", b"secret", 1, 0, 0, 1, 0, 0, 0, 20, 0, 0, 0, 20, 0, 7)
+    return rows
+
+
+def test_string_assembly_is_shared_and_content_only(tmp_path):
+    raw = archive(tmp_path, list(string_rows().items()))
+    response = request(raw, "gim_inventory")
+    result = response.json["result"]
+    ends = result["details"][gim._object_id("cbm/w.cbm")]["attachments"]
+    assert ends[0]["name"] == "arm1" and ends[0]["coincident"] == ["arm2", "arm3"]
+    assert ends[0]["anchor_mm"] != ends[0]["template_mm"]
+    assert ends[0]["basis"] == [1, 0, 0, 0, 1, 0, 0, 0, 1]
+    library = result["gim_strings"]
+    assert len(library["assemblies"]) == len(library["meshes"]) == 1
+    assert ends[0]["assembly"] == ends[1]["assembly"]
+    a, b = library["assemblies"][ends[0]["assembly"]]
+    assert a["kind"] == "insulator" and b["kind"] == "fittings" and a["mesh"] == b["mesh"]
+    assert a["pose"] == [0, 1, 0, -1, 0, 0, 0, 0, 1, 100, 0, -1000]
+    mesh = library["meshes"][a["mesh"]]
+    assert base64.b64decode(mesh["xyz"]) == struct.pack("<9f", 0, 0, 0, 20, 0, 0, 0, 20, 0)
+    assert base64.b64decode(mesh["indices"]) == struct.pack("<3H", 0, 1, 2)
+    assert b"secret" not in response.data and b"private.stl" not in response.data
+    history = app.test_client().get("/api/executions/" + response.json["execution_id"])
+    assert history.status_code == 200
+    for body in (request(raw).data, history.data):
+        assert b"gim_strings" not in body and mesh["xyz"].encode() not in body
+
+
+@pytest.mark.parametrize("file,mutate", [
+    ("Dev/string.dev", lambda v: v + b"\nSOLIDMODEL1=b.dev"),
+    ("Dev/string.dev", lambda v: v.replace(b"NUM=2", b"NUM=129")),
+    ("Dev/string.dev", lambda v: v.replace(b"0.1,0,-1", b"nan,0,-1")),
+    ("Dev/b.dev", lambda v: v.replace(b"x.phm", b"missing.phm")),
+    ("Dev/b.dev", lambda v: v.replace(b"FITTINGS", b"STRING")),
+    ("Phm/x.phm", lambda v: v.replace(b"private.stl", b"../private.stl")),
+    ("Phm/x.phm", lambda v: v.replace(b"0,0,0,1\nSOLID", b"0,0,1,1\nSOLID")),
+    ("Mod/private.stl", lambda v: v[:-1]),
+    ("Mod/private.stl", lambda v: v[:96] + struct.pack("<f", float("inf")) + v[100:]),
+    ("Mod/private.stl", lambda v: v[:80] + struct.pack("<I", 65537) + v[84:]),
+])
+def test_invalid_component_omits_entire_assembly_but_keeps_links(tmp_path, file, mutate):
+    rows = string_rows()
+    rows[file] = mutate(rows[file])
+    result = gim.inspect(archive(tmp_path, list(rows.items())), True)
+    assert "gim_strings" not in result
+    ends = result["details"][gim._object_id("cbm/w.cbm")]["attachments"]
+    assert len(ends) == 2 and all("assembly" not in e and "basis" not in e for e in ends)

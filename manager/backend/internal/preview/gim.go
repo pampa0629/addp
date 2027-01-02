@@ -56,15 +56,15 @@ func (r *PreviewResolver) previewGIM(ctx context.Context, req *PreviewResolverRe
 	if err = req.CheckDatasetRead(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := gim.Inventory(ctx, host, &snapshot, jsonmap.Int64(attrs, "format_info.gim", "tower_count"), jsonmap.Int64(attrs, "format_info.gim", "wire_count"))
+	inventory, err := gim.Inventory(ctx, host, &snapshot, jsonmap.Int64(attrs, "format_info.gim", "tower_count"), jsonmap.Int64(attrs, "format_info.gim", "wire_count"))
 	if err != nil {
 		return nil, ErrPreviewSourceUnavailable
 	}
 	if err = req.CheckDatasetRead(ctx); err != nil {
 		return nil, err
 	}
-	total := len(rows)
-	result := &models.TablePreview{Mode: "model_3d", PreviewKind: "gim_inventory", Rows: rows, Columns: []string{"kind", "id", "label", "parameter", "measure"}, Total: &total, Page: 1, PageSize: total}
+	total := len(inventory.Rows)
+	result := &models.TablePreview{Mode: "model_3d", PreviewKind: "gim_inventory", Rows: inventory.Rows, GIMStrings: inventory.Strings, Columns: []string{"kind", "id", "label", "parameter", "measure"}, Total: &total, Page: 1, PageSize: total}
 	r.attachItemMeta(result, req)
 	return r.buildPreviewResult(result, req), nil
 }

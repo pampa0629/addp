@@ -226,10 +226,25 @@ test('GIM line groups cross-tower wires and returns to the selected span', async
     { name: 'left', anchor_mm: [0, 0, 28000], tips_mm: [[-100, 0, 25000], [100, 0, 25000]], template_mm: [0, 0, 28000] },
     { name: 'right', anchor_mm: [0, 0, 26000], tips_mm: [[-100, 0, 23000], [100, 0, 23000]], template_mm: [500, 0, 26000] }
   ]
+  const assembly = '2000000000000001'
+  const mesh = '3000000000000001'
+  const basis = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+  Object.assign(rows[2].detail.attachments[0], { assembly, basis })
+  rows[2].detail.attachments[1].coincident = ['arm2', 'arm3']
+  const gim_strings = {
+    assemblies: { [assembly]: [
+      { mesh, kind: 'insulator', pose: [...basis, 0, 0, -250] },
+      { mesh, kind: 'fittings', pose: [...basis, 0, 0, -500] }
+    ] },
+    meshes: { [mesh]: {
+      xyz: Buffer.from(new Float32Array([-100, 0, 0, 100, 0, 0, 0, 0, 200]).buffer).toString('base64'),
+      indices: Buffer.from(new Uint16Array([0, 1, 2]).buffer).toString('base64')
+    } }
+  }
   rows[2].detail.k_value = '0'
   const attributes = [{ key: 'format_info', value: { gim: { node_count: 12, edge_count: 13 } } }]
   const url = await installBackend(page, 'gim', null, {
-    preview_type: 'model_3d', data: { mode: 'model_3d', preview_kind: 'gim_inventory', item_meta: { attributes }, rows }
+    preview_type: 'model_3d', data: { mode: 'model_3d', preview_kind: 'gim_inventory', item_meta: { attributes }, rows, gim_strings }
   })
   await page.goto('/data-explorer?locator=' + encodeURIComponent(url))
   const panel = page.getByRole('region', { name: '输电线路工程' })
@@ -254,7 +269,34 @@ test('GIM line groups cross-tower wires and returns to the selected span', async
   await expect(panel.getByText('原始 K 值')).toBeVisible()
   await panel.getByText('子线 2', { exact: true }).click()
   await expect(panel.locator('path.chord').nth(1)).toHaveClass(/selected/)
+  await expect(panel.getByText('同坐标模板挂点 · arm2 / arm3')).toBeVisible()
+  const solid = panel.getByRole('button', { name: '挂串实体' })
+  const webGL = await page.evaluate(() => !!document.createElement('canvas').getContext('webgl2'))
+  if (webGL) {
+    await solid.click()
+    await expect(panel.locator('.assembly canvas')).toBeVisible()
+    await expect(panel.getByText('绝缘子 1')).toBeVisible()
+    await panel.locator('.assembly .el-select').click()
+    await page.getByRole('option', { name: '金具 · 2' }).click()
+    const isolate = panel.getByRole('checkbox', { name: '单独查看' })
+    await panel.getByText('单独查看', { exact: true }).click()
+    await expect(isolate).toBeChecked()
+    await panel.getByRole('button', { name: '复位' }).click()
+    await expect(isolate).toBeDisabled()
+    await panel.getByRole('button', { name: '连接示意' }).click()
+  }
+  // A lost or unavailable WebGL context must not block the SVG inspection.
+  await page.evaluate(() => {
+    const get = HTMLCanvasElement.prototype.getContext
+    HTMLCanvasElement.prototype.getContext = function (name, ...args) {
+      return name === 'webgl2' ? null : get.call(this, name, ...args)
+    }
+  })
+  await solid.click()
+  await expect(panel.getByText(/当前浏览器无法显示实体/)).toBeVisible()
+  await expect(panel.locator('.wire svg')).toBeVisible()
   await panel.getByText('终点 · right', { exact: true }).click()
+  await expect(solid).toHaveCount(0)
   await expect(panel.locator('.wire path.chord')).toHaveCount(0)
   await expect(panel.locator('.wire circle.anchor')).toHaveCount(1)
   await expect(panel.locator('.wire rect')).toHaveCount(1)

@@ -5,7 +5,7 @@
       <strong v-if="detail.attachments">{{ title }} {{ row.label }}</strong>
       <span>{{ tr('id') }} · {{ row.id }}</span>
     </div>
-    <GIMWire v-if="detail.attachments" :ends="detail.attachments" :towers="detail.ends.map(id => byID.get(id))" />
+    <GIMWire v-if="detail.attachments" :library="library" :ends="detail.attachments" :towers="detail.ends.map(id => byID.get(id))" />
     <div class="layout" :class="{ model: parts }">
       <GIMTower v-if="parts" :parts="parts" />
       <div class="properties">
@@ -60,7 +60,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import GIMWire from './GIMWire.vue'
 import GIMTower from './GIMTower.vue'
-const props = defineProps({ fromLine: Boolean, row: { type: Object, required: true }, rows: { type: Array, required: true } })
+const props = defineProps({ library: Object, fromLine: Boolean, row: { type: Object, required: true }, rows: { type: Array, required: true } })
 defineEmits(['back', 'open'])
 const { t } = useI18n()
 const tr = (key, params) => t('manager.gim.' + key, params || {})

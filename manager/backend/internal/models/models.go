@@ -7,6 +7,7 @@ import (
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/exportartifact"
+	"github.com/addp/common/format/plugins/gim"
 	commonModels "github.com/addp/common/models"
 )
 
@@ -118,6 +119,7 @@ type MetaItemLite struct {
 
 // TablePreview 表数据预览结果
 type TablePreview struct {
+	GIMStrings     *gim.StringLibrary                           `json:"gim_strings,omitempty"`
 	DatasetPart    string                                       `json:"dataset_part,omitempty"`
 	Sequential     bool                                         `json:"sequential,omitempty"`
 	NextPageCursor string                                       `json:"next_page_cursor,omitempty"`
