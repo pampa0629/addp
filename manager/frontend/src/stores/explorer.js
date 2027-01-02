@@ -53,8 +53,8 @@ export const useExplorerStore = defineStore('explorer', {
     // 展开的节点（使用 locator URI 作为 key）
     expandedLocators: new Set(),
 
-    // 正在刷新的节点
-    refreshingLocators: new Set(),
+    // 按资源记录本次刷新的深度，提交时即生效，不依赖历史扫描结果。
+    refreshingLocators: new Map(),
     scanExecutions: {},
 
     // 预览数据
@@ -167,7 +167,9 @@ export const useExplorerStore = defineStore('explorer', {
      * 检查节点是否正在刷新
      */
     isRefreshing: (state) => {
-      return (locator) => state.refreshingLocators.has(locator)
+      return (locator, depth) => depth
+        ? state.refreshingLocators.get(locator) === depth
+        : state.refreshingLocators.has(locator)
     },
 
     /**
@@ -409,7 +411,7 @@ export const useExplorerStore = defineStore('explorer', {
     },
 
     async scanNode(locator, scanDepth, hooks = {}) {
-      this.refreshingLocators.add(locator)
+      this.refreshingLocators.set(locator, scanDepth)
 
       try {
         const loc = parseLocator(locator)
@@ -468,7 +470,7 @@ export const useExplorerStore = defineStore('explorer', {
      * 刷新数据项元数据，数据预览由当前视图按需读取。
      */
     async refreshItem(locator, settings = {}) {
-      this.refreshingLocators.add(locator)
+      this.refreshingLocators.set(locator, 'deep')
 
       try {
         const loc = parseLocator(locator)
