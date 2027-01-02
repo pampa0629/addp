@@ -47,8 +47,8 @@
       "kind": "implementation",
       "path": "transfer/backend/internal/repository/task_repository.go",
       "anchor": "func (r *TaskRepository) ClaimExecutionWithReview(",
-      "commit": "c2f2bb9a6e34f4cbe3b910c3695cf5184f13b80a",
-      "sha256": "94d4d328d407348a14f22b24cf734756285f8005954f3b6795e8e5573a97b5fe",
+      "commit": "f814f3a4c671c7dc5cf35f1cd3fdb3cbb64e4b92",
+      "sha256": "e009c6e4d6f778be88630b113ebbb8aef3edb9a035b197d0be46a37b81cc458a",
       "use": {
         "zh-cn": "手动有界启动仍在同一事务中锁定任务、消费运行审批并登记执行。定时任务单独复核原租户的调度资格，停调和入队均不消费手动运行审批。持续 CDC 登记首次执行时另行核验逐表批准和启动人身份。已确认 Kafka 位点丢失的任务在锁内拒绝登记新的持续执行。",
         "en": "Bounded manual start locks the task, consumes the run approval and records execution in one transaction. Scheduled tasks revalidate eligibility in the original tenant separately. Neither disabling a schedule nor enqueuing a scheduled execution consumes a manual run approval. Continuous CDC checks the separate target-table approval and starter identity when recording the first execution. The locked task rejects new continuous executions after confirmed Kafka position loss."
