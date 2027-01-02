@@ -4,9 +4,9 @@
 
 ## 输电线路 GIM
 
-`gim_probe` 和 `gim_inspect` 只支持只读 direct 调用。调用方负责精确单文件授权，向已有 `POST /api/operators/<name>/invoke` 提交空对象 `params` 和 `binary_payload`。后者只有 `content_type=application/octet-stream`、`encoding=base64` 和 `data` 三个字段。文件大小及工程计数口径见[三维模型规范](../../docs/spec/builtin-formats/三维模型与场景.md#gim)。
+`gim_probe`、`gim_inspect` 和 `gim_inventory` 只支持只读 direct 调用。调用方负责精确单文件授权，向已有 `POST /api/operators/<name>/invoke` 提交空对象 `params` 和 `binary_payload`。后者只有 `content_type=application/octet-stream`、`encoding=base64` 和 `data` 三个字段。文件大小及工程计数口径见[三维模型规范](../../docs/spec/builtin-formats/三维模型与场景.md#gim)。
 
-成功响应的 `result.outcome` 为 `matched`、`not_matched`、`unsupported` 或 `limit_exceeded`。只有摘要算子在匹配时返回 `result.summary`。进程不可用或超时分别返回 HTTP 503 或 504。系统依赖支持 7z 的 libarchive 和 Python 绑定 libarchive-c，缺少依赖时不公布这两个算子。已有宿主在 System 更新后需以原有 `addp-model3d` 身份重新注册，才能进入格式能力清单。
+成功响应的 `result.outcome` 为 `matched`、`not_matched`、`unsupported` 或 `limit_exceeded`。匹配时，摘要算子返回 `result.summary`，清册算子返回 `result.inventory`。清册按工程引用去重，每条仅返回版本内 ID、种类和三个固定字段。执行历史不保留清册。进程不可用或超时分别返回 HTTP 503 或 504。系统依赖支持 7z 的 libarchive 和 Python 绑定 libarchive-c，缺少依赖时不公布这三个算子。已有宿主在 System 更新后需以原有 `addp-model3d` 身份重新注册，才能进入格式能力清单。
 
 ## 倾斜摄影重建
 

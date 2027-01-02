@@ -1,5 +1,21 @@
 {
   "manager": {
+    "gim": {
+      "title": "输电线路工程",
+      "summary": "{nodes} 个工程节点 · {edges} 条父子关系",
+      "missing": "有 {count} 条子节点引用缺失，清册可能不完整",
+      "tower": "杆塔",
+      "wire": "线记录",
+      "search": "搜索编号或属性",
+      "id": "工程对象 ID",
+      "number": "杆塔编号",
+      "nominal": "呼高",
+      "height": "塔高",
+      "phase": "相别",
+      "bundle": "分裂数",
+      "length": "长度",
+      "note": "属性取自工程文件中的原始参数。缺失值显示为“—”。起止杆塔未经核实，暂不展示。"
+    },
     "netcdfGlobe": {
       "profile": "交点深度曲线",
       "profileValue": "剪切波速扰动（%）",

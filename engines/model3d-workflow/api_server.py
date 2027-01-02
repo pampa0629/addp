@@ -137,7 +137,8 @@ def invoke_single_operator(name: str):
             execution_id=execution_id,
             status="success",
             progress=100,
-            result=result,
+            # Inventory data belongs to the current authorized request only.
+            result={} if name == "gim_inventory" else result,
             started_at=datetime.now().isoformat(),
             execution_time_ms=execution_time_ms,
         ))

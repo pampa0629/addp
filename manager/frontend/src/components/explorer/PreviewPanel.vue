@@ -352,6 +352,8 @@
       </el-empty>
     </div>
 
+    <GIMInventory v-else-if="previewData?.preview_kind === 'gim_inventory'" :data="previewData" />
+
     <div v-else-if="previewEmbedded && offlineModelUrl" class="preview-content">
       <Model3DPreview :data="{}" :offline-url="offlineModelUrl" />
     </div>
@@ -535,6 +537,7 @@
 </template>
 
 <script setup>
+import GIMInventory from './GIMInventory.vue'
 import { computed, ref, watch, onUnmounted } from 'vue'
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import { useI18n } from 'vue-i18n'

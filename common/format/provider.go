@@ -33,6 +33,7 @@ type RuntimeModel3DProvider interface {
 	FormatPlugin
 	RequiredModel3DProbeOperators() []string
 	RequiredModel3DInfoOperators() []string
+	RequiredModel3DInventoryOperators() []string
 	ProbeModel3D(context.Context, *models.Engine, io.Reader) (bool, error)
 	InspectModel3D(context.Context, *models.Engine, io.Reader) (*Model3DDescribeResult, error)
 }

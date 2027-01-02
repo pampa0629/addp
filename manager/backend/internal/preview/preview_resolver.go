@@ -109,6 +109,7 @@ func (r *PreviewResolver) runtimeDescriptorListClientForTenant(tenantID *uint) w
 // PreviewRequest 新的预览请求（基于 ResourceLocator）
 type PreviewResolverRequest struct {
 	CheckDatasetRead        func(context.Context) error
+	CheckModelInventoryRead func(context.Context, plugin.EngineCatalogPath) error
 	RasterMessage           string
 	MetaItem                *commonModels.MetaItem // Actual tenant-bound Meta record for this synchronous request only.
 	GridSlice               []format.GridSliceSelection
@@ -255,6 +256,9 @@ func (r *PreviewResolver) PreviewWithQueryExecutor(ctx context.Context, req *Pre
 		providerReq.parquetDatasetRoot = &req.parquetDataset.root
 	}
 
+	if formatNameFromMetaAttributes(providerReq.Attributes) == "gim" {
+		return r.previewGIM(ctx, req, providerReq)
+	}
 	if req.GridSlice != nil {
 		return r.previewContainerSlice(ctx, req, providerReq)
 	}
@@ -1420,7 +1424,7 @@ func (req *PreviewResolverRequest) RequiresObjectPreviewVisibility() bool {
 	}
 	if req.Engine.EngineType == "nfs" && isContentFileItemType(req.ItemType) {
 		switch formatNameFromMetaAttributes(req.MetadataAttributes()) {
-		case "tiff", "kml", "kmz", "netcdf", "html":
+		case "tiff", "kml", "kmz", "netcdf", "html", "gim":
 			return true
 		}
 	}

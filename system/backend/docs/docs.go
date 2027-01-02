@@ -11545,7 +11545,7 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "返回核心内置格式和依赖可独立管理 Runtime 的系统格式插件。内置格式不需要 Runtime，系统格式插件附带当前 GeoPython 宿主可用性。该清单不代表外部发布或租户启用。operations 按识别、元数据提取、读取、预览和写入列出声明方式、所需直接算子和逐宿主核验状态，不代表执行授权。 | Returns core built-in formats and system format plugins that require an independently managed runtime. Built-ins do not require a runtime. System plugins include current GeoPython host availability. This inventory is not an external release or tenant activation. Operations report declared identification, metadata, read, preview and write methods, required direct operators and per-host checks, without granting execution.",
+                "description": "返回核心内置格式和依赖可独立管理 Runtime 的系统格式插件。内置格式不需要 Runtime，系统格式插件附带对应的 GeoPython 或 Model3D 宿主可用性。该清单不代表外部发布或租户启用。operations 按识别、元数据提取、读取、预览和写入列出声明方式、所需直接算子和逐宿主核验状态，不代表执行授权。 | Returns core built-in formats and system format plugins that require an independently managed runtime. Built-ins do not require a runtime. System plugins include availability of the corresponding GeoPython or Model3D host. This inventory is not an external release or tenant activation. Operations report declared identification, metadata, read, preview and write methods, required direct operators and per-host checks, without granting execution.",
                 "produces": [
                     "application/json"
                 ],
@@ -26674,6 +26674,7 @@ const docTemplatesystem = `{
                 "sgm",
                 "skp",
                 "max",
+                "gim",
                 "ifc",
                 "ply",
                 "splat",
@@ -26771,6 +26772,7 @@ const docTemplatesystem = `{
                 "FormatSGM",
                 "FormatSKP",
                 "FormatMAX",
+                "FormatGIM",
                 "FormatIFC",
                 "FormatPLY",
                 "FormatSplat",
@@ -29575,6 +29577,10 @@ const docTemplatesystem = `{
                 "lifecycle_state": {
                     "type": "string"
                 },
+                "managed_model3d": {
+                    "description": "ManagedModel3D is attested by System, never read from submitted capabilities.",
+                    "type": "boolean"
+                },
                 "name": {
                     "type": "string"
                 },
@@ -30424,6 +30430,7 @@ const docTemplatesystem = `{
                         "slice",
                         "rows_text",
                         "sample_text",
+                        "inventory",
                         "unsupported"
                     ]
                 },

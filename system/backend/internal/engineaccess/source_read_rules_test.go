@@ -117,11 +117,14 @@ func TestMySQLNodeGrantMustCoverEveryFile(t *testing.T) {
 }
 
 func TestMySQLFileRequiresExactNFSRead(t *testing.T) {
-	formats := []struct{ format, suffix string }{{"kml", ".kml"}, {"kmz", ".kmz"}, {"netcdf", ".nc"}, {"html", ".html"}}
+	formats := []struct{ format, suffix string }{{"kml", ".kml"}, {"kmz", ".kmz"}, {"netcdf", ".nc"}, {"html", ".html"}, {"gim", ".gim"}}
 	for _, fixture := range formats {
 		format := fixture.format
 		t.Run(format, func(t *testing.T) {
 			role := "container"
+			if format == "gim" {
+				role = "model"
+			}
 			if format == "html" {
 				role = "main"
 			}

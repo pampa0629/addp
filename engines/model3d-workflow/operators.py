@@ -620,6 +620,8 @@ def list_operators(language: str = "zh-cn") -> list[dict[str, Any]]:
     })
     if gim_reader.available():
         for name, title, detail in (
+            ("gim_inventory", tr("读取输电线路清册", "Read transmission line inventory"),
+             tr("按工程引用列出杆塔与线记录。", "List referenced towers and wire records.")),
             ("gim_probe", tr("识别输电线路 GIM", "Identify transmission line GIM"),
              tr("核验封装和工程入口。", "Validate the archive and project entry.")),
             ("gim_inspect", tr("读取输电线路 GIM 摘要", "Inspect transmission line GIM"),

@@ -456,7 +456,8 @@ test('GIM stays searchable under Model3D without a registered host', async ({ pa
     operations: {
       identify: { ...host('probe', 'missing'), required_operators: ['gim_probe'] },
       metadata: { ...host('inspect', 'missing'), required_operators: ['gim_inspect'] },
-      read: core('undeclared'), preview: core('undeclared'), write: core('undeclared')
+      read: { ...host('inventory', 'missing'), required_operators: ['gim_inventory'] },
+      preview: { ...host('inventory', 'missing'), required_operators: ['gim_inventory'] }, write: core('undeclared')
     },
     format_id: 'gim', origin: 'system', management_kind: 'format_plugin', runtime_required: true,
     descriptor: { id: 'builtin-gim', data_type: 'model_3d', layouts: ['single'], identification: { extensions: ['.gim'] } },
@@ -474,5 +475,6 @@ test('GIM stays searchable under Model3D without a registered host', async ({ pa
   const summary = page.getByRole('region', { name: '格式处理能力' })
   await expect(summary.getByText('gim_probe')).toBeVisible()
   await expect(summary.getByText('gim_inspect')).toBeVisible()
-  await expect(summary.getByText('未声明', { exact: true })).toHaveCount(3)
+  await expect(summary.getByText('工程清册', { exact: true })).toHaveCount(2)
+  await expect(summary.getByText('未声明', { exact: true })).toHaveCount(1)
 })

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"time"
 
 	"github.com/addp/common/datatype"
@@ -19,7 +18,7 @@ import (
 const (
 	probe    = "gim_probe"
 	inspect  = "gim_inspect"
-	maxBytes = 8 << 20
+	MaxBytes = 8 << 20
 )
 
 type Plugin struct{}
@@ -41,6 +40,8 @@ func (Plugin) Descriptor() format.FormatDescriptor {
 
 func (Plugin) RequiredModel3DProbeOperators() []string { return []string{probe} }
 func (Plugin) RequiredModel3DInfoOperators() []string  { return []string{inspect} }
+
+func (Plugin) RequiredModel3DInventoryOperators() []string { return []string{InventoryOperator} }
 
 func (Plugin) ProbeModel3D(ctx context.Context, host *models.Engine, input io.Reader) (bool, error) {
 	result, _, err := invoke(ctx, host, input, probe)
@@ -78,15 +79,14 @@ func invoke(ctx context.Context, host *models.Engine, input io.Reader, operator 
 	if err != nil {
 		return nil, 0, errors.New("Model3D discovery failed")
 	}
-	i := slices.IndexFunc(ops, func(op engine.OperatorDescriptor) bool { return op.Name == operator || op.ID == operator })
-	if i < 0 || ops[i].EngineType != host.EngineType || !slices.Contains(ops[i].ExecutionModes, "direct") || !slices.Equal(ops[i].Effects, []string{"read"}) {
+	if !supports(ops, operator) {
 		return nil, 0, fmt.Errorf("required read-only direct operator unavailable: %s", operator)
 	}
-	data, err := io.ReadAll(io.LimitReader(input, maxBytes+1))
+	data, err := io.ReadAll(io.LimitReader(input, MaxBytes+1))
 	if err != nil {
 		return nil, 0, err
 	}
-	if len(data) > maxBytes {
+	if len(data) > MaxBytes {
 		return nil, 0, errors.New("GIM source exceeds limit")
 	}
 	if len(data) == 0 {
