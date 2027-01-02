@@ -183,6 +183,7 @@ add_workspace_stop_pid() {
       fi
     done
   fi
+  stop_grace[$pid]=$(stop_grace_seconds "$proc_cmd")
   case "$proc_cmd" in
     "$ROOT_DIR/.dev-bins/addp-system"|"$ROOT_DIR/.dev-bins/addp-system "*|.dev-bins/addp-system|.dev-bins/addp-system\ *|./.dev-bins/addp-system|./.dev-bins/addp-system\ *) system_pids+=("$pid") ;;
     *) all_pids+=("$pid") ;;
@@ -234,36 +235,63 @@ collect_selected_descendants() {
   done
 }
 
+# Match the native Worker binaries, not a PID filename or a command argument.
+# RunClaimLoop allows 20s for active work. Leave time for deregistration as
+# in Compose, without extending the deadline for unrelated processes.
+stop_grace_seconds() {
+  local command="$1"
+  command=${command#"$ROOT_DIR/"}
+  command=${command#./}
+  case "${command%% *}" in
+    .dev-bins/addp-meta-worker|.dev-bins/addp-quality-worker|.dev-bins/addp-security-worker|.dev-bins/addp-transfer-bounded-worker) echo 30 ;;
+    .dev-bins/addp-transfer-continuous-worker) echo 10 ;;
+    *) echo 5 ;;
+  esac
+}
+
 stop_pid_group() {
-  local label="$1" pid remaining i
+  local label="$1" pid tick=0 failed=0
+  local pending=() waiting=() identities=()
   shift
   [ "$#" -gt 0 ] || return 0
-  echo -e "${YELLOW}停止 ${label}，等待优雅退出（最多 5 秒）...${NC}"
+  echo -e "${YELLOW}停止 ${label}，等待优雅退出（常规 5 秒，持续 Worker 10 秒，有限任务 Worker 30 秒）...${NC}"
   for pid in "$@"; do
-    if ps -p "$pid" >/dev/null 2>&1; then
-      kill -TERM "$pid" 2>/dev/null || true
-    fi
+    identities[$pid]=$(ps -p "$pid" -o lstart= -o command= 2>/dev/null) || continue
+    kill -TERM "$pid" 2>/dev/null || true
+    pending+=("$pid")
   done
-  for i in {1..10}; do
-    remaining=0
-    for pid in "$@"; do
-      if ps -p "$pid" >/dev/null 2>&1; then
-        remaining=$((remaining + 1))
+  while [ "${#pending[@]}" -gt 0 ]; do
+    waiting=()
+    for pid in "${pending[@]}"; do
+      ps -p "$pid" >/dev/null 2>&1 || continue
+      if (( tick < 2 * stop_grace[pid] )); then
+        waiting+=("$pid")
+        continue
+      fi
+      # A PID may have been reused while the original Worker was draining.
+      if [[ -z "${identities[$pid]}" || "$(ps -p "$pid" -o lstart= -o command= 2>/dev/null)" != "${identities[$pid]}" ]] ||
+         ! addp_lifecycle_pid_is_owned "$pid" || ! addp_dev_pid_owned_by_workspace "$pid"; then
+        ps -p "$pid" >/dev/null 2>&1 || continue
+        echo "进程身份或归属已变化，拒绝强制停止 PID: $pid" >&2
+        failed=1
+        continue
+      fi
+      echo -e "${YELLOW}  ⚠️  $label 超时（${stop_grace[$pid]} 秒），强制停止 PID: $pid${NC}"
+      if ! kill -KILL "$pid" 2>/dev/null && ps -p "$pid" >/dev/null 2>&1; then
+        echo "强制停止失败 PID: $pid" >&2
+        failed=1
       fi
     done
-    [ "$remaining" -gt 0 ] || return 0
+    pending=("${waiting[@]}")
+    [ "${#pending[@]}" -gt 0 ] || break
     sleep 0.5
+    tick=$((tick + 1))
   done
-  for pid in "$@"; do
-    if ps -p "$pid" >/dev/null 2>&1; then
-      echo -e "${YELLOW}  ⚠️  $label 超时，强制停止 PID: $pid${NC}"
-      kill -KILL "$pid" 2>/dev/null || true
-    fi
-  done
+  return "$failed"
 }
 
 stop_services_concurrent() {
-  local all_pids=() system_pids=() pidfile pid
+  local all_pids=() system_pids=() stop_grace=() pidfile pid
   local cleanup_failed=false
 
   # 先收集 PID，再卸载 launchd，避免卸载后丢失进程身份。
@@ -299,7 +327,7 @@ stop_services_concurrent() {
 
   # 保留 System 的 HTTP 和鉴权能力，供其他实例完成注销。
   stop_workspace_launchd_jobs modules || cleanup_failed=true
-  stop_pid_group "模块、Worker 和前端" "${all_pids[@]}"
+  stop_pid_group "模块、Worker 和前端" "${all_pids[@]}" || return 1
 
   local name container labels timeout
   for container in supermap-workflow-engine jupyter-engine jupyter-launcher; do
@@ -319,7 +347,7 @@ stop_services_concurrent() {
   done
 
   stop_workspace_launchd_jobs system || cleanup_failed=true
-  stop_pid_group "System Backend" "${system_pids[@]}"
+  stop_pid_group "System Backend" "${system_pids[@]}" || return 1
 
   echo -e "${YELLOW}等待端口释放...${NC}"
   sleep 2
