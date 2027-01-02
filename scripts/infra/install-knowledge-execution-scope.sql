@@ -1,4 +1,4 @@
--- One-time DBA cutover after System 378, Common execution 016 and Knowledge
+-- One-time DBA cutover after System 379, Common execution 016 and Knowledge
 -- installation in the same database. Never run during backend/worker startup.
 BEGIN;
 SET LOCAL search_path=pg_catalog,pg_temp;
