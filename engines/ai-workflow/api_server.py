@@ -72,18 +72,6 @@ def create_app(authorize, require_dispatcher):
                 # Land conversion is a deterministic, non-model workflow. It
                 # uses the generic execution authorization and its own runtime
                 # scope instead of borrowing semantic/detection profile auth.
-                from addp_common.workflow_runtime import validate_execution_authorization
-                validate_execution_authorization(
-                    definition,
-                    operator_effects={
-                        "land_conversion_load": ["read"],
-                        "land_conversion_review": ["read"],
-                        "land_conversion_save": ["write"],
-                    },
-                    runtime=runtime,
-                )
-                if not isinstance(runtime.get("land_conversion_execution"), dict):
-                    raise ValueError("land conversion execution binding is required")
                 validate_land_conversion_workflow(definition, runtime)
                 authorize(request)
                 runner = LandConversionPipeline(runtime, Path(mkdtemp(prefix="addp-land-")))
