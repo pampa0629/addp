@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/format/plugins/gim"
+	"github.com/addp/common/jsonmap"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/metapath"
 	"github.com/addp/meta/internal/models"
@@ -123,8 +125,11 @@ func (s *ObjectStorageCatalogRuntime) persistObjectResources(
 		if existingItem != nil && (existingItem.DeletedAt.Valid || existingItem.NodeID != currentParent.ID) {
 			needsUpdate = true
 		}
-		if strings.EqualFold(scanDepth, "deep") && existingItem != nil && existingItem.ScannedDepth != models.ScannedDepthDeep {
-			needsUpdate = true
+		if !needsUpdate && strings.EqualFold(scanDepth, "deep") && existingItem != nil {
+			// Older MinIO scans recorded the suffix and deep flag without running Model3D.
+			needsUpdate = existingItem.ScannedDepth != models.ScannedDepthDeep ||
+				(resource.EngineType == "minio" && jsonmap.String(existingItem.Attributes, "item", "format") == "gim" &&
+					jsonmap.String(existingItem.Attributes, "item", "layout") == "single" && !gim.ValidFacts(existingItem.Attributes))
 		}
 
 		if itemExists && !needsUpdate {

@@ -154,7 +154,7 @@ func (p Processor) Process(ctx context.Context, input input) (Result, error) {
 		// an external table reader claiming the same suffix.
 		identity.finished = true
 		identity.examined = true
-		metaattr.SetStorage(attrs, "engine_type", "nfs")
+		metaattr.SetStorage(attrs, "engine_type", input.Resource.EngineType)
 		metaattr.SetStorage(attrs, "total_size", input.SizeBytes)
 		if isDeepScan {
 			progress.Operation("enriching", input.PhysicalPath)
