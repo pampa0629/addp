@@ -283,7 +283,7 @@ func (h *ExplorerHandler) Preview(c *gin.Context) {
 				return
 			}
 		}
-		req.CheckContainerSliceRead = func(ctx context.Context, target plugin.EngineCatalogPath) error {
+		checkUnmanagedFileRead := func(ctx context.Context, target plugin.EngineCatalogPath) error {
 			if tenant == 0 || req.Engine == nil || target.EngineID != req.Engine.ID || target.StringPath() != req.ItemFullName || !commonauth.HasAllRolePermissions(c, "manager.content.read") {
 				return managerprotection.ErrRequired
 			}
@@ -293,6 +293,7 @@ func (h *ExplorerHandler) Preview(c *gin.Context) {
 			return nil
 		}
 
+		req.CheckContainerSliceRead = checkUnmanagedFileRead
 		req.CheckWholeContainerRead = func(ctx context.Context, root plugin.EngineCatalogPath) error {
 			if h.previewSourceChecker == nil || h.protectionStore == nil || tenant == 0 {
 				return managerprotection.ErrRequired
@@ -300,6 +301,23 @@ func (h *ExplorerHandler) Preview(c *gin.Context) {
 			return h.previewSourceChecker.ObserveCurrentSourceRead(ctx, commonauth.CanonicalBearerToken(c.GetHeader("Authorization")), []plugin.EngineCatalogPath{root})
 		}
 		req.CheckNativeTableRead = req.CheckWholeContainerRead
+		req.CheckModelInventoryRead = func(ctx context.Context, target plugin.EngineCatalogPath) error {
+			if h.tableReadSystem == nil || req.Engine.EngineType != "nfs" || req.Engine.Version <= 0 {
+				return managerprotection.ErrRequired
+			}
+			if err := checkUnmanagedFileRead(ctx, target); err != nil {
+				return err
+			}
+			composition, err := authorizationfacts.NewFileCompositionBoundary("gim", []authorizationfacts.FileCompositionRef{
+				{Target: target, Role: "model", Primary: true, Required: true},
+			})
+			if err != nil {
+				return managerprotection.ErrRequired
+			}
+			return h.tableReadSystem.CheckManagerFileRead(ctx, bearerToken(c), commonClient.ManagerFileExpectedSource{
+				EngineVersion: strconv.FormatInt(req.Engine.Version, 10), FileComposition: *composition,
+			})
+		}
 		cursor := c.Query("page_cursor")
 		if req.Engine.EngineType == "postgresql" && req.ItemType == "table" && protectionSubject.ID != "" && tenant != 0 {
 			req.TablePage = &preview.TablePageRequest{Codec: h.tableCursors, Cursor: cursor, Subject: protectionSubject, Rules: protectionRules}

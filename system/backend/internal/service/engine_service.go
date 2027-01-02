@@ -433,7 +433,8 @@ func (s *EngineService) buildRuntimeDescriptor(engine *models.Engine) (*models.E
 		return nil, ErrResourceNotFound
 	}
 	descriptor := &models.EngineRuntimeDescriptor{
-		ID: engine.ID, Name: engine.Name, EngineType: engine.EngineType,
+		ManagedModel3D: engine.TenantID == nil && engine.DeletedAt == nil && engine.IsBuiltin && engine.EngineType == "model3d_workflow" && engine.RuntimeRegistrar == "addp-model3d",
+		ID:             engine.ID, Name: engine.Name, EngineType: engine.EngineType,
 		EngineOrigin: engine.EngineOrigin, Description: engine.Description,
 		LifecycleState: engine.LifecycleState, IsBuiltin: engine.IsBuiltin,
 		Capabilities: engine.Capabilities, ConnectionStatus: engine.ConnectionStatus,

@@ -80,7 +80,7 @@ func (b *FileCompositionBoundary) KMLContainer() bool {
 
 // RequiresExactNFSRead limits these formats to an exact NFS file grant.
 func (b *FileCompositionBoundary) RequiresExactNFSRead() bool {
-	return b.KMLContainer() || (b != nil && (b.Format == "netcdf" || b.Format == "html"))
+	return b.KMLContainer() || (b != nil && (b.Format == "netcdf" || b.Format == "gim" || b.Format == "html"))
 }
 
 // IsNetCDFFileExtension matches a canonical NetCDF filename suffix.
@@ -95,7 +95,7 @@ func IsNetCDFFileExtension(extension string) bool {
 
 // FTPReadable applies to validated file compositions, never a filename alone.
 func (b *FileCompositionBoundary) FTPReadable() bool {
-	return b != nil && (b.SingleTableFile() || b.ImageFormat() || b.Format == "geojson" || b.DataType() == "model_3d")
+	return b != nil && b.Format != "gim" && (b.SingleTableFile() || b.ImageFormat() || b.Format == "geojson" || b.DataType() == "model_3d")
 }
 
 // SingleTableFile identifies the self-contained table formats admitted for HDFS and FTP.
@@ -116,6 +116,9 @@ func (b *FileCompositionBoundary) PrimaryRole() string {
 	}
 	if b != nil && b.Format == "geojson" {
 		return "data"
+	}
+	if b != nil && b.Format == "gim" {
+		return "model"
 	}
 	if b.RequiresExactNFSRead() || (b != nil && (b.Format == "geopackage" || b.Format == "grib")) {
 		return "container"
@@ -150,7 +153,7 @@ func (b *FileCompositionBoundary) DataType() string {
 		return "container"
 	case "envi", "jpeg", "tiff":
 		return "media"
-	case "ifc", "3ds", "dae", "obj", "stl", "glb", "gltf", "fbx":
+	case "gim", "ifc", "3ds", "dae", "obj", "stl", "glb", "gltf", "fbx":
 		return "model_3d"
 	}
 	return ""
@@ -220,6 +223,9 @@ func (b *FileCompositionBoundary) Validate(engineID uint) error {
 	if b.Format == "tiff" && (b.SourceLayout == "single") != (len(b.Refs) == 1) {
 		return errFileComposition
 	}
+	if b.Format == "gim" && b.ExternalPlugin != nil {
+		return errFileComposition
+	}
 	if b.ExternalTableFile() && b.DataType() != "table" {
 		return errFileComposition
 	}
@@ -263,7 +269,7 @@ func (b *FileCompositionBoundary) Validate(engineID uint) error {
 	primary := b.Refs[primaryIndex].Target
 	parent := primary.Segments[:len(primary.Segments)-1]
 	leaf := primary.Segments[len(primary.Segments)-1]
-	if (b.SingleTableFile() || b.KMLContainer() || b.Format == "html") && (leaf.Term != plugin.EngineCatalogTermFile || (!b.ExternalTableFile() && !strings.EqualFold(path.Ext(leaf.Name), "."+b.Format))) {
+	if (b.SingleTableFile() || b.KMLContainer() || b.Format == "gim" || b.Format == "html") && (leaf.Term != plugin.EngineCatalogTermFile || (!b.ExternalTableFile() && !strings.EqualFold(path.Ext(leaf.Name), "."+b.Format))) {
 		return errFileComposition
 	}
 	if b.Format == "netcdf" && (leaf.Term != plugin.EngineCatalogTermFile || !IsNetCDFFileExtension(path.Ext(leaf.Name))) {

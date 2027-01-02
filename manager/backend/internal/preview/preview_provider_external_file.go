@@ -62,7 +62,7 @@ func previewExternalObjectTable(ctx context.Context, req *PreviewRequest) (*mode
 		snapshot.Close()
 		os.Remove(snapshot.Name())
 	}()
-	if err := stageExternalObjectTable(ctx, req, snapshot, sizeBytes, version); err != nil {
+	if err := stageVerifiedFile(ctx, req, snapshot, sizeBytes, version); err != nil {
 		return nil, err
 	}
 	if err := check(); err != nil {
@@ -146,20 +146,20 @@ func externalArrowPreviewValue(column arrow.Array, index int) (interface{}, erro
 
 // The source can change between store calls. Both host requests use one
 // request-local snapshot verified against the SHA-256 recorded by the scan.
-func stageExternalObjectTable(ctx context.Context, req *PreviewRequest, snapshot io.Writer, size int64, version string) error {
+func stageVerifiedFile(ctx context.Context, req *PreviewRequest, snapshot io.Writer, size int64, version string) error {
 	reader, ok := req.EnginePlugin.(plugin.ContentReadableProvider)
 	if !ok {
 		return ErrPreviewSourceUnavailable
 	}
 	body, err := reader.OpenContent(ctx, plugin.ConnectionInfo(req.Engine.ConnectionInfo), req.ProviderPath, plugin.ReadOptions{})
 	if err != nil {
-		return fmt.Errorf("%w: open external table: %v", ErrPreviewSourceUnavailable, err)
+		return fmt.Errorf("%w: open file: %v", ErrPreviewSourceUnavailable, err)
 	}
 	defer body.Close()
 	hash := sha256.New()
 	n, err := io.Copy(io.MultiWriter(snapshot, hash), io.LimitReader(body, size+1))
 	if err != nil {
-		return fmt.Errorf("%w: stage external table source: %v", ErrPreviewSourceUnavailable, err)
+		return fmt.Errorf("%w: stage file: %v", ErrPreviewSourceUnavailable, err)
 	}
 	if n != size || hex.EncodeToString(hash.Sum(nil)) != version {
 		return ErrPreviewSourceRefreshRequired

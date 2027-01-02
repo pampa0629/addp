@@ -79,7 +79,7 @@ func TestListFormatCapabilitiesReportsBuiltinAndSystemPluginInventory(t *testing
 	if err := db.AutoMigrate(&models.Engine{}); err != nil {
 		t.Fatal(err)
 	}
-	model := typedFormatHost(t, db, "model3d_workflow", "addp-model3d", "Model3D", "active", "online", "gim_probe", "gim_inspect")
+	model := typedFormatHost(t, db, "model3d_workflow", "addp-model3d", "Model3D", "active", "online", "gim_probe", "gim_inspect", "gim_inventory")
 	calls := formatHost(t, db, "GeoPython online", "active", "online", "feather.inspect", "feather.read_batch", "netcdf.inspect", "!netcdf.read_slice")
 	rows, err := service.NewEngineService(repository.NewEngineRepository(db), nil, nil).ListFormatCapabilities(t.Context())
 	if calls.Load() != 1 || model.Load() != 1 {
@@ -97,8 +97,8 @@ func TestListFormatCapabilitiesReportsBuiltinAndSystemPluginInventory(t *testing
 		case "gim":
 			g := rows[i]
 			if !g.RuntimeAvailable || g.ExternalTableOverride || g.ManagementKind != "format_plugin" || g.RuntimeHosts[0].EngineName != "Model3D" ||
-				g.Operations.Identify.Method != "probe" || g.Operations.Metadata.Method != "inspect" || g.Operations.Read.Method != "undeclared" ||
-				g.Operations.Preview.Method != "undeclared" || g.Operations.Write.Method != "undeclared" {
+				g.Operations.Identify.Method != "probe" || g.Operations.Metadata.Method != "inspect" || g.Operations.Read.Method != "inventory" ||
+				g.Operations.Preview.Method != "inventory" || g.Operations.Write.Method != "undeclared" {
 				t.Fatalf("GIM capability: %+v", g)
 			}
 		case "feather":
@@ -226,16 +226,16 @@ func TestGIMAvailabilityRequiresManagedModel3D(t *testing.T) {
 		t.Fatal("missing GIM")
 		return repository.RuntimeFormatCapability{}
 	}
-	formatHost(t, db, "GeoPython", "active", "online", "gim_probe", "gim_inspect")
-	foreign := typedFormatHost(t, db, "model3d_workflow", "addp-geopython", "Foreign", "active", "online", "gim_probe", "gim_inspect")
+	formatHost(t, db, "GeoPython", "active", "online", "gim_probe", "gim_inspect", "gim_inventory")
+	foreign := typedFormatHost(t, db, "model3d_workflow", "addp-geopython", "Foreign", "active", "online", "gim_probe", "gim_inspect", "gim_inventory")
 	if g := gim(); g.RuntimeStatus != "missing" || len(g.RuntimeHosts) != 0 || foreign.Load() != 0 {
 		t.Fatalf("wrong host: %+v", g)
 	}
 	add := func(name, state, connection string, names ...string) *atomic.Int32 {
 		return typedFormatHost(t, db, "model3d_workflow", "addp-model3d", name, state, connection, names...)
 	}
-	offline := add("A", "active", "offline", "gim_probe", "gim_inspect")
-	disabled := add("B", "disabled", "online", "gim_probe", "gim_inspect")
+	offline := add("A", "active", "offline", "gim_probe", "gim_inspect", "gim_inventory")
+	disabled := add("B", "disabled", "online", "gim_probe", "gim_inspect", "gim_inventory")
 	add("C", "active", "online", "gim_probe", "!gim_inspect")
 	g := gim()
 	if g.RuntimeStatus != "partial" || g.RuntimeAvailable || g.Operations.Identify.Status != "available" || len(g.Operations.Metadata.Hosts) != 3 ||
@@ -248,6 +248,10 @@ func TestGIMAvailabilityRequiresManagedModel3D(t *testing.T) {
 		t.Fatalf("split: %+v", g)
 	}
 	add("E", "active", "online", "gim_probe", "gim_inspect")
+	if g := gim(); g.RuntimeAvailable || g.RuntimeStatus != "partial" || g.Operations.Read.Status == "available" || g.Operations.Preview.Status == "available" {
+		t.Fatalf("summary only host: %+v", g)
+	}
+	add("F", "active", "online", "gim_probe", "gim_inspect", "gim_inventory")
 	if g := gim(); !g.RuntimeAvailable || g.RuntimeStatus != "available" {
 		t.Fatalf("complete: %+v", g)
 	}

@@ -1,5 +1,21 @@
 {
   "manager": {
+    "gim": {
+      "title": "Transmission line project",
+      "summary": "{nodes} project nodes · {edges} parent-child links",
+      "missing": "{count} missing child references. Inventory may be incomplete.",
+      "tower": "Towers",
+      "wire": "Wire records",
+      "search": "Search IDs or attributes",
+      "id": "Object ID",
+      "number": "Tower number",
+      "nominal": "Nominal height",
+      "height": "Tower height",
+      "phase": "Phase",
+      "bundle": "Bundle count",
+      "length": "Length",
+      "note": "Values come from the original project parameters. Missing values appear as “—”. Unverified tower endpoints are hidden."
+    },
     "netcdfGlobe": {
       "profile": "Depth profile",
       "profileValue": "Shear velocity perturbation (%)",

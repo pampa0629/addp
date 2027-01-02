@@ -292,7 +292,7 @@ const sourceReadRuleCTEs = `, targets AS (
        target.value->>'whole_read_hash' AS whole_read_hash,
        target.value->>'previous_git_fingerprint' AS previous_git_fingerprint,
        target.value->>'previous_git_hash' AS previous_git_hash,
-       COALESCE(target.value->'binding'->'file_composition'->>'format' IN ('kml','kmz','netcdf','html'), false) AS exact_nfs_read
+       COALESCE(target.value->'binding'->'file_composition'->>'format' IN ('kml','kmz','netcdf','html','gim'), false) AS exact_nfs_read
 	FROM input, jsonb_array_elements(input.targets) WITH ORDINALITY AS target(value, ordinality)
  CROSS JOIN LATERAL (SELECT CASE WHEN jsonb_exists(target.value->'binding', 'file_composition') THEN
    (SELECT ref->'target' FROM jsonb_array_elements(target.value->'binding'->'file_composition'->'refs') AS ref

@@ -146,7 +146,23 @@ func (p Processor) Process(ctx context.Context, input input) (Result, error) {
 	progress := scanflow.FileProgressFrom(ctx)
 	attrs := prepareAttributes(&input)
 	isDeepScan := strings.EqualFold(input.ScanDepth, "deep")
-	identity, err := p.identifyTableCandidate(ctx, &input, attrs, isDeepScan)
+	var identity scanFormatResult
+	var err error
+	gimFile := gimCandidate(&input)
+	if gimFile {
+		// An extension alone is a candidate. Never send engineering data to
+		// an external table reader claiming the same suffix.
+		identity.finished = true
+		identity.examined = true
+		metaattr.SetStorage(attrs, "engine_type", "nfs")
+		metaattr.SetStorage(attrs, "total_size", input.SizeBytes)
+		if isDeepScan {
+			progress.Operation("enriching", input.PhysicalPath)
+			err = p.inspectGIM(ctx, &input, attrs)
+		}
+	} else {
+		identity, err = p.identifyTableCandidate(ctx, &input, attrs, isDeepScan)
+	}
 	if err != nil {
 		return Result{}, err
 	}
@@ -162,7 +178,13 @@ func (p Processor) Process(ctx context.Context, input input) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
-		if found && (metaattr.GitBlobChanged(existing.Attributes, attrs) || (identity.examined && !metaattr.SameItemFormat(existing.Attributes, attrs))) {
+		if found && gimFile && (existing.SizeBytes == nil || *existing.SizeBytes != input.SizeBytes ||
+			(input.DataUpdatedAt != nil && (existing.DataUpdatedAt == nil || !existing.DataUpdatedAt.Equal(*input.DataUpdatedAt)))) {
+			// A basic scan cannot carry the previous content proof to a changed file.
+			metaattr.ClearContentDerivedAttributes(attrs)
+			delete(metaattr.Section(attrs, "storage"), "content_hash")
+			delete(metaattr.Section(attrs, "storage"), "content_hash_algorithm")
+		} else if found && (metaattr.GitBlobChanged(existing.Attributes, attrs) || (identity.examined && !metaattr.SameItemFormat(existing.Attributes, attrs))) {
 			metaattr.ClearContentDerivedAttributes(attrs)
 			metaattr.ClearContentDerivedAttributes(input.Detected.Attributes)
 			input.Detected.Fields = nil
@@ -207,7 +229,7 @@ func (p Processor) Process(ctx context.Context, input input) (Result, error) {
 			return Result{}, err
 		}
 	}
-	extraction, err := p.extractDeepContent(ctx, &input, attrs, isDeepScan)
+	extraction, err := p.extractDeepContent(ctx, &input, attrs, isDeepScan && !gimFile)
 	if err != nil {
 		return Result{}, err
 	}

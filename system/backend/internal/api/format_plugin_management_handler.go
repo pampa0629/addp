@@ -31,7 +31,7 @@ type TenantFormatChoicePage struct {
 
 // ListFormatCapabilities godoc
 // @Summary 查询格式能力目录 | List format capability inventory
-// @Description 返回核心内置格式和依赖可独立管理 Runtime 的系统格式插件。内置格式不需要 Runtime，系统格式插件附带当前 GeoPython 宿主可用性。该清单不代表外部发布或租户启用。operations 按识别、元数据提取、读取、预览和写入列出声明方式、所需直接算子和逐宿主核验状态，不代表执行授权。 | Returns core built-in formats and system format plugins that require an independently managed runtime. Built-ins do not require a runtime. System plugins include current GeoPython host availability. This inventory is not an external release or tenant activation. Operations report declared identification, metadata, read, preview and write methods, required direct operators and per-host checks, without granting execution.
+// @Description 返回核心内置格式和依赖可独立管理 Runtime 的系统格式插件。内置格式不需要 Runtime，系统格式插件附带对应的 GeoPython 或 Model3D 宿主可用性。该清单不代表外部发布或租户启用。operations 按识别、元数据提取、读取、预览和写入列出声明方式、所需直接算子和逐宿主核验状态，不代表执行授权。 | Returns core built-in formats and system format plugins that require an independently managed runtime. Built-ins do not require a runtime. System plugins include availability of the corresponding GeoPython or Model3D host. This inventory is not an external release or tenant activation. Operations report declared identification, metadata, read, preview and write methods, required direct operators and per-host checks, without granting execution.
 // @Tags 格式插件 | Format plugins
 // @Security BearerAuth
 // @Produce json

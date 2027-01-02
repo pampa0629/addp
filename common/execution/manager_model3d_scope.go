@@ -17,7 +17,7 @@ func ManagerModel3DSourceFormat(engineType, format string) bool {
 // ManagerModel3DFileFormat is the shared exact-composition format admission.
 // Identity, basic completeness and the native file/object shape remain mandatory.
 func ManagerModel3DFileFormat(format string) bool {
-	return (&authorizationfacts.FileCompositionBoundary{Format: format}).DataType() == "model_3d"
+	return format != "gim" && (&authorizationfacts.FileCompositionBoundary{Format: format}).DataType() == "model_3d"
 }
 
 // ManagerModel3DConversionFormat excludes directly previewed GLB from execution authorization.
