@@ -1192,7 +1192,7 @@ assert ['gateway-published', 'GATEWAY_PUBLISHED_PORT', '8046'] in port_specs, po
 port_variables = {variable for _, variable, _ in port_specs}
 ports_by_name = {name: port for name, _, port in port_specs}
 manager_ports = [ports_by_name[name] for name in ('manager', 'manager-frontend', 'raster-mosaic-runtime')]
-for mode in ('pid', 'listeners', 'launchd', 'launchd-failure', 'scoped-launchd', 'scoped-scan-failure'):
+for mode in ('pid', 'drain', 'worker-timeout', 'continuous', 'reused', 'listeners', 'launchd', 'launchd-failure', 'scoped-launchd', 'scoped-scan-failure'):
     root = temporary / ('stop-order-' + mode)
     (root / 'scripts/dev').mkdir(parents=True)
     (root / 'scripts/utils').mkdir()
@@ -1213,10 +1213,20 @@ for mode in ('pid', 'listeners', 'launchd', 'launchd-failure', 'scoped-launchd',
     hooks = root / 'hooks.sh'
     hooks.write_text(r'''
 uname() { printf 'Darwin\n'; }
-sleep() { :; }
+ticks=0
+sleep() {
+  [ "$1" = 0.5 ] || return 0
+  ticks=$((ticks+1))
+  if [ "$FIXTURE_MODE" = drain ] && [ "$ticks" = 42 ] && [ -f "$FIXTURE_ROOT/102" ]; then
+    finish_module 102
+  fi
+}
 ps() {
   [ "$1" != -axo ] || return 0
   [ -f "$FIXTURE_ROOT/$2" ] || return 1
+  if [[ " $* " == *" -o lstart= "* ]]; then
+    if [[ "$FIXTURE_MODE:$2" = reused:102 && "$ticks" -ge 10 ]]; then echo replacement; else echo original; fi
+  fi
   if [[ " $* " == *" -o command= "* ]]; then
     case "$2" in
       101)
@@ -1225,6 +1235,9 @@ ps() {
         else
           printf '.dev-bins/addp-system\n'
         fi ;;
+      102)
+        if [ "$FIXTURE_MODE" = continuous ]; then printf './.dev-bins/addp-transfer-continuous-worker\n'
+        else printf '%s/.dev-bins/addp-meta-worker\n' "$FIXTURE_ROOT"; fi ;;
       202) printf '/other-workspace/server\n' ;;
       *) printf '%s/.dev-bins/addp-manager\n' "$FIXTURE_ROOT" ;;
     esac
@@ -1255,6 +1268,10 @@ finish_module() {
 kill() {
   local pid="${@: -1}"
   echo "signal $*" >> "$FIXTURE_ROOT/events"
+  if [[ "$1" = -KILL ]]; then echo "force $pid $ticks" >> "$FIXTURE_ROOT/events"; fi
+  if [[ "$pid" = 102 && "$1" = -TERM ]]; then
+    case "$FIXTURE_MODE" in drain|worker-timeout|continuous|reused) return 0 ;; esac
+  fi
   if [ "$pid" = 101 ]; then
     for dependent in 102 103 105; do
       [ ! -f "$FIXTURE_ROOT/$dependent" ] || echo premature >> "$FIXTURE_ROOT/failures"
@@ -1313,7 +1330,7 @@ docker() {
     args = ['-manager'] if mode.startswith('scoped-') else []
     result = subprocess.run(['bash', str(root / 'scripts/dev/stop.sh'), *args],
                             env=env, capture_output=True, text=True, timeout=15)
-    assert (result.returncode != 0) == (mode in ('launchd-failure', 'scoped-scan-failure')), result.stdout + result.stderr
+    assert (result.returncode != 0) == (mode in ('launchd-failure', 'scoped-scan-failure', 'reused')), result.stdout + result.stderr
     assert not (root / 'failures').exists(), (mode, (root / 'failures').read_text(), result.stdout)
     if mode == 'scoped-scan-failure':
         assert not (root / 'events').exists(), 'listener scan failure stopped services'
@@ -1321,13 +1338,26 @@ docker() {
         assert not (root / '.dev-state/lifecycle.lock').exists()
         continue
     events = (root / 'events').read_text().splitlines()
+    if mode == 'reused':
+        assert 'signal -KILL 102' not in events and (root / '102').exists(), events
+        assert (root / '.dev-pids/meta-worker.pid').exists(), events
+        assert 'signal -TERM 101' not in events and '拒绝强制停止' in result.stderr, events
+        continue
     if mode == 'scoped-launchd':
         for pid in (101, 102, 105): assert (root / str(pid)).exists(), ('unselected process stopped', pid, events)
         for name in ('system', 'meta-worker'): assert (root / '.dev-pids' / (name + '.pid')).exists()
         assert not (root / '.dev-pids/manager.pid').exists()
         assert [event for event in events if event.startswith('bootout ')] == ['bootout gui/' + str(os.getuid()) + '/com.addp.codex.manager'], events
     else:
-        assert 'deregister 102' in events and 'deregister 105' in events, events
+        assert 'deregister 105' in events, events
+        if mode == 'continuous':
+            assert 'force 102 20' in events, events
+        elif mode == 'worker-timeout':
+            assert 'force 102 60' in events, events
+        else:
+            assert 'deregister 102' in events and 'signal -KILL 102' not in events, events
+        if mode in ('drain', 'worker-timeout'):
+            assert 'force 103 10' in events, events
     assert any(event == 'signal -KILL 103' for event in events), events
     assert sum('105' in event and event.startswith('signal ') for event in events) == (0 if mode == 'scoped-launchd' else 1), events
     assert (root / '202').exists(), 'foreign listener was terminated'
