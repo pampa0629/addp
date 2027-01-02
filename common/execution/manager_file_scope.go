@@ -12,6 +12,9 @@ func ManagerFileSourceEngineType(engineType string) bool {
 // ManagerCurrentFileSourceComposition admits synchronous user reads only.
 // Background work must still use ManagerFileSourceComposition.
 func ManagerCurrentFileSourceComposition(engineType string, composition *authorizationfacts.FileCompositionBoundary) bool {
+	if composition != nil && composition.Format == "gim" {
+		return engineType == "nfs" && composition.DataType() == "model_3d" && len(composition.Refs) == 1 && composition.Validate(composition.Refs[0].Target.EngineID) == nil
+	}
 	if engineType == "ftp" && composition.FTPReadable() && composition.DataType() != "model_3d" {
 		primary, err := composition.PrimaryTarget()
 		return err == nil && primary.Segments[len(primary.Segments)-1].Term == plugin.EngineCatalogTermFile
@@ -21,7 +24,7 @@ func ManagerCurrentFileSourceComposition(engineType string, composition *authori
 
 // ManagerFileSourceComposition admits exact file sources for background tasks.
 func ManagerFileSourceComposition(engineType string, composition *authorizationfacts.FileCompositionBoundary) bool {
-	if composition == nil || composition.DataType() == "" {
+	if composition == nil || composition.Format == "gim" || composition.DataType() == "" {
 		return false
 	}
 	if composition.Format == "html" && engineType != "nfs" {

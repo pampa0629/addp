@@ -101,3 +101,20 @@ def test_timeout_and_isolation(monkeypatch):
     monkeypatch.setattr(subprocess, "run", hang)
     response = request(b"private")
     assert response.status_code == 504 and b"private" not in response.data
+
+
+def test_inventory_only_returns_allowlisted_fields(tmp_path):
+    rows = ROWS.copy()
+    rows[4] = ("Cbm/t.cbm", b"ENTITYNAME=TOWER_DEVICE\nBASEFAMILY=t.fam")
+    rows[6] = ("Cbm/w.cbm", b"ENTITYNAME=WIRE\nBASEFAMILY=w.fam")
+    rows.extend([("Cbm/t.fam", b"TOWERNUMBER = number = N27\nTOWERHEIGHT=45\nOWNER=private"),
+                 ("Cbm/w.fam", b"PHASE = phase = B\nBUNDLENUMBER=2\nSTART=private")])
+    raw = archive(tmp_path, rows)
+    response = request(raw, "gim_inventory")
+    assert response.status_code == 200 and b"private" not in response.data
+    result = response.json["result"]["inventory"]
+    assert [(r["kind"], r["values"]) for r in result] == [("tower", ["N27", "", "45"]), ("wire", ["B", "2", ""])]
+    assert len(set(r["id"] for r in result)) == 2
+    assert b"N27" not in request(raw).data
+    history = app.test_client().get("/api/executions/" + response.json["execution_id"])
+    assert history.status_code == 200 and b"N27" not in history.data

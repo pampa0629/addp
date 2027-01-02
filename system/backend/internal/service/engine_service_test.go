@@ -2080,3 +2080,33 @@ func TestAIWorkflowRegistrationRequiresOnlyDynamicWorkflowCapabilities(t *testin
 		})
 	}
 }
+
+func TestManagedModel3DDescriptorRequiresPlatformRegistration(t *testing.T) {
+	svc := NewEngineService(nil, nil, nil)
+	tenant := uint(7)
+	caps := models.JSONString(`{"schema_version":"engine.capabilities/v1","engine_type":"model3d_workflow","engine_family":"workflow","compute":{"workflow":{"supported":true,"runtime_api":"addp.workflow/v1","dynamic_operators":true}}}`)
+	engine := models.Engine{ID: 7, IsBuiltin: true, RuntimeRegistrar: "addp-model3d", EngineType: "model3d_workflow", Capabilities: &caps, ConnectionInfo: models.ConnectionInfo{"host": "model.internal", "port": 8100}}
+	for _, tc := range []struct {
+		name  string
+		alter func(*models.Engine)
+	}{
+		{"platform", nil},
+		{"foreign registrar", func(e *models.Engine) { e.RuntimeRegistrar = "addp-geopython" }},
+		{"tenant", func(e *models.Engine) { e.TenantID = &tenant }},
+		{"custom", func(e *models.Engine) { e.IsBuiltin = false }},
+		{"unregistered", func(e *models.Engine) { e.RuntimeRegistrar = "" }},
+	} {
+		e := engine
+		if tc.alter != nil {
+			tc.alter(&e)
+		}
+		d, err := svc.buildRuntimeDescriptor(&e)
+		if err != nil || d.ManagedModel3D != (tc.alter == nil) || d.RuntimeEndpoint == nil {
+			t.Fatalf("%s: %+v %v", tc.name, d, err)
+		}
+		raw, err := json.Marshal(d)
+		if err != nil || strings.Contains(string(raw), "addp-model3d") {
+			t.Error("registrar leaked")
+		}
+	}
+}

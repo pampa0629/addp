@@ -8939,6 +8939,10 @@ const docTemplatedevelop = `{
                 "lifecycle_state": {
                     "type": "string"
                 },
+                "managed_model3d": {
+                    "description": "ManagedModel3D is attested by System, never read from submitted capabilities.",
+                    "type": "boolean"
+                },
                 "name": {
                     "type": "string"
                 },
@@ -9202,6 +9206,10 @@ const docTemplatedevelop = `{
                 },
                 "lifecycle_state": {
                     "type": "string"
+                },
+                "managed_model3d": {
+                    "description": "ManagedModel3D is attested by System, never read from submitted capabilities.",
+                    "type": "boolean"
                 },
                 "name": {
                     "type": "string"

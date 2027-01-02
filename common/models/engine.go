@@ -211,6 +211,8 @@ type EngineRuntimeEndpoint struct {
 // EngineRuntimeDescriptor is System's masked control-plane projection for
 // runtime discovery. It intentionally has no connection_info field.
 type EngineRuntimeDescriptor struct {
+	// ManagedModel3D is attested by System, never read from submitted capabilities.
+	ManagedModel3D    bool  `json:"managed_model3d,omitempty"`
 	ConnectionVersion int64 `json:"connection_version,omitempty" swaggerignore:"true"`
 	// Version is the System record revision. Only the single-engine response includes it.
 	Version          int64                  `json:"version,omitempty" swaggerignore:"true"`

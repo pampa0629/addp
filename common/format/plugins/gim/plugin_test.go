@@ -113,3 +113,28 @@ func TestDoNotReplayBinaryPayload(t *testing.T) {
 		t.Fatal("accepted redirect")
 	}
 }
+
+func TestInventoryRejectsUnexpectedOrInconsistentRecords(t *testing.T) {
+	const tower = `{"id":"0000000000000001","kind":"tower","values":["N27","36","42"]}`
+	for _, tc := range []struct {
+		rows   string
+		towers int64
+	}{
+		{tower, 0}, {tower, 2}, {tower + "," + tower, 2},
+		{strings.Replace(tower, "tower", "wire", 1), 1},
+		{strings.Replace(tower, "N27", "/private", 1), 1},
+		{strings.Replace(tower, "42", "42\",\"other", 1), 1},
+		{strings.Replace(tower, "{", `{"path":"private",`, 1), 1},
+	} {
+		h := managed(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/operators" {
+				fmt.Fprint(w, `{"operators":[{"name":"gim_inventory","engine_type":"model3d_workflow","execution_modes":["direct"],"effects":["read"]}]}`)
+				return
+			}
+			fmt.Fprintf(w, `{"status":"success","result":{"outcome":"matched","inventory":[%s]}}`, tc.rows)
+		})
+		if got, err := Inventory(t.Context(), h, strings.NewReader("fixture"), tc.towers, 0); err != errInventory || got != nil {
+			t.Fatalf("unexpected result %v %v", got, err)
+		}
+	}
+}

@@ -29,3 +29,27 @@ func TestENVIReadAdmissionDoesNotEnableModelConversionOrOtherEngines(t *testing.
 		t.Fatal("SKP exact composition admission was reopened")
 	}
 }
+
+func TestGIMAdmitsOnlyCurrentSingleNFSFile(t *testing.T) {
+	ref := authorizationfacts.FileCompositionRef{Target: plugin.FileItemPath(14, "models/grid.GIM"), Role: "model", Primary: true, Required: true}
+	boundary, err := authorizationfacts.NewFileCompositionBoundary("gim", []authorizationfacts.FileCompositionRef{ref})
+	if err != nil || !boundary.RequiresExactNFSRead() || boundary.FTPReadable() || ManagerModel3DConversionFormat("gim") {
+		t.Fatalf("bad GIM boundary %v %v", boundary, err)
+	}
+	for _, kind := range []string{"nfs", "ftp", "minio", "hdfs"} {
+		if ManagerCurrentFileSourceComposition(kind, boundary) != (kind == "nfs") || ManagerFileSourceComposition(kind, boundary) || ManagerModel3DSourceComposition(kind, boundary) {
+			t.Errorf("unexpected admission %s", kind)
+		}
+	}
+	for _, target := range []plugin.EngineCatalogPath{plugin.ObjectItemPath(14, "bucket", "grid.gim"), plugin.FileItemPath(14, "models/grid.glb")} {
+		ref.Target = target
+		if _, err := authorizationfacts.NewFileCompositionBoundary("gim", []authorizationfacts.FileCompositionRef{ref}); err == nil {
+			t.Error("invalid source", target)
+		}
+	}
+	ref.Target = plugin.FileItemPath(14, "models/other.gim")
+	ref.Primary = false
+	if _, err := authorizationfacts.NewFileCompositionBoundary("gim", append(boundary.Refs, ref)); err == nil {
+		t.Error("sibling admitted")
+	}
+}

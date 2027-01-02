@@ -114,6 +114,7 @@
         "note": "System plugins are checked for direct operators on each host. User plugins depend on release and tenant binding. Data permissions and layout still apply. Preview covers only data from the format interface."
       },
       "methods": {
+        "inventory": "Engineering inventory",
         "candidate": "Rule match",
         "probe": "Probe",
         "inspect": "Inspect",

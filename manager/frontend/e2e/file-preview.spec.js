@@ -101,7 +101,29 @@ for (const kind of ['text', 'json', 'geojson']) {
   })
 }
 
-async function installBackend(page, format, content) {
+test('GIM shows the authorized inventory separately from the project summary', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('addp-lang', 'zh-cn'))
+  const rows = [{ id: '0000000000000001', kind: 'tower', label: 'N27', parameter: '36', measure: '42' },
+    ...Array.from({ length: 24 }, (_, i) => ({ id: String(i + 2).padStart(16, '0'), kind: 'wire', label: i ? 'A' : 'B', parameter: '', measure: '100' }))]
+  const attributes = [{ key: 'format_info', value: { gim: { node_count: 41, edge_count: 40, missing_child_count: 1 } } }]
+  const locator = await installBackend(page, 'gim', null, {
+    preview_type: 'model_3d', data: { mode: 'model_3d', preview_kind: 'gim_inventory', item_meta: { attributes }, rows }
+  })
+  await page.goto('/data-explorer?locator=' + encodeURIComponent(locator))
+  const panel = page.getByRole('region', { name: '输电线路工程' })
+  await expect(panel.getByText('41 个工程节点 · 40 条父子关系')).toBeVisible()
+  await expect(panel.getByText(/1 条子节点引用缺失/)).toBeVisible()
+  await expect(panel.getByText('N27')).toBeVisible()
+  await panel.getByText('线记录 (24)').click()
+  await expect(panel.getByText('N27')).toHaveCount(0)
+  await panel.locator('.btn-next').click()
+  await expect(panel.getByText('0000000000000025')).toBeVisible()
+  await panel.getByPlaceholder('搜索编号或属性').fill('B')
+  await expect(panel.getByText('0000000000000002')).toBeVisible()
+  await expect(panel.getByText('—', { exact: true })).toBeVisible()
+})
+
+async function installBackend(page, format, content, preview) {
   const name = `cache.${format}`
   const locator = `addp://engine/2/path/example/${name}?type=file&item_id=8`
   const plugin = format === 'geojson' ? 'map' : format
@@ -109,10 +131,10 @@ async function installBackend(page, format, content) {
   const directoryLocator = 'addp://engine/2/path/example?type=directory&node_id=21'
   const root = { id: rootLocator, locator: rootLocator, label: 'File preview fixture', type: 'root', hasChildren: true, loaded: true }
   const item = { id: locator, locator, label: name, type: 'file', path: `example/${name}`, hasChildren: false,
-    metadata: { item_id: 8, data_type: 'document', format } }
+    metadata: { item_id: 8, data_type: format === 'gim' ? 'model_3d' : 'document', format } }
   const directory = { id: directoryLocator, locator: directoryLocator, label: 'example', type: 'directory',
     path: 'example', hasChildren: true, loaded: true, children: [item] }
-  await page.route('**/plugins/manifest.json', route => json(route, { scripts: [`/plugins/${plugin}-preview.js`] }))
+  await page.route('**/plugins/manifest.json', route => json(route, { scripts: preview ? [] : [`/plugins/${plugin}-preview.js`] }))
   await page.route('**/api/v1/**', route => {
     const path = new URL(route.request().url()).pathname
     if (path.endsWith('/system/refresh')) return json(route, { access_token: 'file-preview-e2e-token', expires_in: 3600 })
@@ -122,7 +144,7 @@ async function installBackend(page, format, content) {
     if (path.endsWith('/ancestors')) return json(route, { target_locator: locator, ancestors: [root, directory, item] })
     if (path.endsWith('/meta/resource-tree/2')) return json(route, { ...root, children: [directory] })
     if (path.endsWith('/meta/resource-tree/2/node')) return json(route, { parent_locator: directoryLocator, children: [item] })
-    if (path.endsWith('/manager/preview')) return json(route, {
+    if (path.endsWith('/manager/preview')) return json(route, preview || {
       preview_type: 'object', data: { mode: 'object', object: { name, path: item.path, extension: format, content } }
     })
     return json(route, {})

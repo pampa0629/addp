@@ -14,6 +14,7 @@ import (
 	commonformat "github.com/addp/common/format"
 	"github.com/addp/common/format/plugins/envi"
 	"github.com/addp/common/format/plugins/fbx"
+	"github.com/addp/common/format/plugins/gim"
 	"github.com/addp/common/format/plugins/netcdf"
 	commonjson "github.com/addp/common/jsonmap"
 	commonmodels "github.com/addp/common/models"
@@ -141,6 +142,14 @@ func projectFileAuthorizationFacts(lookup metadataNodeLookup, item models.MetaIt
 	engineType := commonjson.String(item.Attributes, "storage", "engine_type")
 	if engineType == "" && len(resolvedEngineType) > 0 {
 		engineType = resolvedEngineType[0]
+	}
+	if format == "gim" {
+		if engineType != "nfs" || commonjson.Section(item.Attributes, "item.format_plugin") != nil {
+			return finish(authorizationfacts.AuthorizationBasisUnsupported)
+		}
+		if item.ScannedDepth != models.ScannedDepthDeep || !gim.ValidFacts(item.Attributes) {
+			return finish(authorizationfacts.AuthorizationBasisIncomplete)
+		}
 	}
 	if format == "html" && (engineType != "nfs" || commonjson.Section(item.Attributes, "item.format_plugin") != nil) {
 		return finish(authorizationfacts.AuthorizationBasisUnsupported)

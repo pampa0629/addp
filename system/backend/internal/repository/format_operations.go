@@ -14,7 +14,7 @@ type FormatOperations struct {
 // Method names the evidence for the operation. "undeclared" leaves other
 // layers (for example browser-native viewers) outside this inventory.
 type FormatOperation struct {
-	Method          string `json:"method" enums:"undeclared,candidate,probe,inspect,rows,sample,text,bytes,child_rows,child_sample,slice,rows_text,sample_text,unsupported"`
+	Method          string `json:"method" enums:"undeclared,candidate,probe,inspect,rows,sample,text,bytes,child_rows,child_sample,slice,rows_text,sample_text,inventory,unsupported"`
 	RuntimeRequired bool   `json:"runtime_required"`
 	// Only runtime operations have a status. Approval is not tenant activation.
 	Status            string                `json:"status,omitempty"`
@@ -120,6 +120,9 @@ func registeredOperations(s format.FormatCapabilitySnapshot) FormatOperations {
 		if f, ok := plugin.(format.RuntimeModel3DProvider); ok {
 			ops.Identify.RequiredOperators = f.RequiredModel3DProbeOperators()
 			ops.Metadata.RequiredOperators = f.RequiredModel3DInfoOperators()
+			ops.Read = runtimeOperation("inventory")
+			ops.Read.RequiredOperators = f.RequiredModel3DInventoryOperators()
+			ops.Preview = ops.Read
 		}
 		if ops.Metadata.RuntimeRequired {
 			switch f := plugin.(type) {
@@ -141,10 +144,10 @@ func registeredOperations(s format.FormatCapabilitySnapshot) FormatOperations {
 		case format.RuntimeContainerSliceProviderFactory:
 			read = f.RequiredContainerSliceOperators()
 		}
-		if ops.Read.RuntimeRequired {
+		if ops.Read.RuntimeRequired && read != nil {
 			ops.Read.RequiredOperators = read
 		}
-		if ops.Preview.RuntimeRequired {
+		if ops.Preview.RuntimeRequired && read != nil {
 			ops.Preview.RequiredOperators = read
 		}
 		if f, ok := plugin.(format.RuntimeScopeTableWriterFactory); ok && ops.Write.RuntimeRequired {
