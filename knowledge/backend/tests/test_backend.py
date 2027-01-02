@@ -1937,6 +1937,16 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             (new,), (peer_version,) = await active()
             self.assertNotEqual(new, old)
             self.assertEqual(peer_version, other)
+            runs = "/engines/4/items/9/git-publication/" + revision + "/executions"
+            await self.call(1, "GET", peer + runs, 409)
+            self.assertEqual((await self.call(1, "GET", peer + runs.replace(revision, sibling), 200)).json()["items"], [])
+            with patch.object(app.state, "git_sync_enabled", True):
+                history = (await self.call(1, "GET", self.library + runs, 200)).json()
+            self.assertTrue(history["enabled"])
+            record, = history["items"]
+            self.assertEqual(set(record), {"execution_id", "trigger_type", "status", "result", "started_at", "duration_ms"})
+            self.assertEqual((record["execution_id"], record["trigger_type"], record["status"], record["result"]),
+                             (new, "event", "success", "published"))
             path = self.library + "/engines/4/items/9/text-generations/"
             await self.call(1, "GET", path + old + "/citations/0", 409)
             cite = path + new + "/citations/0"
@@ -2047,6 +2057,12 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             )
             await asyncio.sleep(0.15)
             self.assertIsNone(await claim(sibling))
+            # Retain the failed attempt after source revocation. Stopping the
+            # publication also closes the history endpoint for its old ID.
+            latest = (await self.call(1, "GET", self.library + runs, 200)).json()["items"][0]
+            self.assertEqual((latest["execution_id"], latest["status"]), (str(run.job), "failed"))
+            await self.call(1, "DELETE", self.library + runs.removesuffix("/executions"), 204)
+            await self.call(1, "GET", self.library + runs, 409)
 
     async def test_git_publication_belongs_to_link_not_editor_or_path(self):
         with self.git_readme() as commit:
@@ -2059,6 +2075,9 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             await self.call(2, "POST", publish, 403)
             await self.call(2, "GET", current, 403)
             first = (await self.call(1, "POST", publish, 201)).json()
+            runs = current + "/" + first["revision"] + "/executions"
+            await self.call(2, "GET", runs, 403)
+            self.assertEqual((await self.call(1, "GET", runs, 200)).json(), {"enabled": False, "items": None})
             self.git_approval = first
             check = current + "/" + first["revision"] + "/check"
             self.git_approval_status = 403
@@ -2089,6 +2108,7 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             new = (await self.call(2, "POST", republish, 201)).json()
             self.assertNotEqual(first["revision"], new["revision"])
             await self.call(2, "POST", check, 409)
+            await self.call(2, "GET", runs, 409)
             await self.call(2, "DELETE", current + "/" + first["revision"], 204)
             self.assertEqual((await self.call(2, "GET", current, 200)).json(), new)
             self.allowed.remove(2)

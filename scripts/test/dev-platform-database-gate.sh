@@ -335,5 +335,6 @@ echo 'Knowledge execution isolation, System exact facts, forged binding denial a
   cat "$repo/knowledge/backend/migrations"/0000{08,10,11}_*.sql
 } | pg
 pg < "$repo/scripts/infra/install-knowledge-git-sync.sql"
+pg < "$repo/scripts/infra/install-knowledge-git-history.sql"
 pg < "$repo/scripts/test/knowledge-git-sync.sql"
 echo 'Knowledge Git execution lease, approval isolation and rollback passed.'

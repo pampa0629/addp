@@ -110,6 +110,9 @@
       <div class="row" v-if="canMaintainSelection">
         <el-button v-if="!generation" :disabled="busy" @click="pending = 'link'">{{ t('knowledge.link') }}</el-button>
         <template v-else>
+          <GitSyncDialog v-if="selection.gitSource" :key="library + ':' + selection.identity.locator + ':' + generation"
+                         :library="library" :locator="selection.identity.locator" :generation="generation"
+                         :name="selection.display.label" :disabled="busy" />
           <el-button v-if="selection.gitSource" :disabled="busy" @click="toggleGitRefresh">
             {{ t(followGit ? 'knowledge.stopGitRefresh' : 'knowledge.followGit') }}
           </el-button>
@@ -178,6 +181,7 @@ import { FolderOpened, Search } from '@element-plus/icons-vue'
 import { ResourceTreePicker, createLatestRequestScope, documentCapabilityFacts, isDocumentReadableStorageEngine, getResourceTreeNode } from '@common-ui'
 import DocumentPreview from '@common-ui/components/previews/DocumentPreview.vue'
 import { libraries, linkDocument } from '../api/libraries'
+import GitSyncDialog from './GitSyncDialog.vue'
 import BatchLinkList from './BatchLinkList.vue'
 import { knowledgeSource } from '../api/source'
 import SourceReadRequest from './SourceReadRequest.vue'
