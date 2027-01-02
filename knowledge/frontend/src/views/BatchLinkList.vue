@@ -38,7 +38,11 @@
         <el-button type="primary" @click="submit">{{ t('knowledge.background.confirm') }}</el-button>
       </template>
       <el-button v-else-if="background === 'sending'" loading>{{ t('knowledge.background.sendingItem') }}</el-button>
-      <el-button v-else-if="batchId" @click="emit('close')">{{ t('knowledge.closeBatch') }}</el-button>
+      <template v-else-if="batchId">
+        <el-button @click="emit('close')">{{ t('knowledge.closeBatch') }}</el-button>
+        <el-button v-if="background === 'submitted' || background === 'unknown'" type="primary"
+                   @click="emit('view-batch', batchId)">{{ t('knowledge.background.view') }}</el-button>
+      </template>
       <el-button v-else-if="running" :disabled="stopping" @click="stopping = true">{{ t('knowledge.stopBatch') }}</el-button>
       <template v-else>
         <el-button @click="emit('close')">{{ t(started ? 'knowledge.closeBatch' : 'knowledge.cancel') }}</el-button>
@@ -71,7 +75,7 @@ const props = defineProps({
   selections: { type: Array, required: true },
   documents: { type: Array, required: true }
 })
-const emit = defineEmits(['preview', 'finished', 'close'])
+const emit = defineEmits(['preview', 'finished', 'close', 'view-batch'])
 const { t } = useI18n()
 const scope = createLatestRequestScope()
 const started = ref(false), running = ref(false), stopping = ref(false), blocked = ref(false)

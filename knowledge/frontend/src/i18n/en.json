@@ -106,6 +106,8 @@
     "folderLimit": "More than {limit} documents or folders. Choose a smaller folder. Nothing was linked.",
     "folderIncomplete": "Could not verify the entire folder. Check metadata access and select the folder again. Nothing was linked.",
     "imports": {
+      "batchId": "Enter the full batch ID",
+      "lookup": "Find batch",
       "title": "Import batches",
       "filter": "Filter by document status",
       "count": "{status} ({count})",
@@ -133,6 +135,7 @@
       "skipped": "Skipped"
     },
     "background": {
+      "view": "View this batch",
       "action": "Submit for background indexing",
       "confirm": "Confirm background indexing",
       "back": "Back to review",
