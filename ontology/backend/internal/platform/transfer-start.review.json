@@ -34,11 +34,11 @@
       "kind": "implementation",
       "path": "transfer/backend/internal/service/run_approval.go",
       "anchor": "func (s *TaskService) StartApprovedTask(",
-      "commit": "8c02fd8f11ede38fb99487a0a22e6ae0e8146715",
-      "sha256": "09a2531fe143e5d4b14a29dc2da0d8cf0f61b6fdeb4d433ec8e9b4b7fe6dd580",
+      "commit": "5f5691e8f86288032caeb61d52ad3f0cc544a8d8",
+      "sha256": "c1b6559dc54e8bed73ecdfb3aa9344a4c13d78d584ff965cff87ef10fbbbc093",
       "use": {
-        "zh-cn": "确认与消费审批时在锁定审批行后使用平台数据库时间；身份、指纹、期限及一次消费仍由 Transfer 核验。",
-        "en": "Decision and consumption sample the platform database clock after locking the approval. Transfer retains identity, fingerprint, expiry and single-use checks."
+        "zh-cn": "确认与消费审批时在锁定审批行后使用平台数据库时间；身份、指纹、期限及一次消费仍由 Transfer 核验。审批启动使用原用户身份，不使用编排派发标识。",
+        "en": "Decision and consumption sample the platform database clock after locking the approval. Transfer retains identity, fingerprint, expiry and single-use checks. Approved starts use the original user identity without an orchestration dispatch ID."
       }
     },
     {
@@ -177,11 +177,11 @@
       "kind": "test",
       "path": "transfer/backend/internal/service/run_approval_postgres_test.go",
       "anchor": "func TestIntegrationPostgresRunApprovalAtomicity(",
-      "commit": "8c02fd8f11ede38fb99487a0a22e6ae0e8146715",
-      "sha256": "ebd407a020fadaba2e99b9b9bec5b4c803c025615e3097f90e1a8a39b219fdf0",
+      "commit": "5f5691e8f86288032caeb61d52ad3f0cc544a8d8",
+      "sha256": "53b7b95dcf7b8e811f8492f672c6668ed8a0d9ca1225eecb86ff5c1fce477b8e",
       "use": {
-        "zh-cn": "两种平台库共用并发消费断言，同一批准只能提交一个执行。PG 原有迁移与清理验证保留。",
-        "en": "PostgreSQL and MySQL share the concurrent consumer assertions. One execution may commit for the approval. The original PostgreSQL migration and cleanup checks remain."
+        "zh-cn": "两种平台库共用并发消费断言，同一批准只能提交一个执行。PG 原有迁移与清理验证保留。PG 另核同一编排派发并发与迟到请求只受理一次。",
+        "en": "PostgreSQL and MySQL share the concurrent consumer assertions. One execution may commit for the approval. The original PostgreSQL migration and cleanup checks remain. PostgreSQL also checks that concurrent and late submissions of one orchestration dispatch admit only one child."
       }
     },
     {
