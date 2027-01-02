@@ -22,8 +22,8 @@ func (s *ExecutionEngineService) beginTableTargetProduction(ctx context.Context,
 	if item == nil || task == nil || item.ID != int64(id) || item.TenantID != int(task.TenantID) || s.executionService == nil || s.executionService.taskRepo == nil {
 		return "", empty, fmt.Errorf("target production requires the current owner execution")
 	}
-	lease, ok := s.executionService.leaseForExecution(ctx, id, item.ExecutionID)
-	if !ok || lease.TenantID != item.TenantID {
+	lease, ok := leaseForExecution(ctx, item)
+	if !ok {
 		return "", empty, fmt.Errorf("target production requires the active execution lease")
 	}
 	businessPath := plugin.EngineCatalogPathWithoutRoot(target.Path)

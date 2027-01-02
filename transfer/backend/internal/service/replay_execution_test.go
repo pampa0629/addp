@@ -90,7 +90,6 @@ func TestExecutionEngineRunsReplayWithoutUpdatingOwnerTask(t *testing.T) {
 	if err != nil || claimed == nil || lease == nil {
 		t.Fatalf("claim replay execution = %#v %#v, %v", claimed, lease, err)
 	}
-	executionService.BindBoundedLease(uint(execution.ID), *lease)
 	runtime := &fakeBoundedReplayRuntime{}
 	engineService := NewExecutionEngineService(
 		repository.NewTaskRepository(db), nil, executionService,
@@ -137,12 +136,12 @@ func (*fakeBoundedReplayRuntime) Prepare(context.Context, *planner.ContinuousPla
 	return nil, nil
 }
 
-func (r *fakeBoundedReplayRuntime) Run(_ context.Context, _ *planner.ContinuousPlan, ranges []planner.ReplayOffsetRange, executionApplyIdentity string, recordProgress func(context.Context, planner.ReplayProgress) error) (*planner.ReplayResult, error) {
+func (r *fakeBoundedReplayRuntime) Run(ctx context.Context, _ *planner.ContinuousPlan, ranges []planner.ReplayOffsetRange, executionApplyIdentity string, recordProgress func(context.Context, planner.ReplayProgress) error) (*planner.ReplayResult, error) {
 	r.applyIdentity = executionApplyIdentity
 	r.ranges = append([]planner.ReplayOffsetRange(nil), ranges...)
 	progress := planner.ReplayProgress{Positions: map[string]int64{"0": 12}, RecordsRead: 2, RecordsWritten: 2}
 	if recordProgress != nil {
-		if err := recordProgress(context.Background(), progress); err != nil {
+		if err := recordProgress(ctx, progress); err != nil {
 			return nil, err
 		}
 	}
@@ -169,4 +168,42 @@ func replaySystemEngineServer(t *testing.T) *httptest.Server {
 			ID: engineID, EngineType: engineType, LifecycleState: "active", ConnectionStatus: commonModels.EngineConnectionOnline,
 		})
 	}))
+}
+
+func TestCancelledReplayFailureUsesOriginalAttempt(t *testing.T) {
+	for _, replaced := range []bool{false, true} {
+		name := "current"
+		if replaced {
+			name = "replaced"
+		}
+		t.Run(name, func(t *testing.T) {
+			db := newExecutionServiceTestDB(t)
+			task := createExecutionServiceTestTask(t, db)
+			item := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
+			item.ExecutionConfig = commonModels.JSONMap{"replay": map[string]any{"version": ReplayExecutionVersion}}
+			ctx, cancel := context.WithCancel(executionServiceTestContext(t, db, &item))
+			cancel()
+			if replaced {
+				if err := db.Model(&item).Update("lease_token", uuid.NewString()).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			engine := &ExecutionEngineService{executionService: NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db)), logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+			if err := engine.failReplayExecution(ctx, uint(item.ID), context.Canceled); err != context.Canceled {
+				t.Fatalf("lost replay error: %v", err)
+			}
+			var stored commonExecution.TaskExecution
+			if err := db.First(&stored, item.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			replay, _ := stored.Metadata["replay"].(map[string]any)
+			if replaced {
+				if stored.Status != commonExecution.ExecutionStatusRunning || replay != nil {
+					t.Fatal("cancelled attempt changed its replacement")
+				}
+			} else if stored.Status != commonExecution.ExecutionStatusFailed || replay["status"] != "failed" {
+				t.Fatal("missing replay failure receipt")
+			}
+		})
+	}
 }
