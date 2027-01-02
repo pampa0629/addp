@@ -84,6 +84,11 @@ else
     run_case audit-import ./internal/api TestInfraConfigurationAudit
 fi
 compose exec -T --user root redis chmod 0555 /data
+# Verify the injection as the cache user before interpreting CONFIG REWRITE.
+compose exec -T redis sh -ec 'test "$(id -u)" -ne 0 && test -r /data/infra-redis.conf && test ! -w /data' || {
+    echo "Infra configuration T2 $ADDP_INFRA_CACHE_PROVIDER: read-only /data fault not established" >&2
+    exit 1
+}
 run_case persistence-failure
 compose exec -T --user root redis chmod 0755 /data
 compose up -d --wait --wait-timeout 100 --force-recreate
