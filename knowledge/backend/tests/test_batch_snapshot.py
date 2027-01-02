@@ -40,6 +40,7 @@ class TestBatchSnapshot(unittest.IsolatedAsyncioTestCase):
         ])
         self.record = BatchRecord(uuid4(), plan, {s.idempotency_key: "pending" for s in plan.entries}, "planned")
         self.store = AsyncMock(spec=BatchStore)
+        self.store.resolve_directories.return_value = {("a",): 8}
         self.store.get.return_value = self.record
         self.enterContext(patch("batch_snapshot.BatchStore", return_value=self.store))
         self.lookup = self.enterContext(patch("batch_snapshot.MetaClient.get_items_by_ids"))

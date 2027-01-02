@@ -49,7 +49,7 @@ func (w dropAck) Write(b []byte) (int, error) {
 	return w.Writer.Write(b)
 }
 
-// Python owns item transitions. Use its real BatchStore against the same
+// Exercise the Python BatchStore transitions against the same
 // private schema. The Go lease is only sent through the child's stdin.
 func TestDocumentHandoff(t *testing.T) {
 	runHandoff(t, "")
@@ -119,9 +119,9 @@ func runHandoff(t *testing.T, stage string) {
 		if reservation == nil {
 			guardErr = a.GuardDocument(childCtx, db, item, observer, input)
 		} else if phase == "stage-ack-lost" {
-			guardErr = reservation.PublishDocument(childCtx, db, false, observer, dropAck{input})
+			guardErr = reservation.PublishDocument(childCtx, db, false, time.Minute, observer, dropAck{input})
 		} else if publishing {
-			guardErr = reservation.PublishDocument(childCtx, db, false, observer, input)
+			guardErr = reservation.PublishDocument(childCtx, db, false, time.Minute, observer, input)
 		} else {
 			guardErr = reservation.GuardDocument(childCtx, db, observer, input)
 		}
@@ -307,4 +307,33 @@ func runHandoff(t *testing.T, stage string) {
 	}
 	must(t, db.Exec("UPDATE knowledge_batch SET cancel_requested=false WHERE batch=?", id).Error)
 	probe("stop-after-read", 2)
+}
+
+// No ordinary check, early publication, or duplicate read confirmation can
+// be used to renew a lease. The authenticated read boundary can renew once.
+func TestReadConfirmationRenewal(t *testing.T) {
+	db, s, _ := publicationFixture(t, 30*time.Second)
+	ctx := t.Context()
+	lease := s.attempt.Lease
+	body, err := s.attempt.documentInput(ctx, db, s.item, s.generation, &s)
+	must(t, err)
+	prefix := fmt.Sprintf("%x", sha256.Sum256(body))
+	expiry := func() time.Time {
+		var deadline time.Time
+		must(t, db.Raw("SELECT lease_expires_at FROM common.task_executions WHERE execution_id=?", lease.ExecutionID).Row().Scan(&deadline))
+		return deadline
+	}
+	original := expiry()
+	for _, frame := range []string{prefix + "\n", prefix + ":", string(bytes.Repeat([]byte{'x'}, 64)) + "+"} {
+		if s.PublishDocument(ctx, db, true, time.Minute, bytes.NewBufferString(frame), io.Discard) == nil || !expiry().Equal(original) {
+			t.Fatal("lease extended without read confirmation")
+		}
+	}
+	var reply bytes.Buffer
+	frames := bytes.NewBufferString(prefix + "+" + prefix + "+")
+	err = s.PublishDocument(ctx, db, true, time.Minute, frames, &reply)
+	if !errors.Is(err, ErrScope) || !expiry().After(original) || bytes.Count(reply.Bytes(), []byte("true\n")) != 1 {
+		t.Fatal("expected one renewal with duplicate rejected")
+	}
+	assertUnpublished(t, db)
 }
