@@ -1,4 +1,4 @@
-package main
+package privatedb
 
 import (
 	"errors"
@@ -8,7 +8,7 @@ import (
 )
 
 func TestMissingPrivateDSN(t *testing.T) {
-	if !errors.Is(run(""), errLogin) {
+	if !errors.Is(WithLogin(t.Context(), "", nil), ErrLogin) {
 		t.Fatal("missing DSN must not use a default connection")
 	}
 }
@@ -24,7 +24,7 @@ func TestRejectNonKnowledgeLogin(t *testing.T) {
 		(u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost") || u.User.Username() == "addp_knowledge" {
 		t.Fatal("expected the local PostgreSQL test login")
 	}
-	if !errors.Is(run(dsn), errLogin) {
-		t.Fatal("non-Knowledge login was not rejected before reading admission input")
+	if !errors.Is(WithLogin(t.Context(), dsn, nil), ErrLogin) {
+		t.Fatal("non-Knowledge login was not rejected before running the command")
 	}
 }
