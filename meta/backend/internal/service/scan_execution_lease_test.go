@@ -325,3 +325,19 @@ func TestPGTaskRejectsOrchestratorBeforeCreatingExecution(t *testing.T) {
 		t.Fatal("rejected request persisted execution")
 	}
 }
+
+func TestGitScanHintOnlySuccessfulGitScope(t *testing.T) {
+	run := &commonExecution.TaskExecution{TenantID: 7, ExecutionConfig: commonmodels.JSONMap{"engine_id": uint(49), "storage_type": "git", "targets": []string{"private"}}}
+	if got := gitScanHint(run, "success"); got != "7/49" {
+		t.Fatalf("unexpected hint %q", got)
+	}
+	for _, status := range []string{"running", "failed", "cancelled", "timeout"} {
+		if gitScanHint(run, status) != "" {
+			t.Fatal(status)
+		}
+	}
+	run.ExecutionConfig["storage_type"] = "nfs"
+	if gitScanHint(run, "success") != "" {
+		t.Fatal("non Git")
+	}
+}

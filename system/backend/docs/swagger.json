@@ -8795,6 +8795,116 @@
                 ]
             }
         },
+        "/knowledge/git-sync-accesses": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "仅限原租户 Knowledge 服务和当前执行租约。issue 返回授权编号，probe 核对版本，read 仅交付一次。 | Requires the current Knowledge service lease. Issue, probe or fetch one snapshot.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json",
+                    "application/octet-stream"
+                ],
+                "tags": [
+                    "源数据授权 | Source Data Grants"
+                ],
+                "summary": "按次核验知识库 Git 同步 | Authorize one Knowledge Git sync execution",
+                "parameters": [
+                    {
+                        "description": "执行与租约 | Execution and lease",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_engineaccess.GitSyncRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "原件 | Document",
+                        "schema": {
+                            "type": "file"
+                        },
+                        "headers": {
+                            "X-ADDP-Git-Blob": {
+                                "type": "string",
+                                "description": "文件对象版本 | Blob ID"
+                            }
+                        }
+                    },
+                    "201": {
+                        "description": "授权编号 | Authorization reference",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "204": {
+                        "description": "当前版本 | Current Git blob",
+                        "headers": {
+                            "X-ADDP-Git-Blob": {
+                                "type": "string",
+                                "description": "文件对象版本 | Blob ID"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.execution_authorization.execute"
+                ]
+            }
+        },
         "/login": {
             "post": {
                 "description": "简化模式的唯一平台管理员可用密码建立 AAL1 浏览器会话。 | A simple-mode platform administrator can establish a first-party AAL1 browser session using a password.",
@@ -27048,6 +27158,28 @@
                 },
                 "expires_at": {
                     "type": "string"
+                }
+            }
+        },
+        "github_com_addp_system_internal_engineaccess.GitSyncRequest": {
+            "type": "object",
+            "properties": {
+                "authorization_id": {
+                    "type": "string"
+                },
+                "execution_id": {
+                    "type": "string"
+                },
+                "lease_token": {
+                    "type": "string"
+                },
+                "operation": {
+                    "type": "string",
+                    "enum": [
+                        "issue",
+                        "probe",
+                        "read"
+                    ]
                 }
             }
         },

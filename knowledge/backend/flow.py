@@ -374,6 +374,9 @@ class Knowledge:
         replacing: UUID | None = None, expected_blob: str | None = None,
     ) -> UUID:
         require_user(access, doc)
+        return await self._build(access, doc, source_format, uuid4(), replacing, expected_blob)
+
+    async def _build(self, access, doc, source_format, generation, replacing, expected_blob, *, fence=None):
         # Read one authorized source snapshot for this association.  The
         # parser may request the payload repeatedly, but those requests must
         # reuse the same bytes.  Boundary checks below still revalidate the
@@ -383,10 +386,11 @@ class Knowledge:
             raise SourceVersionChanged
         await recover_writes(self.db, self.index, doc)
         digest = sha256(source_data).hexdigest()
-        generation = uuid4()
         predecessor = None
         git_link = generation if git_blob else None
         async with self.db.transaction():
+            if fence is not None:
+                await fence(self.db, "reserve")
             if replacing is not None and git_blob:
                 # Only a known Git link can survive a failed refresh. Legacy
                 # imports without a link still use the initial replacement path.
@@ -449,6 +453,9 @@ class Knowledge:
                 await protection.sync(doc.tenant)
             await check()
             async with self.db.transaction():
+                if fence is not None:
+                    # Lock the execution before any generation to match renewal and expiry.
+                    await fence(self.db, "reserve")
                 if protection is not None and protection.enabled:
                     if not isinstance(protection_metadata, dict):
                         raise PermissionError("protected generation binding is missing")

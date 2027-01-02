@@ -3833,7 +3833,8 @@ class SelectModuleGateTest(unittest.TestCase):
                      "system/backend/internal/service/cdc_metrics_identity.go", "system/backend/internal/api/iam_test.go",
                      "scripts/test/dev-platform-database-gate.sh", "scripts/test/system-iam-browser-login.mjs",
                      "scripts/infra/install-knowledge-execution-scope.sql", "scripts/test/knowledge-execution-scope.sql",
-                     "knowledge/backend/schema.sql"):
+                     "scripts/infra/install-knowledge-git-sync.sql", "scripts/test/knowledge-git-sync.sql",
+                     "knowledge/backend/migrations/000011_git_refresh.sql", "knowledge/backend/schema.sql"):
             with self.subTest(path=path):
                 self.assertTrue(selected(self.commit(path)))
                 self.base = self.commit("docs/plan/notes.md", path)["ADDP_CI_HEAD"]

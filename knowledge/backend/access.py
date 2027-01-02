@@ -26,6 +26,18 @@ from source import SourceAuthorizationBoundaryChanged, SourceAuthorizationRequir
 from protection import ProjectionStore, apply_projection, snapshot_hash
 
 
+def verify_git_blob(data: bytes, blob: str):
+    if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", blob):
+        raise SourceVersionChanged
+    # Git object IDs cover the blob header as well as the exact raw bytes.
+    # A moving ref must not bind the bytes of A to the version of B.
+    header = b"blob %d\0" % len(data)
+    actual = sha1(header, usedforsecurity=False) if len(blob) == 40 else sha256(header)
+    actual.update(data)
+    if actual.hexdigest() != blob:
+        raise SourceVersionChanged
+
+
 async def authenticate(system_url: str, token: str) -> AuthorizationContext:
     if not token.startswith("addp_at_") or len(token) <= 8 or any(c.isspace() for c in token):
         raise PermissionError
@@ -327,13 +339,7 @@ class RequestAccess:
         if not target.get("git"):
             return data, None
         blob = await self._probe_source(doc, target)
-        # Git object IDs cover the blob header as well as the exact raw bytes.
-        # A moving ref must not bind the bytes of A to the version of B.
-        header = b"blob %d\0" % len(data)
-        actual = sha1(header, usedforsecurity=False) if len(blob) == 40 else sha256(header)
-        actual.update(data)
-        if actual.hexdigest() != blob:
-            raise SourceVersionChanged
+        verify_git_blob(data, blob)
         return data, blob
 
     async def check_source_read(self, doc: Document, source_format: str) -> str | None:

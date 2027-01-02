@@ -329,3 +329,11 @@ pg < "$repo/scripts/infra/install-knowledge-execution-scope.sql"
 pg < "$repo/scripts/test/knowledge-execution-scope.sql"
 [[ $(pg -c "SELECT count(*) FROM common.task_executions WHERE tenant_id=71 AND execution_id IN ('scope-peer','10000000-0000-4000-8000-000000000002')") == 0 ]]
 echo 'Knowledge execution isolation, System exact facts, forged binding denial and rollback passed.'
+
+{
+  echo 'SET search_path = knowledge,pg_temp;'
+  cat "$repo/knowledge/backend/migrations"/0000{08,10,11}_*.sql
+} | pg
+pg < "$repo/scripts/infra/install-knowledge-git-sync.sql"
+pg < "$repo/scripts/test/knowledge-git-sync.sql"
+echo 'Knowledge Git execution lease, approval isolation and rollback passed.'

@@ -169,6 +169,12 @@ Knowledge 维护者为已关联的单个 Git 文档发布配置，记录发布�
 
 许可用于审批和审计，不能直接取件。执行时须以 Knowledge 当前发布记录和有效租约逐项匹配批准范围，重新核对引擎连接版本、原件身份、期限和撤销状态。只允许相应租户的 Knowledge 运行身份按次取件和发布。配置人和签发人只保留为审计事实。个人在线刷新、人工批量任务和读者访问各自核权，均不消费该许可。暂停、解绑后旧发布不得复用。既有个人授权不迁移。
 
+后台执行使用 `POST /api/v1/system/knowledge/git-sync-accesses`。仅允许持有 `system.execution_authorization.execute` 的本租户 `addp-knowledge` 服务直接调用。请求只携带执行 UUID、租约令牌、操作和已签发的授权编号。System 从当前执行还原唯一来源，核对 Meta 的文件身份和批准边界。请求不能传入用户、租户、库、路径或连接。
+
+- `issue` 绑定本次执行的服务主体，返回 201 和唯一授权编号。编号本身不能取件。有效期最长为执行开始后 15 分钟，租约、配置和来源许可必须始终有效。
+- `probe` 只核对当前 Git blob，返回 204 和 `X-ADDP-Git-Blob`。每次执行最多一次 `read` 成功，返回 200、同名版本头和最多 8 MiB 的文件。System 在外部读前后核验。Knowledge 比对原始字节的 Git 对象 ID，在发布前再次核对当前版本。
+- 个人执行授权字段保持为空。企业许可的签发人、配置人、实际服务主体分别记录在来源许可、发布记录和单次执行中。只有当前执行能以其已登记快照替换原代次。过期、撤权、停用、重新关联或连接版本变化时拒绝继续签发和发布。详细边界见[执行租约](tasks/执行记录与租约.md#知识库-git-同步)。
+
 ### 5.3 Notebook 会话授权
 
 Develop 在创建 Session 的同步栈用当前 User Bearer 签发独立短期 Notebook Session Authorization，随即丢弃 Bearer。绑定 Session、Task、Tenant、Principal、Membership、Token Family、授权版本、`develop` audience、操作和期限。不保存连接或引擎白名单，不作委托令牌。

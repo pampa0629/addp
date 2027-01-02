@@ -2839,6 +2839,21 @@ definitions:
       expires_at:
         type: string
     type: object
+  github_com_addp_system_internal_engineaccess.GitSyncRequest:
+    properties:
+      authorization_id:
+        type: string
+      execution_id:
+        type: string
+      lease_token:
+        type: string
+      operation:
+        enum:
+        - issue
+        - probe
+        - read
+        type: string
+    type: object
   github_com_addp_system_internal_engineaccess.GrantRevocation:
     properties:
       reason:
@@ -14714,6 +14729,79 @@ paths:
       security:
       - BearerAuth: []
       summary: 核对知识库 Git 许可 | Check a Knowledge Git source approval
+      tags:
+      - 源数据授权 | Source Data Grants
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.execution_authorization.execute
+  /knowledge/git-sync-accesses:
+    post:
+      consumes:
+      - application/json
+      description: 仅限原租户 Knowledge 服务和当前执行租约。issue 返回授权编号，probe 核对版本，read 仅交付一次。 |
+        Requires the current Knowledge service lease. Issue, probe or fetch one snapshot.
+      parameters:
+      - description: 执行与租约 | Execution and lease
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_addp_system_internal_engineaccess.GitSyncRequest'
+      produces:
+      - application/json
+      - application/octet-stream
+      responses:
+        "200":
+          description: 原件 | Document
+          headers:
+            X-ADDP-Git-Blob:
+              description: 文件对象版本 | Blob ID
+              type: string
+          schema:
+            type: file
+        "201":
+          description: 授权编号 | Authorization reference
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "204":
+          description: 当前版本 | Current Git blob
+          headers:
+            X-ADDP-Git-Blob:
+              description: 文件对象版本 | Blob ID
+              type: string
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 按次核验知识库 Git 同步 | Authorize one Knowledge Git sync execution
       tags:
       - 源数据授权 | Source Data Grants
       x-addp-auth-mode: permission

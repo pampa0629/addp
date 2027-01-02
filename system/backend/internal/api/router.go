@@ -285,7 +285,7 @@ func SetupRouter(db *gorm.DB, cfg *config.Config, redisClient *redis.Client, mod
 		WithAuthorizationFactsReader(metaFacts).
 		WithNodeIdentityReader(metaNodes).
 		WithIndependentTargetVerifier(service.NewIndependentGrantTargetVerifier(engineService))
-	if err := registerKnowledgeGitRoutes(api, runtime, grantService); err != nil {
+	if err := registerKnowledgeGitRoutes(api, runtime, grantService, engineService); err != nil {
 		panic(fmt.Errorf("register knowledge Git source routes: %w", err))
 	}
 	if err := RegisterEngineAccessGrantRoutes(api, runtime, &EngineAccessGrantHandler{service: grantService}); err != nil {
