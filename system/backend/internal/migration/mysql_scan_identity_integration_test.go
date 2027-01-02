@@ -14,6 +14,7 @@ import (
 
 	commonapi "github.com/addp/common/api"
 	commonauth "github.com/addp/common/authorization"
+	"github.com/addp/common/execution/executiontest"
 	"github.com/addp/common/infra/database"
 	platformmysql "github.com/addp/common/infra/database/mysql"
 	"github.com/addp/system/internal/iam"
@@ -518,6 +519,8 @@ func testMySQLExecutionAuthorizationLeaseClock(t *testing.T, db *gorm.DB, issued
 	t.Helper()
 	ctx := t.Context()
 	if err := db.WithContext(ctx).Connection(func(conn *gorm.DB) error {
+		// Isolate statements while keeping the same physical connection and clock.
+		conn = conn.Session(&gorm.Session{NewDB: true})
 		// Pin just this test session so both probes see an expiry in the same second.
 		if err := conn.Exec("SET timestamp = 1795659000.750000").Error; err != nil {
 			return err
@@ -578,10 +581,22 @@ func testMySQLExecutionAuthorizationLeaseClock(t *testing.T, db *gorm.DB, issued
 			issued.TenantID, cid, issued.ActorPrincipalID, issued.TenantMembershipID, issued.IssuedAuthorizationVersion, pid, leaseToken).Error; err != nil {
 			return err
 		}
+		dispatch, err := executiontest.BindTransferFixture(conn, pid.String(), cid.String(), int(issued.TenantID))
+		if err != nil {
+			return err
+		}
 		transfer := *authorization
 		transfer.ExecutionID, transfer.Audience = cid, "transfer"
 		if current, err := repo.ExecutionAuthorizationLeaseCurrent(ctx, &transfer); err != nil || !current {
 			t.Fatalf("live Transfer parent current=%t err=%v", current, err)
+		}
+		for _, receipt := range []string{uuid.NewString(), cid.String()} {
+			if err := conn.Table("common.task_executions").Where("execution_id=?", pid).Update("metadata", executiontest.TransferStep(dispatch, "waiting", receipt)).Error; err != nil {
+				return err
+			}
+			if current, err := repo.ExecutionAuthorizationLeaseCurrent(ctx, &transfer); err != nil || current != (receipt == cid.String()) {
+				t.Fatalf("Transfer waiting receipt current=%t err=%v", current, err)
+			}
 		}
 		if err := conn.Exec("UPDATE common.task_executions SET lease_expires_at=TIMESTAMPADD(MICROSECOND,-250000,NOW(6)) WHERE execution_id=?", pid).Error; err != nil {
 			return err

@@ -3839,7 +3839,7 @@ const docTemplatetransfer = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "仅接受 addp-orchestrator 以父 execution 血缘触发；请求必须提供 source=orchestrator 和 parent_execution_id。允许目标覆盖的任务可通过可选 target_locator 覆盖本次执行目标。| Only accepts addp-orchestrator execution-lineage invocation; source=orchestrator and parent_execution_id are required. Target-overridable tasks may receive an optional target_locator for this execution.",
+                "description": "仅接受 addp-orchestrator 调用，须提供 source=orchestrator、parent_execution_id 和当前步骤的一次性 dispatch_id。可选 target_locator 必须与本次派发一致。| Only addp-orchestrator may submit with source=orchestrator, parent_execution_id and the current step’s single-use dispatch_id. Optional target_locator must match the dispatch.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3884,6 +3884,15 @@ const docTemplatetransfer = `{
                     },
                     "400": {
                         "description": "参数错误 | Bad request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "派发无效或已受理 | Invalid or consumed dispatch",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -3936,9 +3945,23 @@ const docTemplatetransfer = `{
                 }
             }
         },
+        "authorizationfacts.ExternalTablePlugin": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
         "authorizationfacts.FileCompositionBoundary": {
             "type": "object",
             "properties": {
+                "external_plugin": {
+                    "$ref": "#/definitions/authorizationfacts.ExternalTablePlugin"
+                },
                 "format": {
                     "type": "string"
                 },
@@ -7618,7 +7641,13 @@ const docTemplatetransfer = `{
         },
         "internal_api.ProviderExecuteRequest": {
             "type": "object",
+            "required": [
+                "dispatch_id"
+            ],
             "properties": {
+                "dispatch_id": {
+                    "type": "string"
+                },
                 "parameters": {
                     "type": "object",
                     "additionalProperties": true

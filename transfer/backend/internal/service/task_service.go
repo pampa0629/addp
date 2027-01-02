@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"strings"
 	"time"
 
@@ -778,7 +779,7 @@ func (s *TaskService) ReplayTask(ctx context.Context, id, tenantID, userID uint,
 
 // StartTaskWithContext 启动任务并记录统一任务体系上下文。
 func (s *TaskService) StartTaskWithContext(ctx context.Context, id, tenantID, userID uint, triggerType string, source string, parentExecutionID *string) (*models.TaskExecution, error) {
-	return s.startTaskWithContext(ctx, id, tenantID, userID, triggerType, source, parentExecutionID, nil, nil)
+	return s.startTaskWithContext(ctx, id, tenantID, userID, triggerType, source, parentExecutionID, "", nil, nil)
 }
 
 // StartTaskWithExecutionParameters starts a TaskProvider execution after its
@@ -788,9 +789,10 @@ func (s *TaskService) StartTaskWithExecutionParameters(
 	id, tenantID, userID uint,
 	triggerType, source string,
 	parentExecutionID *string,
+	dispatchID string,
 	parameters map[string]interface{},
 ) (*models.TaskExecution, error) {
-	return s.startTaskWithContext(ctx, id, tenantID, userID, triggerType, source, parentExecutionID, parameters, nil)
+	return s.startTaskWithContext(ctx, id, tenantID, userID, triggerType, source, parentExecutionID, dispatchID, parameters, nil)
 }
 
 func (s *TaskService) startTaskWithContext(
@@ -798,6 +800,7 @@ func (s *TaskService) startTaskWithContext(
 	id, tenantID, userID uint,
 	triggerType, source string,
 	parentExecutionID *string,
+	dispatchID string,
 	parameters map[string]interface{},
 	review *models.RunApproval,
 ) (*models.TaskExecution, error) {
@@ -861,6 +864,11 @@ func (s *TaskService) startTaskWithContext(
 		(source != commonExecution.ModuleOrchestrator || parentExecutionID == nil || strings.TrimSpace(*parentExecutionID) == "") {
 		return nil, fmt.Errorf("%w: target overrides require an Orchestrator parent execution", ErrInvalidTaskConfig)
 	}
+	if parentExecutionID != nil || source == commonExecution.ModuleOrchestrator || dispatchID != "" {
+		if parentExecutionID == nil || source != commonExecution.ModuleOrchestrator || !commonExecution.ValidDispatchID(dispatchID) || boundary != commonExecution.ExecutionBoundaryBounded {
+			return nil, commonAPI.ErrForbidden
+		}
+	}
 	executionConfig := task.Config
 	if hasTargetOverride {
 		executionConfig, err = resolveTargetOverrideExecutionConfig(task.Config, task.BatchSize, targetOverride)
@@ -897,7 +905,7 @@ func (s *TaskService) startTaskWithContext(
 	}
 	if hasTargetOverride {
 		executionRecord.MaxAttempts = 1
-		executionRecord.Metadata = commonModels.JSONMap{"execution_inputs": commonModels.JSONMap{"target_locator": targetOverride}}
+		executionRecord.Metadata = commonModels.JSONMap{"execution_inputs": map[string]any{"target_locator": targetOverride}}
 	}
 	if boundary == planner.RuntimeBoundaryContinuous {
 		if task.Schedule != "" || task.Enabled {
@@ -956,12 +964,27 @@ func (s *TaskService) startTaskWithContext(
 		return s.executionService.convertToTransferExecution(executionRecord), nil
 	}
 	var reviewGuard func(*gorm.DB, *models.TransferTask) error
-	if review != nil {
+	if parentExecutionID != nil {
+		if executionRecord.Metadata == nil {
+			executionRecord.Metadata = commonModels.JSONMap{}
+		}
+		executionRecord.Metadata["dispatch_id"] = dispatchID
+		// Freeze only the definition that was validated and resolved above.
+		reviewGuard = func(_ *gorm.DB, locked *models.TransferTask) error {
+			if locked.TaskType != task.TaskType || locked.BatchSize != task.BatchSize || !reflect.DeepEqual(locked.Config, task.Config) {
+				return commonAPI.ErrForbidden
+			}
+			return nil
+		}
+	} else if review != nil {
 		reviewGuard = consumeRunApproval(review, executionRecord.ExecutionID)
 	}
 	_, _, err = s.taskRepo.ClaimExecutionWithReview(ctx, id, tenantID, executionRecord, incrementalSourceIdentity(task), reviewGuard)
 	if err != nil {
 		if errors.Is(err, repository.ErrTaskAlreadyRunning) {
+			if dispatchID != "" {
+				return nil, commonAPI.ErrForbidden
+			}
 			return nil, fmt.Errorf("task is already running")
 		}
 		return nil, fmt.Errorf("claim task execution: %w", err)

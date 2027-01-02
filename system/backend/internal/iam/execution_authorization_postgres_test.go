@@ -10,6 +10,7 @@ import (
 
 	commonapi "github.com/addp/common/api"
 	commonExecution "github.com/addp/common/execution"
+	"github.com/addp/common/execution/executiontest"
 	"github.com/addp/system/internal/migration"
 	"github.com/addp/system/internal/testsupport"
 	"github.com/google/uuid"
@@ -49,6 +50,9 @@ func TestExecutionAuthorizationServiceAgainstPostgres(t *testing.T) {
             source text NOT NULL DEFAULT 'develop',
             execution_boundary text NOT NULL DEFAULT 'bounded',
             execution_config jsonb,
+ metadata jsonb,
+ current_step text,
+ source_task_id text,
             started_at timestamptz,
 			parent_execution_id uuid,
 			status text NOT NULL,
@@ -227,6 +231,10 @@ func TestExecutionAuthorizationServiceAgainstPostgres(t *testing.T) {
 		issued.ActorPrincipalID, issued.TenantMembershipID, issued.IssuedAuthorizationVersion).Error; err != nil {
 		t.Fatalf("create leased Transfer execution provenance: %v", err)
 	}
+	dispatch, err := executiontest.BindTransferFixture(db, parentExecutionID.String(), transferExecutionID.String(), int(tenant.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
 	transferAudit := consumeAudit
 	transferAudit.PrincipalID = &transferPrincipalID
 	issueTransfer := IssueExecutionAuthorizationFromExecutionInput{
@@ -311,10 +319,50 @@ func TestExecutionAuthorizationServiceAgainstPostgres(t *testing.T) {
 		if err := tx.Exec("UPDATE common.task_executions SET trigger_type='scheduled' WHERE execution_id=?", transferExecutionID).Error; err != nil {
 			t.Fatal(err)
 		}
+		if _, err := repo.GetExecutionAuthorizationProvenance(ctx, parentExecutionID, transferExecutionID, commonExecution.AudienceTransfer, 2, transferLeaseToken); !errors.Is(err, commonapi.ErrNotFound) {
+			t.Fatal("changed trigger without matching dispatch accepted", err)
+		}
+		scheduled := *dispatch
+		scheduled.Trigger = "scheduled"
+		if err := tx.Table("common.task_executions").Where("execution_id=?", parentExecutionID).Update("metadata", executiontest.TransferStep(&scheduled, "dispatching", "")).Error; err != nil {
+			t.Fatal(err)
+		}
 		if _, err := repo.GetExecutionAuthorizationProvenance(ctx, parentExecutionID, transferExecutionID, commonExecution.AudienceTransfer, 2, transferLeaseToken); err != nil {
 			t.Fatal("matching scheduled triggers rejected", err)
 		}
 	})
+	for _, tc := range []struct {
+		name   string
+		id     uuid.UUID
+		fields map[string]any
+	}{
+		{"previous parent attempt", parentExecutionID, map[string]any{"attempt": 2}},
+		{"previous step", parentExecutionID, map[string]any{"current_step": "other"}},
+		{"step terminal", parentExecutionID, map[string]any{"metadata": executiontest.TransferStep(dispatch, "terminal", "")}},
+		{"different receipt", parentExecutionID, map[string]any{"metadata": executiontest.TransferStep(dispatch, "waiting", uuid.NewString())}},
+		{"missing dispatch", parentExecutionID, map[string]any{"metadata": nil}},
+		{"changed task", transferExecutionID, map[string]any{"source_task_id": "43"}},
+		{"changed config", transferExecutionID, map[string]any{"execution_config": `{"target":"other"}`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx := db.Begin()
+			defer tx.Rollback()
+			if err := tx.Table("common.task_executions").Where("execution_id=?", tc.id).Updates(tc.fields).Error; err != nil {
+				t.Fatal(err)
+			}
+			repo := NewRepository(tx)
+			if got, err := repo.GetExecutionAuthorizationProvenance(ctx, parentExecutionID, transferExecutionID, commonExecution.AudienceTransfer, 2, transferLeaseToken); got != nil || !errors.Is(err, commonapi.ErrNotFound) {
+				t.Fatal("invalid dispatch admitted", err)
+			}
+			grant, err := repo.GetExecutionAuthorization(ctx, issuedFromLease.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := repo.ExecutionAuthorizationLeaseCurrent(ctx, grant); ok || err != nil {
+				t.Fatal("stale lease", ok, err)
+			}
+		})
+	}
 	t.Run("missing parent token blocks a live child", func(t *testing.T) {
 		tx := db.Begin()
 		defer tx.Rollback()

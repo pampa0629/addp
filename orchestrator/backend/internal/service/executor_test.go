@@ -352,11 +352,11 @@ func TestExecuteScheduledDevelopWorkflowWithTableWriteUsesTaskProviderPath(t *te
 	// The ordinary task contract above accepts overrides. A production dispatch
 	// must never use them, even if the live provider advertises those fields.
 	step := &models.Step{Provider: "develop", TaskType: "workflow", TaskID: 42, Timeout: 10}
-	_, err = executor.dispatchStep(true, ctx, step, map[string]any{"write_mode": "append"}, time.Now(), "parent-exec", "scheduled", 7)
+	_, err = executor.dispatchStep(true, nil, ctx, step, map[string]any{"write_mode": "append"}, time.Now(), "parent-exec", "scheduled", 7)
 	assert.ErrorIs(t, err, execution.ErrReleaseUnavailable)
 	assert.Equal(t, 1, submissions)
 	executePayload = nil
-	_, err = executor.dispatchStep(true, ctx, step, map[string]any{}, time.Now(), "parent-exec", "scheduled", 7)
+	_, err = executor.dispatchStep(true, nil, ctx, step, map[string]any{}, time.Now(), "parent-exec", "scheduled", 7)
 	assert.NoError(t, err)
 	assert.Equal(t, 2, submissions)
 	assert.Empty(t, executePayload["parameters"])

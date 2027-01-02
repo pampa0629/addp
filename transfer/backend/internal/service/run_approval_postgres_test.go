@@ -7,9 +7,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/engine/plugins/postgresql"
 	execution "github.com/addp/common/execution"
+	"github.com/addp/common/execution/executiontest"
 	"github.com/addp/transfer/internal/models"
 	"github.com/addp/transfer/internal/testpg"
 	"github.com/google/uuid"
@@ -49,6 +52,63 @@ func TestIntegrationPostgresRunApprovalAtomicity(t *testing.T) {
 	}
 	svc, task := seedRunApprovalTask(t, db)
 	checkApprovalConsumption(t, db, svc, task)
+	t.Run("single consumption of a Transfer dispatch", func(t *testing.T) { checkTransferDispatch(t, db) })
+}
+
+func checkTransferDispatch(t *testing.T, db *gorm.DB) {
+	svc, task := seedStoredApprovalTask(t, db)
+	parent := uuid.NewString()
+	t.Cleanup(func() {
+		if err := db.Where("parent_execution_id=? OR execution_id=?", parent, parent).Delete(&execution.TaskExecution{}).Error; err != nil {
+			t.Error(err)
+		}
+		if err := db.Unscoped().Delete(task).Error; err != nil {
+			t.Error(err)
+		}
+	})
+	d, err := execution.NewTransferDispatch(execution.Lease{ExecutionID: parent, TenantID: int(task.TenantID), Attempt: 1}, "manual", "a.b", task.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trigger, principal, member, version := 9, int64(9), int64(19), int64(1)
+	owner, token, until := "worker", uuid.NewString(), time.Now().Add(time.Minute)
+	if err := db.Create(&execution.TaskExecution{
+		TenantID: int(task.TenantID), ExecutionID: parent, Module: "orchestrator", TaskType: "orchestration", Source: "orchestrator",
+		Status: "running", TriggerType: "manual", TriggeredBy: &trigger, ActorPrincipalID: &principal, ActorTenantMembershipID: &member, IssuedAuthorizationVersion: &version,
+		Attempt: 1, LeaseOwner: &owner, LeaseToken: &token, LeaseExpiresAt: &until, CurrentStep: &d.StepID, Metadata: executiontest.TransferStep(d, "dispatching", ""),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	post := func() error {
+		row, err := svc.StartTaskWithExecutionParameters(t.Context(), task.ID, task.TenantID, 0, "manual", "orchestrator", &parent, d.ID, nil)
+		if err == nil && (row == nil || row.ExecutionID != d.ChildID) {
+			return errors.New("wrong child identity")
+		}
+		return err
+	}
+	start := make(chan struct{})
+	out := make(chan error, 2)
+	for range 2 {
+		go func() { <-start; out <- post() }()
+	}
+	close(start)
+	a, b := <-out, <-out
+	if a != nil && b == nil {
+		a, b = b, a
+	}
+	if a != nil || !errors.Is(b, commonapi.ErrForbidden) {
+		t.Fatal("simultaneous dispatch", a, b)
+	}
+	if err := db.Model(task).Update("status", models.TaskStatusIdle).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := post(); !errors.Is(err, commonapi.ErrForbidden) {
+		t.Fatal("late replay", err)
+	}
+	var count int64
+	if err := db.Model(&execution.TaskExecution{}).Where("parent_execution_id=?", parent).Count(&count).Error; err != nil || count != 1 {
+		t.Fatal("child count", count, err)
+	}
 }
 
 func checkApprovalConsumption(t *testing.T, db *gorm.DB, svc *TaskService, task *models.TransferTask) {

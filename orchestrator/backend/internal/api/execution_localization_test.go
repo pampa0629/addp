@@ -71,7 +71,7 @@ func TestExecutionReadProjectionExcludesInternalAndChildResults(t *testing.T) {
 		ExecutionConfig: commonModels.JSONMap{"parameters": "private-config", "schema_version": execution.ProductionSchema, "production": execution.ProductionPlan{Release: execution.ReleaseRef{Module: "orchestrator", TaskType: "orchestration", TaskID: 7, Number: 3, Revision: 2, Digest: "private-digest"}}},
 		ErrorDetails:    commonModels.JSONMap{"code": "orchestrator.execution.child_failed", "message": "private-error", "runtime": "private-runtime"},
 		Metadata: commonModels.JSONMap{"private": "private-metadata", "step_results": map[string]interface{}{
-			"scan":    map[string]interface{}{"status": "failed", "phase": "terminal", "duration": int64(12), "error_code": "orchestrator.execution.child_failed", "error": "private-step", "result": map[string]interface{}{"execution_id": childID, "rows": "private-rows", "outputs": "private-outputs"}},
+			"scan":    map[string]interface{}{"status": "failed", "phase": "terminal", "duration": int64(12), "error_code": "orchestrator.execution.child_failed", "error": "private-step", "transfer_dispatch": map[string]any{"dispatch_id": "private-dispatch", "input_digest": "private-digest"}, "result": map[string]interface{}{"execution_id": childID, "rows": "private-rows", "outputs": "private-outputs"}},
 			"unknown": map[string]interface{}{"status": "failed", "error_code": "unknown.code", "error": "private-unknown", "result": map[string]interface{}{"execution_id": "private-invalid-id"}},
 		}},
 	}
@@ -80,7 +80,7 @@ func TestExecutionReadProjectionExcludesInternalAndChildResults(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, forbidden := range []string{"private-", "execution_authorization_id", "actor_principal_id", "issued_authorization_version", "execution_config"} {
+		for _, forbidden := range []string{"private-", "transfer_dispatch", "execution_authorization_id", "actor_principal_id", "issued_authorization_version", "execution_config"} {
 			if strings.Contains(string(data), forbidden) {
 				t.Fatalf("internal fact leaked (%s): %s", forbidden, data)
 			}

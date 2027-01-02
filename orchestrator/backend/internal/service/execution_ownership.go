@@ -83,6 +83,10 @@ func (s *ExecutionService) updateStepResults(ctx context.Context, lease executio
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		bound := *s
 		bound.db = tx
+		next := results[current]
+		if next.TransferDispatch != nil {
+			bound.db = tx.Clauses(clause.Locking{Strength: "UPDATE"}).Session(&gorm.Session{})
+		}
 		item, err := bound.OwnedExecution(ctx, lease)
 		if err != nil {
 			return err
@@ -90,6 +94,28 @@ func (s *ExecutionService) updateStepResults(ctx context.Context, lease executio
 		plan, err := readExecutionPlan(item.ExecutionConfig)
 		if err != nil {
 			return err
+		}
+		// A concurrent Advance with a stale snapshot must never replace
+		// the registered dispatch, even if both callers hold the same lease.
+		if next.TransferDispatch != nil {
+			saved, err := readStepResults(item.Metadata)
+			if err != nil {
+				return err
+			}
+			previous, exists := saved[current]
+			if next.Phase == "dispatching" {
+				if exists || len(saved)+1 != len(results) {
+					return commonapi.ErrConflict
+				}
+			} else {
+				if previous.Status != "running" || previous.TransferDispatch == nil || *previous.TransferDispatch != *next.TransferDispatch ||
+					item.CurrentStep == nil || *item.CurrentStep != current {
+					return commonapi.ErrConflict
+				}
+				if next.Phase == "waiting" && (previous.Phase != "dispatching" || extractProviderExecutionID(next.Result) != next.TransferDispatch.ChildID) {
+					return commonapi.ErrConflict
+				}
+			}
 		}
 		data, err := freezeStepResults(results)
 		if err != nil {

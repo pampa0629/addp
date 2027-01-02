@@ -73,6 +73,14 @@ Transfer 机器发现的 `/api/v1/transfer/task-provider/tasks` 与用户定义 
 
 `trigger_type` 仅 `manual/scheduled`，parameters 只覆盖本次执行，不写任务定义。Owner 按最新契约拒绝未知字段、类型错误和不支持覆盖。受理返回 `202` 与统一 `execution_id`。
 
+仅 Transfer 普通 `sync` 步骤另须传顶层 `dispatch_id`（非零、小写标准 UUID），例如
+
+```json
+{"trigger_type":"manual","source":"orchestrator","parent_execution_id":"4c075219-d396-469e-b368-c44cba7a1610","dispatch_id":"95703275-ae12-42bd-a9a6-c8c25cd06c80","parameters":{}}
+```
+
+该字段由 Orchestrator 登记，不能放入 `parameters` 或用作授权凭据。受理须匹配[当前派发](编排与调度.md#transfer-普通步骤派发)。缺失或格式错误返回 400，派发不匹配或已受理返回 403。其他 Provider 不增加该字段。
+
 上游输出只能用完整 `{{step_id.outputs.declared.path}}` 绑定。保存和执行均核 Step 存在、非自身、显式 `depends_on`、路径在 `output_schema` 声明且类型兼容。解析保原值，缺结果或路径不存在即失败，不补 null。Query Runtime Provider 使用驱动参数或解析结构绑定，禁止插值、`strings.Replace`、预格式化字面量、动态字段、排序或查询片段。
 
 ### Orchestrator 默认值校验

@@ -68,9 +68,13 @@ func TestInheritOrchestratorActor(t *testing.T) {
 	}
 	t.Run("Transfer lease is checked after the lock without projecting the token", func(t *testing.T) {
 		now := time.Now().UTC().Truncate(time.Microsecond)
+		dispatch, err := commonExecution.NewTransferDispatch(commonExecution.Lease{TenantID: 7, ExecutionID: parentID, Attempt: 1}, "manual", "load", 1, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		tx := db.Begin()
 		defer tx.Rollback()
-		if err := tx.Model(&commonExecution.TaskExecution{}).Where("id=?", parent.ID).Updates(map[string]any{"attempt": 1, "lease_owner": "worker", "lease_expires_at": now.Add(time.Minute)}).Error; err != nil {
+		if err := tx.Model(&commonExecution.TaskExecution{}).Where("id=?", parent.ID).Updates(map[string]any{"current_step": dispatch.StepID, "metadata": executiontest.TransferStep(dispatch, "dispatching", ""), "attempt": 1, "lease_owner": "worker", "lease_expires_at": now.Add(time.Minute)}).Error; err != nil {
 			t.Fatal(err)
 		}
 		for _, tc := range []struct {
@@ -83,7 +87,7 @@ func TestInheritOrchestratorActor(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				observed = false
-				claim := &commonExecution.TaskExecution{TenantID: 7, Module: commonExecution.ModuleTransfer, TaskType: commonExecution.TaskTypeSync, TriggerType: commonExecution.TriggerTypeManual, Source: commonExecution.ModuleOrchestrator, ParentExecutionID: &parentID}
+				claim := &commonExecution.TaskExecution{ExecutionConfig: models.JSONMap{"test": true}, ExecutionBoundary: "bounded", SourceTaskID: commonExecution.NewSourceTaskIDFromUint(1), Metadata: models.JSONMap{"dispatch_id": dispatch.ID}, TenantID: 7, Module: commonExecution.ModuleTransfer, TaskType: commonExecution.TaskTypeSync, TriggerType: commonExecution.TriggerTypeManual, Source: commonExecution.ModuleOrchestrator, ParentExecutionID: &parentID}
 				err := commonExecution.InheritOrchestratorActor(tx.Session(&gorm.Session{NowFunc: func() time.Time { return tc.at }}), claim)
 				if !observed {
 					t.Fatal("parent projection missing")
@@ -158,5 +162,60 @@ func TestNormalizeOrchestratorChildContext(t *testing.T) {
 		if _, err := commonExecution.NormalizeOrchestratorChildContext(testCase.source, testCase.parent); err == nil {
 			t.Fatalf("source=%q parent=%q unexpectedly accepted", testCase.source, testCase.parent)
 		}
+	}
+}
+
+func TestTransferDispatchRequiresCurrentUnconsumedStep(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := executiontest.EnsureSQLiteStore(db); err != nil {
+		t.Fatal(err)
+	}
+	parentID := "11111111-1111-4111-8111-111111111111"
+	step := "A.导出"
+	d, err := commonExecution.NewTransferDispatch(commonExecution.Lease{TenantID: 7, ExecutionID: parentID, Attempt: 1}, "manual", step, 42, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	by, actor, member, version := 7, int64(7), int64(9), int64(1)
+	owner, token, expires := "orch", "00000000-0000-4000-8000-000000000001", time.Now().Add(time.Minute)
+	if err := db.Create(&commonExecution.TaskExecution{
+		TenantID: 7, ExecutionID: parentID, Module: "orchestrator", TaskType: "orchestration", Source: "orchestrator",
+		Attempt: 1, TriggerType: "manual", ExecutionBoundary: "bounded", Status: "running", LeaseToken: &token, LeaseOwner: &owner, LeaseExpiresAt: &expires,
+		ActorPrincipalID: &actor, ActorTenantMembershipID: &member, IssuedAuthorizationVersion: &version, TriggeredBy: &by,
+		CurrentStep: &step, Metadata: executiontest.TransferStep(d, "dispatching", ""),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		tenant  int
+		task    uint
+		changes map[string]any
+	}{
+		{"wrong tenant", 8, 42, nil},
+		{"wrong task", 7, 43, nil},
+		{"next step", 7, 42, map[string]any{"current_step": "B"}},
+		{"old attempt", 7, 42, map[string]any{"attempt": 2}},
+		{"already waiting", 7, 42, map[string]any{"metadata": executiontest.TransferStep(d, "waiting", d.ChildID)}},
+		{"no dispatch", 7, 42, map[string]any{"metadata": nil}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx := db.Begin()
+			defer tx.Rollback()
+			if tc.changes != nil {
+				if err := tx.Model(&commonExecution.TaskExecution{}).Where("execution_id=?", parentID).Updates(tc.changes).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			claim := &commonExecution.TaskExecution{ExecutionConfig: models.JSONMap{"test": true}, ExecutionBoundary: "bounded",
+				SourceTaskID: commonExecution.NewSourceTaskIDFromUint(tc.task), Metadata: models.JSONMap{"dispatch_id": d.ID},
+				TenantID: tc.tenant, Module: "transfer", TaskType: "sync", TriggerType: "manual", Source: "orchestrator", ParentExecutionID: &parentID}
+			if err := commonExecution.InheritOrchestratorActor(tx, claim); !errors.Is(err, commonapi.ErrForbidden) || claim.ActorPrincipalID != nil {
+				t.Fatal("invalid dispatch inherited actor", err)
+			}
+		})
 	}
 }

@@ -40,9 +40,9 @@ func NewExecutor(
 
 // submitTaskProviderStep 通过 TaskProvider API 执行步骤（模式二：任务引用）
 func (e *Executor) submitTaskProviderStep(ctx context.Context, step *models.Step, resolvedParams map[string]interface{}, start time.Time, parentExecutionID string, triggerType string, tenantID int) (models.StepResult, error) {
-	return e.dispatchStep(false, ctx, step, resolvedParams, start, parentExecutionID, triggerType, tenantID)
+	return e.dispatchStep(false, nil, ctx, step, resolvedParams, start, parentExecutionID, triggerType, tenantID)
 }
-func (e *Executor) dispatchStep(pinned bool, ctx context.Context, step *models.Step, resolvedParams map[string]interface{}, start time.Time, parentExecutionID string, triggerType string, tenantID int) (models.StepResult, error) {
+func (e *Executor) dispatchStep(pinned bool, dispatch *commonExecution.TransferDispatch, ctx context.Context, step *models.Step, resolvedParams map[string]interface{}, start time.Time, parentExecutionID string, triggerType string, tenantID int) (models.StepResult, error) {
 	result := models.StepResult{StartedAt: start, Status: "running", Phase: "dispatching", ErrorCode: "orchestrator.execution.contract_invalid"}
 
 	// 1. 从 System 模块控制面动态解析 TaskProvider 声明和当前 Backend
@@ -104,6 +104,13 @@ func (e *Executor) dispatchStep(pinned bool, ctx context.Context, step *models.S
 		"source":              commonExecution.ModuleOrchestrator,
 		"parent_execution_id": parentExecutionID,
 		"parameters":          resolvedParams,
+	}
+	if step.Provider == commonExecution.ModuleTransfer && step.TaskType == commonExecution.TaskTypeSync {
+		if dispatch == nil {
+			return result, fmt.Errorf("missing Transfer dispatch")
+		}
+		reqBody["dispatch_id"] = dispatch.ID
+		result.TransferDispatch = dispatch
 	}
 	bodyJSON, err := json.Marshal(reqBody)
 	if err != nil {
@@ -185,9 +192,9 @@ func (e *Executor) dispatchStep(pinned bool, ctx context.Context, step *models.S
 
 	// 5. 提取 execution_id
 	executionID := extractProviderExecutionID(respData)
-	if executionID == "" {
+	if executionID == "" || dispatch != nil && dispatch.ChildID != executionID {
 		result.Status = "failed"
-		result.Error = "下游响应缺少执行身份，提交结果不确定"
+		result.Error = "下游响应缺少执行身份或与派发不符，提交结果不确定"
 		result.EndedAt = time.Now()
 		result.Duration = time.Since(start).Milliseconds()
 		return result, fmt.Errorf("%s", result.Error)
