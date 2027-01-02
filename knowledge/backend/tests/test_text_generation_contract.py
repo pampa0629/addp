@@ -41,13 +41,14 @@ class _Database:
         if statement.startswith("SELECT generation FROM pdf_generation") and "index_write_unknown" in statement:
             return _Result(rows=())
         if statement.startswith("INSERT INTO pdf_generation"):
-            *key, generation, digest, source_format, profile, git_blob = params
+            *key, generation, digest, source_format, profile, git_blob, git_link = params
             self.row = {
                 "key": tuple(key),
                 "generation": generation,
                 "digest": digest,
                 "source_format": source_format,
                 "git_blob": git_blob,
+                "git_link": git_link,
                 "profile": profile,
                 "model_version": None,
                 "deployment": None,

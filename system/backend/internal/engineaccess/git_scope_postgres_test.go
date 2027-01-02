@@ -295,6 +295,118 @@ func exerciseGitScopeScan(t *testing.T, db *gorm.DB, svc *Service, command Creat
 		t.Fatal("future file already exists")
 	}
 	preview(before, seed, "")
+	svc.WithIndependentTargetVerifier(independentVerifierFunc(func(c context.Context, tenantID int64, path plugin.EngineCatalogPath) (int64, error) {
+		if tenantID != command.Actor.TenantID || !authorizationfacts.IsGitFileTarget(path) {
+			return 0, commonapi.ErrNotFound
+		}
+		if _, err := gitplugin.NewWithHTTPClient(http.DefaultClient).ResolvePath(c, plugin.ConnectionInfo(engine.ConnectionInfo), path); err != nil {
+			return 0, err
+		}
+		current, err := svc.repository.engine(c, tenantID, command.EngineID, false)
+		if err != nil {
+			return 0, err
+		}
+		return current.Version, nil
+	}))
+	t.Run("library source approval", func(t *testing.T) {
+		e, err := svc.repository.engine(ctx, command.Actor.TenantID, command.EngineID, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scope := KnowledgeGitScope{Revision: uuid.NewString(), LibraryID: 2, InitialGeneration: uuid.NewString(), ItemID: int64(before[seed.StoragePath()]), ItemFingerprint: models.GenerateItemFingerprint(engineID, seed.StoragePath()), SourceFormat: "markdown", ConnectionVersion: e.ConnectionVersion}
+		in := ApproveKnowledgeGitSource{KnowledgeGitScope: scope, ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: "index linked document"}
+		a, id := command.Actor, command.EngineID
+		issue := func(in ApproveKnowledgeGitSource, want error) {
+			t.Helper()
+			row, err := svc.IssueKnowledgeGitSource(ctx, a, id, in)
+			if !errors.Is(err, want) || (err == nil && (row == nil || row.KnowledgeGitScope != in.KnowledgeGitScope || row.BoundaryHash == "")) {
+				t.Fatalf("issue got %v, want %v", err, want)
+			}
+		}
+		bad := in
+		bad.ExpiryMode = ""
+		issue(bad, commonapi.ErrBadRequest)
+		bad = in
+		bad.ItemID++
+		issue(bad, ErrAuthorizationBoundaryChanged)
+		bad = in
+		bad.ConnectionVersion++
+		issue(bad, ErrIndependentGrantEngineChanged)
+		bad = in
+		bad.ItemFingerprint = models.GenerateItemFingerprint(engineID, gitplugin.FilePath(gitplugin.RefPath(engineID, []string{"team"}, "repo", gitplugin.KindTag, "main"), "doc/seed.md").StoragePath())
+		if _, err := svc.IssueKnowledgeGitSource(ctx, a, id, bad); err == nil {
+			t.Fatal("same-named tag inherited branch")
+		}
+		other := a
+		other.TenantID++
+		if _, err := svc.IssueKnowledgeGitSource(ctx, other, id, in); err == nil {
+			t.Fatal("wrong tenant issued permit")
+		}
+		other = a
+		other.PrincipalID = user.PrincipalID
+		other.MembershipID = user.MembershipID
+		other.AuthorizationVersion = user.AuthorizationVersion
+		if _, err := svc.IssueKnowledgeGitSource(ctx, other, id, in); !errors.Is(err, commonapi.ErrForbidden) {
+			t.Fatalf("reader issue %v", err)
+		}
+		check := func(in ApproveKnowledgeGitSource, want error) {
+			t.Helper()
+			scope := in.KnowledgeGitScope
+			scope.ConnectionVersion = 0
+			if err := svc.CheckKnowledgeGitSource(ctx, a.TenantID, id, scope); !errors.Is(err, want) {
+				t.Fatalf("preflight %v want %v", err, want)
+			}
+		}
+		issue(in, nil)
+		check(in, nil)
+		bad = in
+		bad.LibraryID++
+		check(bad, commonapi.ErrForbidden)
+		bad = in
+		bad.InitialGeneration = uuid.NewString()
+		check(bad, commonapi.ErrForbidden)
+		if err := db.Exec("UPDATE system.engines SET version=version+1,connection_version=connection_version+1 WHERE id=?", id).Error; err != nil {
+			t.Fatal(err)
+		}
+		check(in, commonapi.ErrForbidden)
+		if err := db.Exec("UPDATE system.engines SET version=?,connection_version=? WHERE id=?", e.Version, e.ConnectionVersion, id).Error; err != nil {
+			t.Fatal(err)
+		}
+		check(in, nil)
+		preview(before, seed, "")
+		issue(in, ErrIndependentGrantConflict)
+		if _, err := svc.KnowledgeGitSource(ctx, other, id, in.Revision); !errors.Is(err, commonapi.ErrForbidden) {
+			t.Fatalf("reader inspection %v", err)
+		}
+		if err := svc.RevokeKnowledgeGitSource(ctx, other, id, in.Revision, "not allowed"); !errors.Is(err, commonapi.ErrForbidden) {
+			t.Fatalf("reader revoke %v", err)
+		}
+		for range 2 {
+			if err := svc.RevokeKnowledgeGitSource(ctx, a, id, in.Revision, "stop"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check(in, commonapi.ErrForbidden)
+		row, err := svc.KnowledgeGitSource(ctx, a, id, in.Revision)
+		if err != nil || row.RevokedAt == nil || row.Reason != in.Reason || *row.RevokeReason != "stop" {
+			t.Fatalf("audit readback %v", err)
+		}
+		issue(in, ErrIndependentGrantConflict)
+		in.Revision = uuid.NewString()
+		in.LibraryID++
+		expiry := time.Now().UTC().Add(time.Second)
+		in.ExpiryMode = shared.SharingExpiryAtTime
+		in.ExpiresAt = &expiry
+		issue(in, nil)
+		check(in, nil)
+		time.Sleep(time.Until(expiry))
+		check(in, commonapi.ErrForbidden)
+		if err := svc.RevokeKnowledgeGitSource(ctx, a, id, in.Revision, "late"); !errors.Is(err, ErrIndependentGrantExpiry) {
+			t.Fatalf("expired source %v", err)
+		}
+		in.Revision = uuid.NewString()
+		issue(in, ErrIndependentGrantExpiry)
+	})
 	command.CatalogPath = gitplugin.DirectoryPath(branch, "doc")
 	command.RequestID = uuid.New()
 	grant, err := svc.CreateIndependentGrant(ctx, command)
@@ -360,19 +472,6 @@ func exerciseGitScopeScan(t *testing.T, db *gorm.DB, svc *Service, command Creat
 	}
 	revoke(grant.RequestID)
 	preview(all, seed, "")
-	svc.WithIndependentTargetVerifier(independentVerifierFunc(func(c context.Context, tenantID int64, path plugin.EngineCatalogPath) (int64, error) {
-		if tenantID != command.Actor.TenantID || all[path.StoragePath()] == 0 {
-			return 0, commonapi.ErrNotFound
-		}
-		if _, err := gitplugin.NewWithHTTPClient(http.DefaultClient).ResolvePath(c, plugin.ConnectionInfo(engine.ConnectionInfo), path); err != nil {
-			return 0, err
-		}
-		current, err := svc.repository.engine(c, tenantID, command.EngineID, false)
-		if err != nil {
-			return 0, err
-		}
-		return current.Version, nil
-	}))
 	for i, ref := range refs {
 		input := command
 		input.RequestID, input.CatalogPath = uuid.New(), ref

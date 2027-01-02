@@ -26,6 +26,9 @@ func TestGitFileAuthorizationFacts(t *testing.T) {
 	if facts.BasisState != authorizationfacts.AuthorizationBasisComplete || facts.Boundary == nil || facts.Boundary.NativeTarget.StringPath() != target.StringPath() {
 		t.Fatalf("facts=%+v", facts)
 	}
+	if facts.Document == nil || facts.Document.ItemID != int64(item.ID) || facts.Document.Format != "markdown" {
+		t.Fatalf("missing Git document identity: %+v", facts.Document)
+	}
 	if _, err := facts.ApprovedBinding(); err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +45,7 @@ func TestGitFileAuthorizationFactsRejectsPhysicalPathOutsideRef(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if facts.BasisState != authorizationfacts.AuthorizationBasisNeedsRefresh {
+	if facts.Document != nil || facts.BasisState != authorizationfacts.AuthorizationBasisNeedsRefresh {
 		t.Fatalf("basis_state=%q, want %q", facts.BasisState, authorizationfacts.AuthorizationBasisNeedsRefresh)
 	}
 }

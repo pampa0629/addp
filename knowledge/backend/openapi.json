@@ -303,6 +303,56 @@
         "title": "Failure",
         "type": "object"
       },
+      "GitPublication": {
+        "properties": {
+          "engine_id": {
+            "title": "Engine Id",
+            "type": "integer"
+          },
+          "initial_generation": {
+            "format": "uuid",
+            "title": "Initial Generation",
+            "type": "string"
+          },
+          "item_fingerprint": {
+            "title": "Item Fingerprint",
+            "type": "string"
+          },
+          "item_id": {
+            "title": "Item Id",
+            "type": "integer"
+          },
+          "library_id": {
+            "title": "Library Id",
+            "type": "integer"
+          },
+          "revision": {
+            "format": "uuid",
+            "title": "Revision",
+            "type": "string"
+          },
+          "source_format": {
+            "enum": [
+              "pdf",
+              "markdown",
+              "text"
+            ],
+            "title": "Source Format",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "library_id",
+          "engine_id",
+          "item_id",
+          "initial_generation",
+          "item_fingerprint",
+          "source_format"
+        ],
+        "title": "GitPublication",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -3643,6 +3693,152 @@
         ]
       }
     },
+    "/api/v1/knowledge/libraries/{library}/engines/{engine}/items/{item}/generations/{generation}/git-publication": {
+      "post": {
+        "description": "仅登记已关联原件的同步范围，需另行批准来源许可。 | Register an existing link for indexing. Separate source approval is required.",
+        "operationId": "publish_git_api_v1_knowledge_libraries__library__engines__engine__items__item__generations__generation__git_publication_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "library",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Library",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "engine",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Engine",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Item",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "generation",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Generation",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitPublication"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "请求参数无效 | Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "请重新登录 | Sign in again"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "无权使用该资源 | Access denied"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "知识服务暂不可用 | Knowledge service unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "发布 Git 索引配置 | Publish a Git indexing configuration",
+        "tags": [
+          "知识库 | Libraries"
+        ],
+        "x-addp-auth-mode": "permission",
+        "x-addp-required-permissions": [
+          "knowledge.library.update"
+        ]
+      }
+    },
     "/api/v1/knowledge/libraries/{library}/engines/{engine}/items/{item}/generations/{generation}/refresh": {
       "post": {
         "description": "使用当前来源替换指定生效版本。 | Replace the specified active version from the current source.",
@@ -3792,6 +3988,428 @@
           }
         ],
         "summary": "刷新指定版本 | Refresh a generation",
+        "tags": [
+          "知识库 | Libraries"
+        ],
+        "x-addp-auth-mode": "permission",
+        "x-addp-required-permissions": [
+          "knowledge.library.update"
+        ]
+      }
+    },
+    "/api/v1/knowledge/libraries/{library}/engines/{engine}/items/{item}/git-publication": {
+      "get": {
+        "description": "仅返回当前关联的配置。 | Return the configuration of the live link only.",
+        "operationId": "current_git_publication_api_v1_knowledge_libraries__library__engines__engine__items__item__git_publication_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "library",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Library",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "engine",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Engine",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Item",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/GitPublication"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Current Git Publication Api V1 Knowledge Libraries  Library  Engines  Engine  Items  Item  Git Publication Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "请求参数无效 | Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "请重新登录 | Sign in again"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "无权使用该资源 | Access denied"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "知识服务暂不可用 | Knowledge service unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "查看当前 Git 索引配置 | Inspect the current Git indexing configuration",
+        "tags": [
+          "知识库 | Libraries"
+        ],
+        "x-addp-auth-mode": "permission",
+        "x-addp-required-permissions": [
+          "knowledge.library.update"
+        ]
+      }
+    },
+    "/api/v1/knowledge/libraries/{library}/engines/{engine}/items/{item}/git-publication/{revision}": {
+      "delete": {
+        "description": "保留审计记录，重新发布需要新许可。 | Retain history. A new publication needs fresh approval.",
+        "operationId": "stop_git_publication_api_v1_knowledge_libraries__library__engines__engine__items__item__git_publication__revision__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "library",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Library",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "engine",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Engine",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Item",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Revision",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "请求参数无效 | Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "请重新登录 | Sign in again"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "无权使用该资源 | Access denied"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "知识服务暂不可用 | Knowledge service unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "停用 Git 索引配置 | Stop a Git indexing configuration",
+        "tags": [
+          "知识库 | Libraries"
+        ],
+        "x-addp-auth-mode": "permission",
+        "x-addp-required-permissions": [
+          "knowledge.library.update"
+        ]
+      }
+    },
+    "/api/v1/knowledge/libraries/{library}/engines/{engine}/items/{item}/git-publication/{revision}/check": {
+      "post": {
+        "description": "检查当前关联和库级许可，不打开原件或创建任务。 | Verify the current link and approval without opening content or starting a job.",
+        "operationId": "check_git_publication_api_v1_knowledge_libraries__library__engines__engine__items__item__git_publication__revision__check_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "library",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Library",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "engine",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Engine",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Item",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Revision",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "请求参数无效 | Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "请重新登录 | Sign in again"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "无权使用该资源 | Access denied"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "检索游标已过期，请重新检索 | Search continuation expired. Start a new search"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "知识服务暂不可用 | Knowledge service unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "检查 Git 来源许可 | Check Git source approval",
         "tags": [
           "知识库 | Libraries"
         ],

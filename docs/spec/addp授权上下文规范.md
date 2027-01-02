@@ -163,6 +163,12 @@ Manager 按同一计划执行并施加 Security；读取历史结果须复核生
 4. **消费。** 仅本租户 `addp-knowledge` 的当前机器身份可调用 `POST /api/v1/system/execution-authorizations/{id}/knowledge-document-accesses`。请求仅含 `execution_id, attempt, lease_token, batch_id, library_id, item_id, source_digest, operation`。按真实 running 执行、首次 attempt、活动租约和绑定引用逐次核对原身份、版本、期限、权限、清单、引擎与当前 Meta、来源规则。通用引擎接口拒绝此用途。核验失败不得继续读取、续租或发布。
 5. **交付。** `check` 不开流，通过返回 204。`read` 和 `verify` 只打开封存项，按在线原件限额读取并比对实际摘要，交付前再次核权和核租约。仅 `read` 返回原件，`verify` 成功返回 204。禁止输出连接、下载链接或缓存允许结果。审计分别记录签发、检查、打开、验证或交付授权，省略原件、凭据、路径和清单。成功审计仅证明该阶段授权成立。Knowledge 在取件、续租和发布前复核库与保护状态，在发布前逐项 verify，失败时不切换可见版本。
 
+### 5.2.7 知识库来源许可
+
+Knowledge 维护者为已关联的单个 Git 文档发布配置，记录发布版本 UUID 和起始索引代次。System 在 `/engines/{id}/access_grants/knowledge-git-sources` 下办理许可。签发、查询和撤销分别要求租户内的 `system.engine_access_grant.create`、`read`、`revoke` 及该引擎的管理范围。办理人明确确认库、发布版本、起始代次、数据项、指纹、连接版本、原因和期限。只接受 `at_time` 或显式 `until_revoked`。System 以 Meta 当前单文件文档事实核定格式和含引用类型的边界。发布版本一次使用，重新发布须重新批准。
+
+许可用于审批和审计，不能直接取件。执行时须以 Knowledge 当前发布记录和有效租约逐项匹配批准范围，重新核对引擎连接版本、原件身份、期限和撤销状态。只允许相应租户的 Knowledge 运行身份按次取件和发布。配置人和签发人只保留为审计事实。个人在线刷新、人工批量任务和读者访问各自核权，均不消费该许可。暂停、解绑后旧发布不得复用。既有个人授权不迁移。
+
 ### 5.3 Notebook 会话授权
 
 Develop 在创建 Session 的同步栈用当前 User Bearer 签发独立短期 Notebook Session Authorization，随即丢弃 Bearer。绑定 Session、Task、Tenant、Principal、Membership、Token Family、授权版本、`develop` audience、操作和期限。不保存连接或引擎白名单，不作委托令牌。

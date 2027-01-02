@@ -281,12 +281,14 @@ func SetupRouter(db *gorm.DB, cfg *config.Config, redisClient *redis.Client, mod
 	)); err != nil {
 		panic(fmt.Errorf("注册引擎授权管理委派路由失败: %w", err))
 	}
-	if err := RegisterEngineAccessGrantRoutes(api, runtime, &EngineAccessGrantHandler{
-		service: engineaccess.NewService(engineaccess.NewRepository(db), hasLiveEngineCatalogCapability).
-			WithAuthorizationFactsReader(metaFacts).
-			WithNodeIdentityReader(metaNodes).
-			WithIndependentTargetVerifier(service.NewIndependentGrantTargetVerifier(engineService)),
-	}); err != nil {
+	grantService := engineaccess.NewService(engineaccess.NewRepository(db), hasLiveEngineCatalogCapability).
+		WithAuthorizationFactsReader(metaFacts).
+		WithNodeIdentityReader(metaNodes).
+		WithIndependentTargetVerifier(service.NewIndependentGrantTargetVerifier(engineService))
+	if err := registerKnowledgeGitRoutes(api, runtime, grantService); err != nil {
+		panic(fmt.Errorf("register knowledge Git source routes: %w", err))
+	}
+	if err := RegisterEngineAccessGrantRoutes(api, runtime, &EngineAccessGrantHandler{service: grantService}); err != nil {
 		panic(fmt.Errorf("register engine grant routes: %w", err))
 	}
 	if err := RegisterIAMRoutes(api, runtime, redisClient); err != nil {
