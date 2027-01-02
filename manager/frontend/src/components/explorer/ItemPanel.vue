@@ -107,6 +107,10 @@
       >
         {{ t('manager.explorer.attributesTab') }}
       </button>
+      <button v-if="gitFile" class="item-tab-button" :class="{ active: activeTab === 'history' }"
+        type="button" role="tab" :aria-selected="activeTab === 'history'" @click="selectTab('history')">
+        {{ t('manager.explorer.history.title') }}
+      </button>
       <button
         v-if="selectedItemId"
         class="item-tab-button"
@@ -121,6 +125,7 @@
     </div>
 
     <div class="item-tab-content">
+      <GitHistoryPanel v-if="gitFile && activeTab === 'history'" :key="gitFile" :locator="gitFile" />
       <div v-show="activeTab === 'preview'" class="preview-tab-pane">
         <PreviewPanel
           :selected-node="selectedNode"
@@ -373,6 +378,7 @@ import { IcebergTableStructure, ProtectionAccessRequestDialog } from '@addp/comm
 import { hasAccessGrantSynchronized, isAccessGrantSynchronized, isAccessGrantSynchronizing } from '@/utils/plaintextAccess'
 import { createLineageApi, normalizeLineageGraph } from '@addp/common-frontend/graph/lineageApi.js'
 
+const GitHistoryPanel = defineAsyncComponent(() => import('./GitHistoryPanel.vue'))
 const LineageViewer = defineAsyncComponent(() => import('@addp/common-frontend/graph/LineageViewer.vue'))
 
 const DataProfilePanel = defineAsyncComponent(() => import('@/components/explorer/DataProfilePanel.vue'))
@@ -450,6 +456,14 @@ const selectedItemId = computed(() => {
     return 0
   }
 })
+const gitFile = computed(() => {
+  const node = props.selectedNode
+  return (node?.engineType || node?.engine_type) === 'git' && selectedItemId.value ? node.locator || node.id : ''
+})
+watch([gitFile, () => props.activeTab, () => props.selectedNode], ([file, tab, node]) => {
+  if (tab === 'history' && node && !file && (node.engineType || node.engine_type)) emit('tab-change', 'preview')
+}, { immediate: true, flush: 'post' })
+
 
 const loadLineage = async () => {
   const itemId = selectedItemId.value

@@ -7,6 +7,7 @@
       class="markdown-body"
       :text="parsedContent.html"
       :image-resolver="resolveMarkdownImage"
+      :resolved-images-only="!!readImage"
       breaks
     />
     <p v-else class="markdown-body markdown-empty">{{ t('common.markdown.empty') }}</p>
@@ -21,7 +22,7 @@ import MarkdownContent from '../MarkdownContent.vue'
 import mermaid from 'mermaid'
 import { getAccessToken } from '../../auth/authSession.js'
 import { getResourceItemByCatalogPath } from '../../api/resourceCapability.js'
-import { buildMarkdownImageURL, resolveMarkdownImageTarget } from '../../utils/markdownImageResolver.mjs'
+import { buildMarkdownImageLocator, buildMarkdownImageURL, resolveMarkdownImageTarget } from '../../utils/markdownImageResolver.mjs'
 
 const props = defineProps({
   data: {
@@ -32,6 +33,7 @@ const props = defineProps({
     type: Boolean,
     default: false
   },
+  readImage: { type: Function, default: null },
   sourceLocator: { type: String, default: '' },
   sourceEngineType: { type: String, default: '' }
 })
@@ -53,6 +55,10 @@ const resolveMarkdownImage = async (reference) => {
     engine_id: target.engineId,
     catalog_path: target.catalogPath
   })
+  if (props.readImage) {
+    const locator = buildMarkdownImageLocator(target, item)
+    return locator ? props.readImage(locator) : null
+  }
   const url = buildMarkdownImageURL(target, item)
   if (!url) return null
   const token = getAccessToken()

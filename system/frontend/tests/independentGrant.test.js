@@ -217,3 +217,15 @@ describe('table permissions', () => {
     expect(tableGrantActions(engine_type,{...exact,metadata_only:true},['structure','write'])).toEqual([])
   })
 })
+
+it('limits explicit history to Git reads and defaults to current', () => {
+  const git = { engine_type: 'git', engine_id: '2', node_recursive: true,
+    catalog_path: { ...path, segments: [{ term: 'service', kind: 'service', name: '' },
+      { term: 'namespace', kind: 'namespace', name: 'org' }, { term: 'repository', kind: 'repository', name: 'repo' }] } }
+  const command = (changes, target = git) => JSON.parse(captureIndependentGrant('2', target, { ...form, ...changes }, candidates).payload)
+  expect(command({}).version_scope).toBe('current')
+  expect(command({ versionScope: 'history' }).version_scope).toBe('history')
+  expect(command({ versionScope: 'history', action: 'metadata_read' })).not.toHaveProperty('version_scope')
+  expect(command({ versionScope: 'history' }, requirement)).not.toHaveProperty('version_scope')
+  expect(() => command({ versionScope: 'all' })).toThrow('invalidGrant')
+})

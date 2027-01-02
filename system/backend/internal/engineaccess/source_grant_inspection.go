@@ -24,6 +24,7 @@ type SourceGrantInspection struct {
 }
 
 type SourceGrantInspectionSource struct {
+	VersionScope  string          `json:"version_scope,omitempty"`
 	Action        string          `json:"action"`
 	RequestID     uuid.UUID       `json:"request_id"`
 	ApprovalMode  string          `json:"approval_mode"`
@@ -41,7 +42,7 @@ type SourceGrantInspectionSource struct {
 const inspectionSourceCTE = `, observed_grants AS (SELECT * FROM matched_grants)` + inspectionSourceAggregationCTEs
 
 const inspectionSourceAggregationCTEs = `, sources AS (
- SELECT position, catalog_path, node_recursive, recipient_type, recipient_id, action, count(*) AS grant_count,
+ SELECT position, catalog_path, node_recursive, recipient_type, recipient_id, action, max(version_scope) AS version_scope, count(*) AS grant_count,
  (array_agg(request_id ORDER BY granted_at DESC, request_id DESC))[1] AS request_id,
  max(granted_at) AS granted_at,
  CASE WHEN count(DISTINCT approval_mode) = 1 THEN min(approval_mode) ELSE 'mixed' END AS approval_mode,
@@ -49,12 +50,12 @@ const inspectionSourceAggregationCTEs = `, sources AS (
  CASE WHEN bool_or(expiry_mode = 'until_revoked') THEN NULL ELSE max(expires_at) END AS expires_at
  FROM observed_grants GROUP BY CASE WHEN approval_mode='table_creator' THEN request_id END, position, catalog_path, node_recursive, recipient_type, recipient_id, action
 ), source_sets AS (
- SELECT position, sum(grant_count) AS grant_count, max(granted_at) AS granted_at,
+ SELECT position, max(version_scope) AS version_scope, sum(grant_count) AS grant_count, max(granted_at) AS granted_at,
  CASE WHEN bool_or(expiry_mode = 'until_revoked') THEN 'until_revoked' ELSE 'at_time' END AS expiry_mode,
  CASE WHEN bool_or(expiry_mode = 'until_revoked') THEN NULL ELSE max(expires_at) END AS expires_at,
  CASE WHEN count(DISTINCT approval_mode) = 1 THEN min(approval_mode) ELSE 'mixed' END AS approval_mode,
  jsonb_agg(jsonb_build_object('request_id', request_id, 'approval_mode', approval_mode,
- 'catalog_path', catalog_path, 'node_recursive', node_recursive, 'recipient_type', recipient_type, 'recipient_id', recipient_id::text, 'action', action,
+ 'version_scope', version_scope, 'catalog_path', catalog_path, 'node_recursive', node_recursive, 'recipient_type', recipient_type, 'recipient_id', recipient_id::text, 'action', action,
  'grant_count', grant_count, 'expiry_mode', expiry_mode, 'expires_at', expires_at)
  ORDER BY recipient_type, recipient_id, action) AS sources
  FROM sources GROUP BY position
@@ -89,7 +90,7 @@ const accountGrantRelationsSQL = `WITH account AS MATERIALIZED (
 )` + inspectionSourceAggregationCTEs + `, applicable AS (
  SELECT target.catalog_path,target.node_recursive,target.item_fingerprint,target.action,
  input.principal_id AS recipient_id,'user'::text AS recipient_type,COALESCE(s.grant_count,0) AS grant_count,
- s.granted_at,s.expiry_mode,s.expires_at,s.approval_mode,
+ s.version_scope,s.granted_at,s.expiry_mode,s.expires_at,s.approval_mode,
  jsonb_build_object('account_id',input.principal_id::text,'catalog_path',target.catalog_path,
  'node_recursive',target.node_recursive,'item_fingerprint',target.item_fingerprint,'observed_at',input.observed_at,
  'rule_covered',reason.value='grant','reason',reason.value,'sources',COALESCE(s.sources,'[]'::jsonb)) AS inspection

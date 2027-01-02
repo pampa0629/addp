@@ -30,6 +30,11 @@
                 : t('system.engine.sourceGrants.mixedReadLimit', { count: metadataOnlyCount }) }}
             </p>
           </el-form-item>
+          <el-form-item v-if="engine.engine_type === 'git' && form.action === 'read'" :label="t('system.engine.sourceGrants.versionScope')" required>
+            <el-radio-group v-model="form.versionScope" data-testid="source-grant-version">
+              <el-radio v-for="scope in ['current', 'history']" :key="scope" :value="scope">{{ t('system.engine.sourceGrants.version.' + scope) }}</el-radio>
+            </el-radio-group>
+          </el-form-item>
           <el-form-item :label="t('system.engine.sourceGrants.recipientType')" required>
             <el-select ref="recipientTypeSelect" v-model="form.recipientType" data-testid="source-grant-recipient-type" @change="loadCandidates"><el-option v-for="kind in form.action === 'create' ? ['user'] : ['user','department','project_group']" :key="kind" :value="kind" :label="t(`system.engine.sourceGrants.types.${kind}`)" /></el-select>
           </el-form-item>
@@ -44,7 +49,7 @@
       </el-form>
       <el-table v-if="outcomes.length" :data="outcomes" data-testid="source-grant-outcomes">
         <el-table-column :label="t('system.engine.dataAuthorization.target')"><template #default="{ row }">{{ row.targetLabel }}</template></el-table-column>
-        <el-table-column :label="t('system.engine.sourceGrants.action')"><template #default="{ row }">{{ actionLabel(row.action) }}</template></el-table-column>
+        <el-table-column :label="t('system.engine.sourceGrants.action')"><template #default="{ row }">{{ grantLabel(row) }}</template></el-table-column>
         <el-table-column :label="t('system.engine.sourceGrants.state')"><template #default="{ row }">{{ row.done ? t(row.recovered ? 'system.engine.sourceGrants.historyRecovered' : 'system.engine.sourceGrants.created') : row.terminal ? t('system.engine.sourceGrants.alreadyIssued') : row.error }}</template></el-table-column>
         <el-table-column :label="t('system.engine.sourceGrants.command')" prop="requestID" show-overflow-tooltip />
       </el-table>
@@ -94,7 +99,7 @@
                 <h4>{{ t('system.engine.sourceGrants.source') }}</h4>
                 <el-table :data="target.inspection.sources" :empty-text="t('system.engine.sourceGrants.inspection.noSources')">
                   <el-table-column :label="t('system.engine.dataAuthorization.target')" min-width="180"><template #default="{ row }">{{ approvalPathLabel(row.catalog_path) || engine.name }} · {{ scopeLabel(row) }}</template></el-table-column>
-                  <el-table-column :label="t('system.engine.sourceGrants.action')" min-width="180"><template #default="{ row }">{{ actionLabel(row.action) }}</template></el-table-column>
+                  <el-table-column :label="t('system.engine.sourceGrants.action')" min-width="180"><template #default="{ row }">{{ grantLabel(row) }}</template></el-table-column>
                   <el-table-column :label="t('system.engine.sourceGrants.source')" min-width="220"><template #default="{ row }"><EngineGrantRecipient :type="row.recipient_type" :id="row.recipient_id" v-bind="recipientPresentation(row)" /></template></el-table-column>
                   <!-- Element Plus probes column slots with an empty row and $index -1. -->
                   <el-table-column :label="t('system.engine.dataAuthorization.mode')" min-width="150"><template #default="{ row, $index }"><span v-if="$index >= 0">{{ t(`system.engine.dataAuthorization.modes.${row.approval_mode}`) }}</span></template></el-table-column>
@@ -106,7 +111,7 @@
               </div>
             </template>
           </el-table-column>
-          <el-table-column :label="t('system.engine.sourceGrants.action')" min-width="180"><template #default="{ row }">{{ actionLabel(row.action) }}</template></el-table-column>
+          <el-table-column :label="t('system.engine.sourceGrants.action')" min-width="180"><template #default="{ row }">{{ grantLabel(row) }}</template></el-table-column>
           <el-table-column :label="t('system.engine.dataAuthorization.target')" min-width="180"><template #default="{ row }">{{ approvalPathLabel(row.catalog_path) || engine.name }} · {{ scopeLabel(row) }}</template></el-table-column>
           <el-table-column :label="t('system.engine.sourceGrants.recipient')" min-width="220"><template #default="{ row }"><EngineGrantRecipient :type="row.recipient_type" :id="row.recipient_id" v-bind="recipientPresentation(row)" /></template></el-table-column>
           <el-table-column v-if="accountScope" :label="t('system.engine.sourceGrants.source')" min-width="140"><template #default="{ row }"><el-button data-testid="account-grant-expand" link type="primary" @click="grantTable?.toggleRowExpansion(row)">{{ t('system.engine.sourceGrants.viewSources', { count: row.inspection.sources.length }) }}</el-button></template></el-table-column>
@@ -127,7 +132,7 @@
       <EngineGrantRecipient v-if="revokeRow" :type="revokeRow.recipient_type" :id="revokeRow.recipient_id" v-bind="recipientPresentation(revokeRow)" />
       <el-alert type="warning" :closable="false" :title="t('system.engine.sourceGrants.revokeBoundary')" />
       <el-alert v-if="revokeRow && revokeRow.recipient_type !== 'user'" type="warning" :closable="false" :title="t('system.engine.sourceGrants.revokeOrganizationBoundary')" />
-      <p>{{ actionLabel(revokeRow?.action) }}</p>
+      <p>{{ grantLabel(revokeRow) }}</p>
       <p v-if="remainingSources" data-testid="remaining-write-sources">{{ t('system.engine.sourceGrants.table.remaining', { count: remainingSources }) }}</p>
       <p>{{ t('system.engine.sourceGrants.revokeCount', { count: revokeRow?.grant_count }) }}</p>
       <el-alert v-if="revokeError" type="error" :closable="false" :title="revokeError" />
@@ -164,7 +169,7 @@ const recipientSources = {
   department: { permission: 'iam.department.read', api: iamAPI.departments, id: 'id' },
   project_group: { permission: 'iam.project_group.read', api: iamAPI.projectGroups, id: 'id' }
 }
-const form = reactive({ action: '', recipientType: 'user', recipientID: '', expiryMode: '', expiresAt: null, reason: '' })
+const form = reactive({ versionScope: 'current', action: '', recipientType: 'user', recipientID: '', expiryMode: '', expiresAt: null, reason: '' })
 const canReadCandidates = computed(() => auth.hasPermission(recipientSources[form.recipientType]?.permission))
 const rows = ref([]), total = ref(0), page = ref(1), loading = ref(false), error = ref(''), success = ref('')
 const listMode = computed(() => props.listMode)
@@ -215,6 +220,7 @@ function toggleInspection() {
 const availableActions = computed(() => props.requirements.length && props.requirements.every(row => supportsDirectoryCreate(props.engine.engine_type, row))
   ? ['metadata_read', 'read', 'create'] : ['metadata_read', 'read'])
 watch(() => form.action, action => {
+  form.versionScope = 'current'
   if (action !== 'create') return
   if (form.recipientType !== 'user') {
     form.recipientType = 'user'
@@ -226,6 +232,11 @@ const actionLabel = action => {
   const key = action === 'create' && ['postgresql', 'mysql'].includes(props.engine.engine_type) ? 'createTable' : action
   return ['metadata_read', 'read', 'create', 'createTable', 'insert', 'update', 'delete', 'overwrite', 'alter_schema', 'drop'].includes(key)
     ? t(`system.engine.sourceGrants.actions.${key}`) : '—'
+}
+const grantLabel = row => {
+  const label = actionLabel(row?.action)
+  if (props.engine.engine_type !== 'git' || row?.action !== 'read') return label
+  return label + ' · ' + t('system.engine.sourceGrants.version.' + (row.version_scope || row.versionScope || 'current'))
 }
 const expiryLabel = row => row.expiry_mode === 'until_revoked' ? t('system.engine.sourceGrants.until_revoked') : row.expires_at ? formatTime(row.expires_at) : '—'
 const state = row => row.revocation ? 'revoked' : row.expires_at && new Date(row.expires_at).getTime() <= Date.now() ? 'expired' : 'issued'
@@ -377,7 +388,7 @@ async function create() {
     const tableBatch = captured.some(command => ['drop','insert'].includes(command.action))
     const summary = t(tableBatch ? 'system.engine.sourceGrants.table.confirm' : 'system.engine.sourceGrants.confirmBody', {
       target: [...new Set(captured.map(command => command.targetLabel))].join(' / '), recipient: first.recipientLabel,
-      action: [...new Set(captured.map(command => actionLabel(command.action)))].join(' / '),
+      action: [...new Set(captured.map(grantLabel))].join(' / '),
       expiry: first.expiryMode === 'until_revoked' ? t('system.engine.sourceGrants.until_revoked') : formatTime(first.expiresAt)
     })
     await ElMessageBox.confirm([summary, composition, whole, nodeScopes, drop && t('system.engine.sourceGrants.table.dropWarning')].filter(Boolean).join('\n'),
@@ -393,7 +404,8 @@ async function create() {
       try {
         const result = await enginesAPI.createSourceGrant(props.engine.id, command.payload)
         if (epoch !== generation) return
-        if (result?.request_id !== command.requestID || result.approval_mode !== 'independent' || result.action !== command.action || result.node_recursive !== command.nodeRecursive || !result.granted_at) throw new Error('invalidIssuance')
+        if (result?.request_id !== command.requestID || result.approval_mode !== 'independent' || result.action !== command.action ||
+          (command.versionScope && result.version_scope !== command.versionScope) || result.node_recursive !== command.nodeRecursive || !result.granted_at) throw new Error('invalidIssuance')
         outcome = { ...command, done: true, error: '', recovered: recovering || !!result.revocation }
       } catch (e) {
         if (epoch !== generation) return

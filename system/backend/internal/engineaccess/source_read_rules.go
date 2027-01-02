@@ -102,6 +102,7 @@ func (request sourceReadRequest) encode() ([]engineplugin.EngineCatalogPath, []s
 }
 
 type sourceRuleTarget struct {
+	History                bool                       `json:"history,omitempty"`
 	PreviousGitFingerprint string                     `json:"previous_git_fingerprint,omitempty"`
 	PreviousGitHash        string                     `json:"previous_git_hash,omitempty"`
 	FTPReadable            bool                       `json:"ftp_readable,omitempty"`
@@ -285,7 +286,7 @@ WITH input AS MATERIALIZED (
 // Both actual reads and management inspection consume these exact predicates.
 // The caller supplies input from trusted credential resolution or IAM lookup.
 const sourceReadRuleCTEs = `, targets AS (
- SELECT primary_path.path, target.value->'binding' AS proven_boundary, target.value->>'native_object_format' AS native_object_format, (target.value->>'ftp_readable')::boolean AS ftp_readable, target.ordinality AS position, target.value->>'requested_action' AS requested_action,
+ SELECT (target.value->>'history')::boolean AS history, primary_path.path, target.value->'binding' AS proven_boundary, target.value->>'native_object_format' AS native_object_format, (target.value->>'ftp_readable')::boolean AS ftp_readable, target.ordinality AS position, target.value->>'requested_action' AS requested_action,
        (primary_path.path->>'engine_id')::bigint AS engine_id,
        target.value->'binding'->>'item_fingerprint' AS item_fingerprint, target.value->'binding'->>'boundary_hash' AS boundary_hash,
        target.value->>'whole_read_hash' AS whole_read_hash,
@@ -303,6 +304,7 @@ const sourceReadRuleCTEs = `, targets AS (
   LEAST(g.expires_at, (SELECT membership_expires_at FROM current_source)) AS effective_expires_at
  FROM targets target CROSS JOIN input
  JOIN system.engine_access_grants g ON g.tenant_id=input.tenant_id AND g.engine_id=target.engine_id
+  AND (target.history IS NOT TRUE OR g.version_scope='history')
   AND (target.proven_boundary->'scope'->>'format' IS DISTINCT FROM 'parquet' OR target.requested_action <> 'read')
   AND (NOT target.exact_nfs_read OR target.requested_action <> 'read')
   AND g.node_recursive IS NOT NULL AND system.source_node_covers(g.catalog_path,g.node_recursive,target.path)
@@ -318,6 +320,7 @@ const sourceReadRuleCTEs = `, targets AS (
   LEAST(g.expires_at, (SELECT membership_expires_at FROM current_source)) AS effective_expires_at
  FROM targets target CROSS JOIN input
  JOIN system.engine_access_grants g ON g.tenant_id=input.tenant_id AND g.engine_id=target.engine_id
+  AND (target.history IS NOT TRUE OR g.version_scope='history')
   AND g.node_recursive IS NULL AND ((g.item_fingerprint = target.item_fingerprint
   AND (g.boundary_hash = target.boundary_hash OR
        (target.requested_action='metadata_read' AND g.action='read' AND g.boundary_hash=target.whole_read_hash)))

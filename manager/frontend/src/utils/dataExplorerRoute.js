@@ -1,7 +1,7 @@
 import { resolveCanonicalTabRouteState } from '@common-ui/utils/recoverableRouteState'
 
 export const DATA_EXPLORER_DEFAULT_TAB = 'preview'
-export const DATA_EXPLORER_TABS = new Set(['preview', 'profile', 'attributes', 'lineage'])
+export const DATA_EXPLORER_TABS = new Set(['preview', 'profile', 'attributes', 'lineage', 'history'])
 export const DATA_EXPLORER_PREVIEW_MODES = new Set(['embedded'])
 
 const queryValue = value => {

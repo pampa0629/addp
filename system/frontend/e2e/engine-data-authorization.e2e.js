@@ -96,7 +96,7 @@ async function fixture(page, { allowed = permissions, conflict = false, denied =
     if (path.endsWith('/authorization-nodes/query')) {
       reads.push(request.url())
       const query=request.postDataJSON(), root={version:'catalog.path/v1',engine_id:2,segments:[{term:'server',kind:'server',name:''}]}
-      if (['kafka', 'elasticsearch'].includes(sourceType) || sourceType === 'redis') return reply({parent:{tenant_id:2,target:query.target,exists:true},nodes:[],total:0,page:query.page,page_size:query.page_size})
+      if (['kafka', 'elasticsearch', 'git'].includes(sourceType) || sourceType === 'redis') return reply({parent:{tenant_id:2,target:query.target,exists:true},nodes:[],total:0,page:query.page,page_size:query.page_size})
       if (sourceType === 'iceberg_rest') {
         const depth = query.target.segments.length
         const child = rows[0].ancestors[depth]
@@ -218,7 +218,7 @@ async function fixture(page, { allowed = permissions, conflict = false, denied =
     if (sourceType === 'redis') engine.capabilities.storage.catalog_model = {
       path_version: 'catalog.path/v1', root_term: 'server', levels: [{ term: 'keyspace', role: 'leaf', kinds: ['keyspace'] }]
     }
-    if (['kafka', 'elasticsearch'].includes(sourceType)) Object.assign(engine, {engine_type:sourceType, node_grant_root:minioRootPath})
+    if (['kafka', 'elasticsearch', 'git'].includes(sourceType)) Object.assign(engine, {engine_type:sourceType, node_grant_root:minioRootPath})
     if (sourceType === 'iceberg_rest') {
       Object.assign(engine, { engine_type: sourceType, name: 'Polaris' })
     }
@@ -2228,4 +2228,22 @@ test('NFS service source grants reject a mismatched workspace identity before li
   await expect(panel).toContainText('此数据项没有服务来源授权记录')
   expect(reads).toEqual(['?item_id=49580'])
   expect(writes).toEqual([])
+})
+
+test('Git version scope defaults to current and requires explicit history selection', async ({ page }) => {
+  const { writes } = await fixture(page, { allowed: grantPermissions, sourceType: 'git', identityRows: [] })
+  await page.goto('/engines/2?tab=data-authorization')
+  await openNewAuthorization(page)
+  await resourceOption(page.getByTestId('approval-resource-tree'), '授权验证 PostgreSQL').click()
+  await grantDraft(page)
+  const controls = page.getByTestId('source-grant-version')
+  await expect(controls.getByRole('radio', { name: '仅当前版本' })).toBeChecked()
+  await controls.getByText('当前及历史版本').click()
+  await page.getByTestId('source-grant-confirm').click()
+  const dialog = page.getByRole('dialog').filter({ hasText: '即将授予 Outdoor reader' })
+  await expect(dialog).toContainText('当前及历史版本')
+  await dialog.getByRole('button', { name: '确定', exact: true }).click()
+  await expect.poll(() => writes.length).toBe(1)
+  expect(writes[0].body).toMatchObject({ version_scope: 'history', action: 'read', node_recursive: true, catalog_path: minioRootPath })
+  await expect(page.getByTestId('source-grant-list')).toContainText('当前及历史版本')
 })
