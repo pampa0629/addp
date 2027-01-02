@@ -43,7 +43,7 @@
             {{ t('knowledge.status_' + document.status) }}
           </el-tag>
         </button>
-        <el-button v-if="canEdit" text size="small" :disabled="busy || !!batch || document.status !== 'active'" @click="openDirectoryDialog(document)">
+        <el-button v-if="canEdit && document.generation" text size="small" :disabled="busy || !!batch || document.status !== 'active'" @click="openDirectoryDialog(document)">
           {{ t('knowledge.setDirectory') }}
         </el-button>
       </div>
@@ -106,7 +106,7 @@
       <el-empty v-else :description="t('knowledge.previewEmpty')" />
     </el-dialog>
     <template v-if="selection">
-      <div class="row" v-if="canEdit">
+      <div class="row" v-if="canMaintainSelection">
         <el-button v-if="!generation" :disabled="busy" @click="pending = 'link'">{{ t('knowledge.link') }}</el-button>
         <template v-else>
           <el-button v-if="selection.gitSource" :disabled="busy" @click="toggleGitRefresh">
@@ -151,7 +151,7 @@
       <p>{{ hit.text }}</p>
     </article>
     <el-button v-if="searchCursor" class="more" :loading="busy" @click="loadMoreSearch">{{ t('knowledge.loadMoreSearch') }}</el-button>
-    <el-dialog v-if="pending && canEdit" :model-value="true" :title="t('knowledge.' + pending)"
+    <el-dialog v-if="pending && canMaintainSelection" :model-value="true" :title="t('knowledge.' + pending)"
                width="min(460px, 94vw)" @close="pending = ''">
       {{ t('knowledge.' + pending + 'Warning', { name: selection.display.label }) }}
       <template #footer>
@@ -171,7 +171,7 @@
 </template>
 
 <script setup>
-import { computed, ref, onBeforeUnmount, onMounted, watch } from 'vue'
+import { computed, ref, onBeforeUnmount, onMounted, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { FolderOpened, Search } from '@element-plus/icons-vue'
 import { ResourceTreePicker, createLatestRequestScope, documentCapabilityFacts, isDocumentReadableStorageEngine, getResourceTreeNode } from '@common-ui'
@@ -182,16 +182,14 @@ import { knowledgeSource } from '../api/source'
 import SourceReadRequest from './SourceReadRequest.vue'
 import { parseLocatorSafe } from '../../../../common-frontend/basic/src/types/resourceLocator.js'
 import { documentPath, documentPathFromIds } from '../document'
-import { useAuthStore } from '../store/auth'
 import { invalidatesSearchResults, knowledgeActionMessage, searchErrorMessage } from '../errorMessages'
 import { sourcePreviewError } from '../sourceReadRequest'
 import { buildSearchPayload, mergeSearchHits } from '../searchFilters'
 import { batchLimit, discoverFolderDocuments, selectableDocument, selectableFolder, supportedFormats } from '../folderDocuments'
 
-const props = defineProps({ library: { type: String, required: true } })
+const props = defineProps({ library: { type: String, required: true }, canEdit: Boolean })
 const { t } = useI18n()
-const auth = useAuthStore()
-const canEdit = computed(() => auth.hasPermission('knowledge.library.update'))
+const canEdit = toRef(props, 'canEdit')
 const scope = createLatestRequestScope(), documentsScope = createLatestRequestScope(), previewScope = createLatestRequestScope(), directoryScope = createLatestRequestScope()
 const draft = ref(null), selection = ref(null), picking = ref(false)
 const pickerMode = ref('single'), batch = ref(null)
@@ -202,6 +200,8 @@ const discovering = ref(false), folderNotice = ref('')
 const followGit = ref(false)
 const query = ref(''), message = ref(''), failed = ref(false), busy = ref(false)
 const hits = ref([]), pdfUrl = ref(''), textCitation = ref(''), generation = ref('')
+const canMaintainSelection = computed(() => canEdit.value && !!selection.value &&
+  (!selection.value.listed || !!generation.value))
 const documents = ref([]), documentCursor = ref(null), documentsLoading = ref(false), documentsFailed = ref(false)
 const directoryDialogVisible = ref(false), directoryTarget = ref(null), directoryDraft = ref('')
 const searchFormat = ref(''), searchStatus = ref(''), searchDirectory = ref('')
@@ -310,7 +310,9 @@ function select(rows) {
   if (busy.value || !draft.value || (rows && (!canEdit.value || !rows.length))) return
   scope.invalidate()
   clearDocumentContext()
-  selection.value = rows ? null : draft.value
+  const listed = !rows && documents.value.find(doc => doc.locator === draft.value.identity.locator)
+  if (listed) selectListed(listed)
+  else selection.value = rows ? null : draft.value
   batch.value = rows
   query.value = ''
   picking.value = false
@@ -329,6 +331,7 @@ function selectListed(document) {
   textCitation.value = ''
   selection.value = {
     identity: { locator: document.locator },
+    listed: true,
     gitSource: document.git_source === true && !!document.generation,
     display: { label: document.name, engine_name: t('knowledge.engineNumber', { id: document.engine_id }), path: document.name },
     resource: { format: document.format || 'pdf' }
@@ -491,8 +494,9 @@ async function execute(action, path, work, onSuccess, append = false) {
       searchCursor.value = page?.page?.next_cursor || ''
       if (page?.page?.stale_index) message.value = 'staleIndex'
       else if (!hits.value.length) message.value = 'noHits'
-      // A library query may return another file first, or omit this file entirely.
-      if (selection.value && !generation.value) {
+      // Only a fresh picker selection may use a matching hit. A listed row
+      // with a withheld maintenance version must stay read-only.
+      if (canEdit.value && selection.value && !selection.value.listed && !generation.value) {
         const selected = documentPath(props.library, selection.value.identity.locator)
         const match = pageHits.find(hit => documentPathFromIds(props.library, hit.engine_id, hit.item_id) === selected)
         if (match) generation.value = match.generation
@@ -523,13 +527,13 @@ function toggleGitRefresh() {
 async function confirm() {
   const action = pending.value
   pending.value = ''
-  if (!action || !canEdit.value) return
+  if (!action || !canMaintainSelection.value) return
   followGit.value = action === 'followGit'
   await maintain(action)
 }
 async function maintain(action) {
   const conditional = action === 'followGit'
-  if (conditional && (!selection.value?.gitSource || !generation.value || !canEdit.value)) return false
+  if (!canMaintainSelection.value || (conditional && !selection.value.gitSource)) return false
   const ok = await run(action, (path, options) => {
     const format = selectionFormat(selection.value)
     if (action === 'link') return linkDocument(path, format, options)
@@ -597,6 +601,7 @@ watch([selection, canEdit], () => {
 }, { flush: 'sync' })
 watch(canEdit, allowed => {
   if (!allowed) {
+    directoryDialogVisible.value = false
     batch.value = null
     if (multiple.value || folderMode.value) picking.value = false
   }
