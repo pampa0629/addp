@@ -23,6 +23,12 @@ BEGIN
  IF run IS NULL OR knowledge.claim_git_sync(rev,gen_random_uuid(),'scheduled') IS NOT NULL
  THEN RAISE EXCEPTION 'claim isolation failed'; END IF;
  job:=(run->>'execution_id')::uuid; token:=(run->>'lease_token')::uuid;
+ IF NOT EXISTS(SELECT FROM knowledge.git_sync_history(71,(run->>'library_id')::bigint,710049,9,rev)
+      WHERE execution_id=job::text AND status='running' AND trigger_type='event'
+       AND result IS NULL AND duration_ms IS NULL)
+ OR EXISTS(SELECT FROM knowledge.git_sync_history(72,(run->>'library_id')::bigint,710049,9,rev))
+ OR has_table_privilege('addp_knowledge','common.task_executions','SELECT')
+ THEN RAISE EXCEPTION 'Git execution history escaped its scope'; END IF;
  IF knowledge.step_git_sync(job,token,'published') OR knowledge.step_git_sync(job,gen_random_uuid(),'failed')
  THEN RAISE EXCEPTION 'invalid fence accepted'; END IF;
  BEGIN
@@ -30,6 +36,12 @@ BEGIN
    RAISE EXCEPTION 'private scope exposed';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  PERFORM set_config('probe.job',job::text,true),set_config('probe.token',token::text,true);
+END $$;
+RESET ROLE;
+DO $$
+BEGIN
+ IF has_function_privilege('addp_system_runtime','knowledge.git_sync_history(bigint,bigint,bigint,bigint,uuid)','EXECUTE')
+ THEN RAISE EXCEPTION 'System must not read Knowledge execution history'; END IF;
 END $$;
 SET LOCAL ROLE addp_system_runtime;
 DO $$

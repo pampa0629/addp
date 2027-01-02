@@ -29,6 +29,8 @@ async def install(db):
     await db.execute(sources.read_text().replace("system.", schema + "."))
     ddl = (root / "scripts/infra/install-knowledge-git-sync.sql").read_text()
     routines = ddl[ddl.index("CREATE FUNCTION knowledge.git_sync_scope"):ddl.rindex("DO $$")]
+    history = (root / "scripts/infra/install-knowledge-git-history.sql").read_text()
+    routines += history[history.index("CREATE FUNCTION"):history.index("ALTER FUNCTION")]
     for owner in ("knowledge", "common", "system"):
         routines = routines.replace(owner + ".", schema + ".")
     await db.execute(routines)

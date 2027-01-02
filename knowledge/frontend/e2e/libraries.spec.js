@@ -1399,3 +1399,88 @@ test('saved batch hides cancellation from library viewers with module update per
   await expect(button(dialog, '查看明细')).toBeVisible()
   expect(state.unexpected).toEqual([])
 })
+
+async function openGitDocument(page, membership) {
+  const state = await visit(page, [read, meta, 'knowledge.library.update'], 'zh-cn', 'markdown', membership)
+  state.setLinked(true)
+  state.gitGeneration = textRevision
+  await button(page, '刷新文档').click()
+  await page.getByRole('button', { name: /manual.md/ }).click()
+  await expect(page.getByRole('dialog', { name: 'manual.md' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  return state
+}
+
+test('Git background sync separates publication, approval, worker and scoped history', async ({ page }) => {
+  const state = await openGitDocument(page, '25')
+  const doc = root + '/2/engines/4/items/9'
+  const base = doc + '/git-publication'
+  let publication = null, approval = 403, enabled = false, items = null
+  const mutations = []
+  await page.route('**' + doc + '/**', route => {
+    const { pathname } = new URL(route.request().url())
+    const method = route.request().method()
+    if (pathname === base && method === 'GET') return route.fulfill({ body: JSON.stringify(publication), contentType: 'application/json' })
+    if (pathname === base + '/' + revision + '/check' && method === 'POST') return route.fulfill({ status: approval })
+    if (pathname === base + '/' + revision + '/executions' && method === 'GET') {
+      if (state.stopped) return route.fulfill({ status: 409, json: {} })
+      return route.fulfill({ json: { enabled, items } })
+    }
+    mutations.push(method + ' ' + pathname)
+    if (pathname === doc + '/generations/' + textRevision + '/git-publication' && method === 'POST') {
+      publication = { revision, engine_id: 4, item_id: 9, initial_generation: textRevision, source_format: 'markdown', item_fingerprint: 'a'.repeat(64) }
+      return route.fulfill({ status: 201, json: publication })
+    }
+    if (pathname === base + '/' + revision && method === 'DELETE') {
+      publication = null
+      return route.fulfill({ status: 204 })
+    }
+    return route.fallback()
+  })
+  await button(page, 'Git 后台同步').click()
+  const panel = page.getByRole('dialog', { name: /Git 后台同步/ })
+  await expect(panel).toContainText('尚未发布')
+  await button(panel, '发布配置').click()
+  await button(panel, '取消').click()
+  expect(mutations).toEqual([])
+  await button(panel, '发布配置').click()
+  await button(panel, '确认发布').click()
+  await expect(panel).toContainText(revision)
+  await panel.getByText('来源许可核对信息').click()
+  await expect(panel.getByText(textRevision)).toBeVisible()
+  await expect(panel.getByText('2 / 4 / 9 · markdown')).toBeVisible()
+  await expect(panel).toContainText('核验未通过')
+  await expect(panel).toContainText('未开启')
+  await expect(panel).toContainText('未安装执行记录查询功能')
+  approval = 204
+  enabled = true
+  items = [{ execution_id: secondRevision, started_at: '2027-01-01T00:00:00Z', trigger_type: 'event',
+    duration_ms: 278, status: 'success', result: 'published' }]
+  await button(panel, '刷新状态').click()
+  await expect(panel).toContainText('核验通过')
+  await expect(panel).toContainText('已开启')
+  await expect(panel).toContainText('Meta 扫描')
+  await expect(panel).toContainText('已更新索引')
+  state.stopped = true
+  await button(panel, '刷新状态').click()
+  await expect(panel).toContainText('配置或原件已变化')
+  await expect(panel).not.toContainText('已更新索引')
+  await expect(button(panel, '停用配置')).toHaveCount(0)
+  state.stopped = false
+  approval = 503
+  items = []
+  await button(panel, '刷新状态').click()
+  await expect(panel).toContainText('暂时无法核验')
+  await expect(panel).toContainText('尚无执行记录')
+  await expect(panel).not.toContainText('已更新索引')
+  await button(panel, '停用配置').click()
+  await button(panel, '确认停用').click()
+  await expect(panel).toContainText('尚未发布')
+  expect(mutations).toEqual(['POST ' + doc + '/generations/' + textRevision + '/git-publication', 'DELETE ' + base + '/' + revision])
+  expect(state.unexpected).toEqual([])
+})
+
+test('Git background sync controls stay hidden for viewers', async ({ page }) => {
+  await openGitDocument(page, '24')
+  await expect(button(page, 'Git 后台同步')).toHaveCount(0)
+})

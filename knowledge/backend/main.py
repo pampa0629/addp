@@ -7,6 +7,7 @@ import json
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Literal
@@ -157,7 +158,8 @@ async def lifespan(app):
             app.state.inference = await stack.enter_async_context(InferenceClient(config.system_url, tokens))
         if backend_port is not None:
             await stack.enter_async_context(registered(app, config, tokens, int(backend_port)))
-        if os.getenv("KNOWLEDGE_GIT_SYNC_ENABLED", "").strip().lower() in {"1", "true", "yes"}:
+        app.state.git_sync_enabled = os.getenv("KNOWLEDGE_GIT_SYNC_ENABLED", "").strip().lower() in {"1", "true", "yes"}
+        if app.state.git_sync_enabled:
             await stack.enter_async_context(git_sync_worker(app.state))
         yield
 
@@ -441,6 +443,20 @@ class GitPublication(BaseModel):
     initial_generation: UUID
     item_fingerprint: str
     source_format: Literal["pdf", "markdown", "text"]
+
+
+class GitExecution(BaseModel):
+    execution_id: UUID
+    trigger_type: Literal["scheduled", "event"]
+    status: Literal["running", "success", "failed", "timeout"]
+    result: Literal["published", "unchanged", "failed"] | None
+    started_at: datetime
+    duration_ms: int | None
+
+
+class GitExecutionHistory(BaseModel):
+    enabled: bool
+    items: list[GitExecution] | None
 
 
 class Revision(BaseModel):
@@ -1560,6 +1576,43 @@ async def current_git_publication(library: ID, engine: ID, item: ID, ctx: Curren
     await access.authorize_document(doc, (row[3],))
     return GitPublication(revision=row[0], library_id=library, engine_id=engine, item_id=item,
                           initial_generation=row[1], item_fingerprint=row[2], source_format=row[3])
+
+
+@api.get(
+    source + "/git-publication/{revision}/executions",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE),
+    summary="查看 Git 同步执行记录 | List Git sync executions",
+    description=(
+        "当前实例开关和当前配置最近 20 次执行。未安装查询函数时 items 为 null。 | "
+        "Local worker switch and last 20 runs of the current publication. Null items means the projection is absent."
+    ),
+)
+async def git_executions(
+    library: ID, engine: ID, item: ID, revision: UUID, request: Request, ctx: Current
+) -> GitExecutionHistory:
+    publication = await current_git_publication(library, engine, item, ctx)
+    if publication is None or publication.revision != revision:
+        raise Conflict("publication is not current")
+    db = ctx.access.db
+    history = GitExecutionHistory(enabled=request.app.state.git_sync_enabled, items=None)
+    async with db.transaction():
+        user = ctx.access.user
+        await require_library_member(db, user.tenant_id, library, user.tenant_membership_id, True, lock=True)
+        installed, = await (await db.execute(
+            "SELECT to_regprocedure('git_sync_history(bigint,bigint,bigint,bigint,uuid)') IS NOT NULL"
+        )).fetchone()
+        if installed:
+            rows = await (await db.execute(
+                """SELECT execution_id,trigger_type,status,result,started_at,duration_ms
+                   FROM git_sync_history(%s,%s,%s,%s,%s)""",
+                (user.tenant_id, library, engine, item, revision),
+            )).fetchall()
+            history.items = [
+                GitExecution(execution_id=job, trigger_type=trigger, status=status, result=result,
+                             started_at=start, duration_ms=duration)
+                for job, trigger, status, result, start, duration in rows
+            ]
+    return history
 
 
 @api.post(

@@ -206,3 +206,44 @@ test('GIM connects project branches, tower parts and conflicting wire evidence',
   await expect(panel.getByText('杆塔 (1)')).toBeVisible()
   expect(errors).toEqual([])
 })
+
+test('GIM line groups cross-tower wires and returns to the selected span', async ({ page }) => {
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.addInitScript(() => localStorage.setItem('addp-lang', 'zh-cn'))
+  const a = '1000000000000001'
+  const b = '1000000000000002'
+  const parts = { body: [0, 0, 36000, 0, 0, 8000], legs: [0, 0, 8000, 2000, 0, 3000], feet: [2000, 0, 3000, 3000, 0, 0] }
+  const rows = [
+    { id: a, kind: 'tower', label: 'T01', detail: { paths: [[0, 0]], parts, offset_dm: [0, 0, 0] } },
+    { id: b, kind: 'tower', label: 'T02', detail: { paths: [[0, 0]], offset_dm: [2000, 300, 200] } },
+    { id: '1000000000000003', kind: 'wire', label: 'B', detail: { paths: [[0, 0]], type: 'conductor', ends: [a, b], declared: ['T01', 'T01'] } },
+    { id: '1000000000000004', kind: 'wire', detail: { paths: [[0, 0]], type: 'ground', ends: [b, a] } },
+    { id: '1000000000000005', kind: 'wire', detail: { paths: [[0, 0]], type: 'jumper', ends: [a, a] } },
+    { id: '1000000000000006', kind: 'wire', detail: { paths: [[0, 0]], declared: ['T01', 'T02'] } }
+  ]
+  const attributes = [{ key: 'format_info', value: { gim: { node_count: 12, edge_count: 13 } } }]
+  const url = await installBackend(page, 'gim', null, {
+    preview_type: 'model_3d', data: { mode: 'model_3d', preview_kind: 'gim_inventory', item_meta: { attributes }, rows }
+  })
+  await page.goto('/data-explorer?locator=' + encodeURIComponent(url))
+  const panel = page.getByRole('region', { name: '输电线路工程' })
+  await panel.getByText('线路三维', { exact: true }).click()
+  await expect(panel.getByText('已定位 2/2 基杆塔 · 1 档')).toBeVisible()
+  await expect(panel.getByText('跨塔 2 条 · 同塔 1 条 · 未绘制 1 条')).toBeVisible()
+  await expect(panel.locator('.connection')).toHaveCount(1)
+  const model = panel.locator('path.model')
+  const initial = await model.getAttribute('d')
+  await panel.getByText('杆塔放大 3 倍').click()
+  await expect(model).not.toHaveAttribute('d', initial)
+  await panel.locator('svg text').filter({ hasText: 'T02' }).click()
+  await panel.getByRole('button', { name: '详情' }).click()
+  await expect(panel.getByText(/没有匹配的杆塔模板/)).toBeVisible()
+  await panel.getByText(/返回线路三维/).click()
+  await panel.locator('path.hit').click()
+  await panel.getByRole('button', { name: /导线 B/ }).click()
+  await expect(panel.getByText(/原始塔号与模型端点冲突/)).toBeVisible()
+  await panel.getByText(/返回线路三维/).click()
+  await expect(panel.getByRole('button', { name: /地线.*T02 → T01/ })).toBeVisible()
+  expect(errors).toEqual([])
+})

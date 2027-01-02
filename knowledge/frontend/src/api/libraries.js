@@ -28,3 +28,15 @@ export function currentLibraryRole(members, context) {
   if (id == null || !Array.isArray(members)) return
   return members.find(row => String(row.membership) === String(id))?.role
 }
+
+export function publishGitSync(path, generation, options) {
+  return submissions.post(path + '/generations/' + generation + '/git-publication', null, {
+    ...options, timeout: 120000, validateStatus: status => status === 201
+  })
+}
+
+export function stopGitSync(path, revision, options) {
+  return submissions.delete(path + '/git-publication/' + revision, {
+    ...options, validateStatus: status => status === 204
+  })
+}
