@@ -56,6 +56,35 @@ export POSTGRES_PORT
 cd "$work"
 addp_dev_prepare_database system
 pg -c "SELECT version,dirty FROM system.schema_migrations"
+# Reproduce a pre-016 installation only in this gate's disposable container.
+# Revision 4 also shipped briefly with 016 already recorded on fresh installs.
+common_version=$(pg -c 'SELECT version FROM common.startup_schema_revision')
+pg <<'SQL'
+DROP VIEW common.knowledge_task_executions;
+DELETE FROM common.execution_schema_migrations WHERE version='016_knowledge_execution_scope.sql';
+UPDATE common.startup_schema_revision SET version=4;
+INSERT INTO common.task_executions(tenant_id,execution_id,module,source,task_type,trigger_type,status,created_at,updated_at)
+ VALUES (71,'pre-016','transfer','transfer','sync','manual','pending',now(),now());
+SQL
+addp_dev_prepare_database system
+pg <<'SQL'
+DO $check$
+BEGIN
+  IF NOT EXISTS (SELECT FROM common.execution_schema_migrations WHERE version='016_knowledge_execution_scope.sql')
+     OR to_regclass('common.knowledge_task_executions') IS NULL THEN
+    RAISE EXCEPTION 'Common 4 upgrade did not install execution 016';
+  END IF;
+END
+$check$;
+SQL
+[[ "$common_version" -gt 4 && "$(pg -c 'SELECT version FROM common.startup_schema_revision')" == "$common_version" ]]
+pg -c "UPDATE common.startup_schema_revision SET version=4"
+addp_dev_prepare_database system
+[[ "$(pg -c 'SELECT version FROM common.startup_schema_revision')" == "$common_version" ]]
+[[ "$(pg -c "SELECT count(*) FROM common.task_executions WHERE execution_id='pre-016' AND status='pending'")" == 1 ]]
+[[ "$(pg -c "SELECT count(*) FROM common.knowledge_task_executions WHERE execution_id='pre-016'")" == 0 ]]
+pg -c "DELETE FROM common.task_executions WHERE execution_id='pre-016'"
+echo 'Common 4 upgraded with and without preinstalled execution 016; pending peer preserved and isolated.'
 PGOPTIONS='-c default_transaction_read_only=on' addp_dev_prepare_database system
 # Exercise the actual pre-stop binary. A usable parent login must never mask a revoked private login.
 (
