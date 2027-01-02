@@ -259,19 +259,21 @@ func TestTargetOverrideRequiresOrchestratorParent(t *testing.T) {
 		t.Fatalf("StartTaskWithExecutionParameters() error = %v, want Orchestrator parent rejection", err)
 	}
 	parentExecutionID := uuid.NewString()
+	owner, token, until := "orchestrator-worker", uuid.NewString(), time.Now().Add(time.Minute)
 	actorPrincipalID, actorMembershipID, authorizationVersion := int64(91), int64(92), int64(3)
 	if err := db.Create(&commonExecution.TaskExecution{
 		TenantID: 7, ExecutionID: parentExecutionID, Module: commonExecution.ModuleOrchestrator,
 		TaskType: commonExecution.TaskTypeOrchestration, Source: commonExecution.ModuleOrchestrator,
 		Status: commonExecution.ExecutionStatusRunning, ExecutionBoundary: commonExecution.ExecutionBoundaryBounded,
-		TriggerType: commonExecution.TriggerTypeManual,
+		TriggerType: commonExecution.TriggerTypeScheduled,
+		Attempt:     1, LeaseOwner: &owner, LeaseToken: &token, LeaseExpiresAt: &until,
 		TriggeredBy: func() *int { v := int(actorPrincipalID); return &v }(), ActorPrincipalID: &actorPrincipalID, ActorTenantMembershipID: &actorMembershipID,
 		IssuedAuthorizationVersion: &authorizationVersion,
 	}).Error; err != nil {
 		t.Fatalf("create Orchestrator parent execution: %v", err)
 	}
 	execution, err := taskService.StartTaskWithExecutionParameters(
-		context.Background(), task.ID, 7, 9, commonExecution.TriggerTypeManual,
+		context.Background(), task.ID, 7, 9, commonExecution.TriggerTypeScheduled,
 		commonExecution.ModuleOrchestrator, &parentExecutionID,
 		parameters,
 	)
@@ -284,6 +286,9 @@ func TestTargetOverrideRequiresOrchestratorParent(t *testing.T) {
 	var persistedExecution commonExecution.TaskExecution
 	if err := db.Where("execution_id = ?", execution.ExecutionID).First(&persistedExecution).Error; err != nil {
 		t.Fatalf("query managed execution parent: %v", err)
+	}
+	if persistedExecution.TriggerType != commonExecution.TriggerTypeScheduled {
+		t.Fatal("scheduled dispatch lost parent trigger")
 	}
 	if persistedExecution.ParentExecutionID == nil || *persistedExecution.ParentExecutionID != parentExecutionID {
 		t.Fatalf("parent_execution_id = %v, want %s", persistedExecution.ParentExecutionID, parentExecutionID)

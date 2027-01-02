@@ -667,26 +667,51 @@ func TestProviderExecuteTaskUsesStandardExecutionShape(t *testing.T) {
 	router.POST("/tasks/:task_type/:id/execute", NewTaskHandler(taskSvc).ProviderExecuteTask)
 
 	parentExecutionID := "00000000-0000-4000-8000-000000000001"
+	owner, token, deadline := "orchestrator-worker", "00000000-0000-4000-8000-000000000002", time.Now().Add(time.Minute)
 	principalID, membershipID, authorizationVersion := int64(41), int64(51), int64(6)
 	if err := commonExecution.NewTaskExecutionRepository(db).Create(context.Background(), &commonExecution.TaskExecution{
 		TenantID: 7, ExecutionID: parentExecutionID,
 		Module: commonExecution.ModuleOrchestrator, TaskType: commonExecution.TaskTypeOrchestration,
 		Source: commonExecution.ModuleOrchestrator, Status: commonExecution.ExecutionStatusRunning,
 		TriggerType: commonExecution.TriggerTypeManual,
+		Attempt:     1, LeaseOwner: &owner, LeaseToken: &token, LeaseExpiresAt: &deadline,
 		TriggeredBy: func() *int { v := int(principalID); return &v }(), ActorPrincipalID: &principalID, ActorTenantMembershipID: &membershipID,
 		IssuedAuthorizationVersion: &authorizationVersion,
 	}); err != nil {
 		t.Fatalf("create parent execution: %v", err)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/tasks/sync/1/execute", strings.NewReader(`{
-		"trigger_type":"manual",
-		"source":"orchestrator",
-		"parent_execution_id":"`+parentExecutionID+`"
-	}`))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, req)
-
+	post := func(trigger string) *httptest.ResponseRecorder {
+		body := fmt.Sprintf(`{"trigger_type":%q,"source":"orchestrator","parent_execution_id":%q}`, trigger, parentExecutionID)
+		req := httptest.NewRequest(http.MethodPost, "/tasks/sync/1/execute", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+	for _, tc := range []struct {
+		name, trigger string
+		until         time.Time
+	}{
+		{"manual parent cannot dispatch scheduled child", "scheduled", deadline},
+		{"expired running parent", "manual", time.Now().Add(-time.Second)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := db.Model(&commonExecution.TaskExecution{}).Where("execution_id=?", parentExecutionID).Update("lease_expires_at", tc.until).Error; err != nil {
+				t.Fatal(err)
+			}
+			if w := post(tc.trigger); w.Code != http.StatusForbidden {
+				t.Fatalf("invalid dispatch status=%d, want 403", w.Code)
+			}
+			var n int64
+			if err := db.Model(&commonExecution.TaskExecution{}).Where("parent_execution_id=?", parentExecutionID).Count(&n).Error; err != nil || n != 0 {
+				t.Fatalf("unexpected child count=%d err=%v", n, err)
+			}
+		})
+	}
+	if err := db.Model(&commonExecution.TaskExecution{}).Where("execution_id=?", parentExecutionID).Update("lease_expires_at", deadline).Error; err != nil {
+		t.Fatal(err)
+	}
+	w := post("manual")
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("status = %d, want %d, body=%s", w.Code, http.StatusAccepted, w.Body.String())
 	}

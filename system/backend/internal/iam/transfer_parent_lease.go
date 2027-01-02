@@ -29,6 +29,7 @@ func (r *Repository) transferLease(ctx context.Context, id uuid.UUID, attempt in
             child.lease_expires_at, parent.lease_expires_at AS parent_expires_at`).
 		Joins(`JOIN common.task_executions AS parent ON parent.execution_id = child.parent_execution_id
         AND parent.tenant_id = child.tenant_id
+        AND parent.trigger_type = child.trigger_type AND child.trigger_type IN ('manual','scheduled')
         AND parent.actor_principal_id = child.actor_principal_id
         AND parent.actor_tenant_membership_id = child.actor_tenant_membership_id
         AND parent.issued_authorization_version = child.issued_authorization_version`).
