@@ -51,7 +51,7 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 | GET 前缀本身 | 按编号降序返回本人创建和已加入的库。传 `page` 和 `page_size`，默认第 1 页、20 条，上限 100 条。返回 `data`、`total`、`page`、`page_size` 和 `total_pages`，每个库仅含字符串 id 和名称 name。 |
 | POST 前缀本身 | `{"name":"水利资料"}`，返回库编号和名称。记录返回的 id。 |
 | PATCH `/{library}` | `{"name":"水利资料新版"}`，重命名当前知识库。需要库维护权限，不改变成员、目录和文档关联。 |
-| GET `/{library}/documents` | 列出当前库中已关联、非 retired 且同时通过当前 Meta 目录可见性核验的单文档 PDF、TXT 或 Markdown。来源可以是 `object`（RustFS/MinIO）或 `file`（NFS、受控本地文件路径或 Git）。传 `limit`，默认 20、上限 100；可传不透明 `cursor` 续查。返回文档名称、来源定位、引擎与数据项编号、canonical format、索引状态和分页信息。字段 `git_source` 根据 Meta 已核验的目录路径标识 Git 文件。仅实际维护者获得 generation，普通成员不会得到版本编号。此接口不读取原件、索引分块、Meilisearch 或 Inference。 |
+| GET `/{library}/documents` | 列出当前库中已关联、非 retired 且同时通过当前 Meta 目录可见性核验的单文档 PDF、TXT 或 Markdown。来源可以是 `object`（RustFS/MinIO）或 `file`（NFS、受控本地文件路径或 Git）。传 `limit`，默认 20、上限 100；可传不透明 `cursor` 续查。返回文档名称、来源定位、引擎与数据项编号、canonical format、索引状态和分页信息。字段 `git_source` 根据 Meta 已核验的目录路径标识 Git 文件。列表只向同时具备更新权限的库所有者或编辑者返回 generation。查看者即使有模块更新权限也不返回该字段的值。此接口不读取原件、索引分块、Meilisearch 或 Inference。 |
 | PATCH `/{library}/directories/{directory}` | 仅重命名当前知识库内的目录，保留父目录和文档归属。请求体为 `{"name":"新名称"}`，名称沿用目录创建的长度和空白约束。 |
 | PUT、DELETE `/{library}/readers/{membership}` | 加入、移除使用者。使用 System 当前租户成员关系编号。 |
 | POST D | 关联并构建 PDF，返回 generation UUID。保存该值用于刷新和解绑。 |
@@ -66,7 +66,7 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 | DELETE G | 仅撤出该关联的指定版本。清理失败可对同一版本重试。 |
 | DELETE `/{library}/engines/{engine}/items/{item}/text-generations/{generation}` | 撤出 TXT 或 Markdown 版本并清理索引。 |
 
-建库、使用和维护分别需要 `knowledge.library.create`、`knowledge.library.read`、`knowledge.library.update`。建库者当前成员关系是唯一维护者，使用者必须是建库者或显式加入的成员。添加成员还要有 `iam.tenant_membership.read`，且 System 返回同租户有效普通用户。列库需要使用权限，成员移除后不再列出该库。首版无维护权转移。未给既有角色默认授予三项权限。
+建库、使用和维护分别需要 `knowledge.library.create`、`knowledge.library.read`、`knowledge.library.update`。建库者为库所有者。库所有者和编辑者都可凭本人的更新权限维护文档索引，读取原件时各自核权。使用者必须是建库者或显式加入的成员。添加成员还要有 `iam.tenant_membership.read`，且 System 返回同租户有效普通用户。列库需要使用权限，成员移除后不再列出该库。目前不支持库所有权转移。未给既有角色默认授予三项权限。
 
 [RequestAccess](backend/access.py) 通过 System 核验用户及当前权限。目录可见性取决于 `meta.catalog.read` 和各数据项的元数据权限。可见但无原件读取权限时，可以从文档预览申请读取该项。仅选择 Manager 读取适配器时才依赖对应的 Manager 权限。Meta 提供结构、`item_type` 与定位，Manager 的 storage-stream 或 System 的 source-stream 核实当前 System 授权、Security 保护投影和确切主对象或文件。Knowledge 不持有业务存储密钥，不直接读取 Security 内部表。缺少依据或受保护时停止。
 

@@ -22,15 +22,12 @@ class _Result:
 
 
 class _Database:
-    def __init__(self, owner=21):
-        self.owner = owner
+    def __init__(self):
         self.calls = []
 
     async def execute(self, statement, params=()):
         statement = statement.strip()
         self.calls.append((statement, params))
-        if statement.startswith("SELECT owner_membership FROM library"):
-            return _Result((self.owner,))
         if statement.startswith("SELECT g.engine,g.item,generation,g.state,b.directory,d.name"):
             return _Result(rows=((4, 7, uuid4(), "active", None, None),))
         raise AssertionError(statement)
@@ -63,16 +60,14 @@ class _Access:
         self.user = AuthorizationContext(principal_id=11, tenant_id=1, tenant_membership_id=21)
         self.settings = SimpleNamespace(secret="secret", search_key="key", meta_url="https://meta.invalid")
         self._token = "token"
-        self.db = _Database(owner)
+        self.db = _Database()
+        self.owner = owner
         self.protection = SimpleNamespace(enabled=True)
         self.protection_checks = 0
         self.verified_generations = []
 
-    async def library(self, library, write):
-        return None
-
-    async def require_permission(self, permission):
-        return None
+    async def library(self, library, write, *additional):
+        return self.owner == self.user.tenant_membership_id
 
     async def require_protected_generation(self, doc, generation):
         self.protection_checks += 1

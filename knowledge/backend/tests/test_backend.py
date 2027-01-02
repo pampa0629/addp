@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -18,7 +19,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import psycopg
-from access import RequestAccess, authenticate, pdf_target, require_library_member
+from access import RequestAccess, authenticate, pdf_target, require_library_member, visible_meta_items
 from authorization_permissions_generated import PERMISSION_KEYS
 from batch_authorization import BatchLease, access_batch_document, issue_batch_grant
 from batch_snapshot import freeze_batch_config
@@ -1355,9 +1356,10 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                 self.meta_item_requests = 0
 
                 async def revoke(access, *permissions):
-                    await original(access, *permissions)
+                    current = await original(access, *permissions)
                     if "meta.catalog.read" in permissions and self.meta_item_requests:
                         await self.call(1, "DELETE", self.library + "/readers/2", 204)
+                    return current
 
                 with patch.object(RequestAccess, "require_permission", revoke):
                     result = await self.call(2, "GET", url, 403)
@@ -1461,17 +1463,35 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.meta_item_requests, 2)
         self.assertEqual(self.reads, reads)
 
+    async def test_document_list_hides_generation_when_editor_downgraded_during_final_meta_check(self):
+        await self.call(1, "POST", self.path, 201)
+        await self.call(1, "PUT", self.library + "/members/2", 204, json={"role": "editor"})
+        self.meta_item_requests = 0
+        reads = self.reads
+
+        async def downgrade(meta, items):
+            rows = await visible_meta_items(meta, items)
+            if self.meta_item_requests == 2:
+                await self.call(1, "PUT", self.library + "/members/2", 204, json={"role": "viewer"})
+            return rows
+
+        with patch("main.visible_meta_items", downgrade):
+            response = await self.call(2, "GET", self.library + "/documents", 200)
+        self.assertEqual(self.meta_item_requests, 2)
+        self.assertIsNone(response.json()["data"][0]["generation"])
+        self.assertEqual(self.reads, reads)
+
     async def test_document_list_rechecks_library_membership_before_delivery(self):
         await self.call(1, "POST", self.path, 201)
         original = RequestAccess.library
         calls = 0
 
-        async def revoke_before_delivery(access, library, write):
+        async def revoke_before_delivery(access, library, write, *additional):
             nonlocal calls
             calls += 1
             if calls >= 2:
                 raise PermissionError("library membership revoked")
-            return await original(access, library, write)
+            return await original(access, library, write, *additional)
 
         with patch.object(RequestAccess, "library", new=revoke_before_delivery):
             await self.call(1, "GET", self.library + "/documents?limit=1", 403)
@@ -1671,7 +1691,8 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.allowed.remove(2)
         await self.call(2, "GET", generation + "/citations/0", 403)
 
-    async def test_git_search_and_citation_recheck_version_and_current_grant(self):
+    @contextmanager
+    def git_readme(self):
         metadata = markdown_file_item()
         metadata.update(name="README.md", full_name=GIT_PATH)
         metadata["attributes"]["storage"] = {"catalog_path": {
@@ -1706,6 +1727,36 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             git("config", "user.name", "Knowledge Test")
             git("config", "user.email", "test@example.invalid")
             commit(b"# Markdown old")
+            yield commit
+
+    async def test_git_editor_refresh_survives_original_maintainer_permission_loss(self):
+        with self.git_readme() as commit:
+            path = self.library + "/engines/4/items/9"
+            linked = (await self.call(1, "POST", path + "/text-link", 201)).json()
+            await self.call(1, "PUT", self.library + "/members/2", 204, json={"role": "editor"})
+            self.allowed.remove(1)
+            self.permissions[1].clear()
+            commit(b"# Markdown updated")
+            reads = self.reads
+            documents = self.library + "/documents"
+            row = (await self.call(2, "GET", documents, 200)).json()["data"][0]
+            self.assertEqual(row["generation"], linked["generation"])
+            refresh = path + "/text-generations/" + row["generation"] + "/refresh?if_git_changed=true"
+            await self.call(2, "POST", refresh, 403)
+            self.assertEqual(self.reads, reads)
+            self.allowed.add(2)
+            updated = (await self.call(2, "POST", refresh, 200)).json()
+            self.assertNotEqual(updated, linked)
+            active = path + "/text-generations/" + updated["generation"]
+            citation = active + "/citations/0"
+            self.assertEqual((await self.call(2, "GET", citation, 200)).json()["text"], "# Markdown updated")
+            self.permissions[2].remove("knowledge.library.update")
+            row = (await self.call(2, "GET", documents, 200)).json()["data"][0]
+            self.assertIsNone(row["generation"])
+            await self.call(2, "POST", active + "/refresh", 403)
+
+    async def test_git_search_and_citation_recheck_version_and_current_grant(self):
+        with self.git_readme() as commit:
             path = self.library + "/engines/4/items/9"
             link = await self.call(1, "POST", path + "/text-link", 201)
             generation = path + "/text-generations/" + link.json()["generation"]

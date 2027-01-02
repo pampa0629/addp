@@ -249,6 +249,7 @@
                 "type": "null"
               }
             ],
+            "description": "仅具备更新权限的库所有者或编辑者可见 | Visible to library owners and editors with update permission",
             "title": "Generation"
           },
           "git_source": {
