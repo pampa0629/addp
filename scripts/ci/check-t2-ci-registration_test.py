@@ -355,20 +355,28 @@ class T2CIRegistrationTest(unittest.TestCase):
         )
         self.assertEqual([], MODULE.validate_registration(self.repository))
 
-    def test_platform_main_coalesces_pending_pushes_without_cancelling_active_run(self) -> None:
-        platform = self.workflow.with_name("platform-ci.yml")
-        original = (SCRIPT.parents[2] / ".github/workflows/platform-ci.yml").read_text()
+    def test_main_coalesces_pending_pushes_without_cancelling_active_run(self) -> None:
         policy = "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
-        self.assertIn(policy, original.split("\njobs:", 1)[0])
-        for before, after in (
-            (policy, "  cancel-in-progress: ${{ github.event_name == 'pull_request' || "
-                     "(github.event_name == 'push' && github.ref == 'refs/heads/main') }}"),
-            ("'platform-ci-main'", "github.run_id"),
-            ("'platform-ci-main'", "'release-t2-main'"),
+        for workflow, group, other in (
+            (self.workflow.with_name("platform-ci.yml"), "'platform-ci-main'", "'release-t2-main'"),
+            (self.workflow, "'release-t2-main'", "'platform-ci-main'"),
         ):
-            with self.subTest(after=after):
-                platform.write_text(original.replace(before, after, 1))
-                self.assertTrue(MODULE.validate_path_selected_scheduling(self.repository))
+            original = (SCRIPT.parents[2] / ".github/workflows" / workflow.name).read_text()
+            header = original.split("\njobs:", 1)[0]
+            self.assertIn(policy, header)
+            self.assertIn(group, header)
+            workflow.write_text(original)
+            self.assertEqual([], MODULE.validate_path_selected_scheduling(self.repository))
+            for before, after in (
+                (policy, "  cancel-in-progress: ${{ github.event_name == 'pull_request' || "
+                         "(github.event_name == 'push' && github.ref == 'refs/heads/main') }}"),
+                (group, "github.run_id"),
+                (group, other),
+            ):
+                with self.subTest(workflow=workflow.name, after=after):
+                    workflow.write_text(original.replace(before, after, 1))
+                    self.assertTrue(MODULE.validate_path_selected_scheduling(self.repository))
+            workflow.write_text(original)
 
     def test_frontend_groups_cannot_supersede_unrelated_runs(self) -> None:
         platform = self.workflow.with_name("platform-ci.yml")
