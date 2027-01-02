@@ -62,7 +62,7 @@
 
 ### 编排、执行与数据同步
 
-- [ADDP 调度与任务编排统一改造专题](plan/ADDP调度与任务编排统一改造专题.md) · [待确认问题](plan/ADDP调度与任务编排统一改造专题.md#十五需要优先讨论确认的问题)
+- [ADDP 调度与任务编排统一改造专题](plan/ADDP调度与任务编排统一改造专题.md) · [待确认问题](plan/ADDP调度与任务编排统一改造专题.md#六待决事项)
 - [ADDP 任务执行管理统一收口专题](plan/ADDP任务执行管理统一收口专题.md) · [剩余工作与共享环境](plan/ADDP任务执行管理统一收口专题.md#六剩余工作与共享环境)
 - [Transfer 后续能力清单](plan/transfer后续能力清单.md)
 - [ADDP 跨网离线表同步设计](plan/跨网离线表同步设计.md)
@@ -207,6 +207,7 @@ Catalog 管编目与责任，专业事实和最终访问裁决归对应 Owner。
 - [Manager 三维模型、点云与高斯泼溅预览说明](../manager/docs/三维模型、点云与高斯泼溅预览说明.md)
 - [Model3D Workflow](../engines/model3d-workflow/README.md)
 - [PointCloud Workflow](../engines/pointcloud-workflow/README.md)
+- [电力 GIM 格式插件接入设计（待评审）](plan/电力GIM格式插件接入设计.md)
 - [三维与点云后续路线](plan/common-format格式完善矩阵.md#三维点云与高斯后续路线)
 
 ## 数据类型与格式主题
@@ -236,7 +237,7 @@ Catalog 管编目与责任，专业事实和最终访问裁决归对应 Owner。
 - [Transfer 任务语义与同步模式](../transfer/docs/transfer-任务语义与同步模式.md)
 - [Transfer 后续能力清单](plan/transfer后续能力清单.md)
 - [ArcGIS SDE 支持设计](plan/ArcGIS%20SDE支持设计.md)
-- [调度与任务编排统一改造专题](plan/ADDP调度与任务编排统一改造专题.md#十五需要优先讨论确认的问题)
+- [调度与任务编排统一改造专题](plan/ADDP调度与任务编排统一改造专题.md#六待决事项)
 - [任务执行管理统一收口专题](plan/ADDP任务执行管理统一收口专题.md#六剩余工作与共享环境)
 
 ## 数据质量主题
