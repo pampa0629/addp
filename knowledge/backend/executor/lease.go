@@ -16,11 +16,11 @@ type Attempt struct {
 // ClaimNext starts an execution, not an individual document. No worker may
 // use its lease for a document until the owner's per-item checks pass.
 func ClaimNext(ctx context.Context, db *gorm.DB, tenant int, worker string, ttl time.Duration) (*Attempt, error) {
-	return claimNext(ctx, db, tenant, worker, ttl, false)
+	return Runner{Worker: worker, LeaseDuration: ttl}.claimNext(ctx, db, tenant)
 }
 
-func claimNext(ctx context.Context, db *gorm.DB, tenant int, worker string, ttl time.Duration, textOnly bool) (*Attempt, error) {
-	if tenant <= 0 || worker == "" || ttl < time.Microsecond {
+func (r Runner) claimNext(ctx context.Context, db *gorm.DB, tenant int) (*Attempt, error) {
+	if tenant <= 0 || r.Worker == "" || r.LeaseDuration < time.Microsecond {
 		return nil, ErrScope
 	}
 	var result *Attempt
@@ -39,7 +39,12 @@ func claimNext(ctx context.Context, db *gorm.DB, tenant int, worker string, ttl 
                 AND (l.owner_membership=task_executions.actor_tenant_membership_id OR EXISTS (
                     SELECT 1 FROM library_member m WHERE m.tenant=b.tenant AND m.library=b.library
                     AND m.membership=task_executions.actor_tenant_membership_id AND m.role='editor')))`, tenant, module)
-		if textOnly {
+		if r.ExecutionID != "" {
+			// Scope the lock itself. A canceled, previously claimed or locked
+			// target must never cause another pending execution to be claimed.
+			eligible = eligible.Where("execution_id=?", r.ExecutionID)
+		}
+		if r.textOnly {
 			// Leave the entire batch for a PDF-capable deployment, including
 			// when only a later document needs the reader.
 			eligible = eligible.Where(`NOT (execution_config->'entries' @> '[{"format":"pdf"}]'::jsonb)`)
@@ -59,17 +64,17 @@ func claimNext(ctx context.Context, db *gorm.DB, tenant int, worker string, ttl 
 		if err := lockReady(tx, p, config); err != nil {
 			return err
 		}
-		r := tx.Exec(`UPDATE knowledge_batch SET state='running',updated_at=clock_timestamp()
+		change := tx.Exec(`UPDATE knowledge_batch SET state='running',updated_at=clock_timestamp()
                 WHERE tenant=? AND library=? AND batch=? AND state='planned'`, tenant, p.Library, p.Batch)
-		if r.Error != nil {
-			return r.Error
+		if change.Error != nil {
+			return change.Error
 		}
-		if r.RowsAffected != 1 {
+		if change.RowsAffected != 1 {
 			return ErrScope
 		}
 		_, lease, err := execution.ClaimPending(ctx, executions(tx), *id, execution.ClaimOptions{
 			Module: module, Source: module, TaskType: execution.TaskTypeKnowledgeBatchIndex,
-			WorkerID: worker, LeaseDuration: ttl, RequireAuthorization: true,
+			WorkerID: r.Worker, LeaseDuration: r.LeaseDuration, RequireAuthorization: true,
 		}, job.AuthorizationExpiresAt)
 		if err != nil {
 			return err

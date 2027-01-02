@@ -132,6 +132,20 @@
       "building": "Indexing",
       "skipped": "Skipped"
     },
+    "background": {
+      "action": "Submit for background indexing",
+      "confirm": "Confirm background indexing",
+      "back": "Back to review",
+      "review": "Link {count} documents to the root of library {library}. After you confirm, the system reads the originals, checks permissions and versions, and requests a one-time authorization. Once submitted, indexing continues even if you close this page.",
+      "sending": "Checking originals and permissions. Keep this page open until submission is confirmed.",
+      "submitted": "Batch {batch} was submitted. You can close this page and track indexing in Import batches.",
+      "unknown": "Submission of batch {batch} is unconfirmed. Check Import batches before submitting again.",
+      "rejected": "The background indexing request was rejected. Check the document list and source read permissions.",
+      "sendingItem": "Submitting",
+      "submittedItem": "Submitted",
+      "unknownItem": "Submission unconfirmed",
+      "rejectedItem": "Request rejected"
+    },
     "batchLink": "Link multiple documents",
     "reviewBatch": "Review documents ({count})",
     "batchProgress": "Processed {done} of {total}",

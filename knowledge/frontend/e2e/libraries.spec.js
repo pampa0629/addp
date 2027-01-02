@@ -89,6 +89,9 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf', membersh
         { engine_id: 4, item_id: 8, name: 'design.pdf', locator: secondLocator, status: 'active', generation: secondRevision }
       ] : [], page: { limit: 20, has_more: false, next_cursor: null }, service_version: 'fixture' })
     }
+    if (method === 'GET' && path.endsWith('/background-indexing')) {
+      return reply(state.background || { enabled: false, pdf: false })
+    }
     if (method === 'GET' && path.endsWith('/members')) {
       return reply([{ membership: '23', role: 'owner' }, { membership: '24', role: 'viewer' }, { membership: '25', role: 'editor' }])
     }
@@ -409,6 +412,71 @@ async function reviewDocuments(page, labels) {
   const review = page.getByRole('region', { name: '批量关联' })
   await expect(review).toBeVisible()
   return review
+}
+
+test('background indexing requires a second confirmation and sends only unlinked sources once', async ({ page }) => {
+  const state = await visit(page, [read, meta, 'knowledge.library.update'])
+  state.setLinked(true)
+  await button(page, '刷新文档').click()
+  await expect(page.getByText('manual.pdf', { exact: true })).toBeVisible()
+  state.background = { enabled: true, pdf: false }
+  const review = await reviewDocuments(page, ['manual.pdf', 'manual.md'])
+  await expect(review.getByText('已关联、处理中或重复，已跳过')).toBeVisible()
+  await button(review, '提交后台索引').click()
+  await expect(review).toContainText('将 1 份文档关联到知识库 2 的根目录')
+  await button(review, '返回核对').click()
+  await expect(button(review, '确认关联（1）')).toBeEnabled()
+  await button(review, '提交后台索引').click()
+  expect(state.calls.filter(call => call.startsWith('POST'))).toEqual([])
+  const endpoint = root + '/2/background-indexing'
+  const waiting = Promise.withResolvers()
+  const requests = []
+  await page.route('**' + endpoint, route => {
+    requests.push(route.request().postDataJSON())
+    waiting.resolve(route)
+  })
+  await button(review, '确认提交后台索引').click()
+  const route = await waiting.promise
+  await expect(review).toContainText('正在核对原件和权限')
+  await expect(button(review, '确认提交后台索引')).toHaveCount(0)
+  const batch = requests[0].batch
+  expect(batch).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+  expect(requests).toEqual([{ batch, entries: [{ engine_id: 4, item: 9, relative_path: 'manual.md' }] }])
+  await route.fulfill({ status: 202, json: { batch, execution_id: revision } })
+  await expect(review).toContainText('批次 ' + batch + ' 已提交')
+  await expect(review.getByText('关联成功')).toHaveCount(0)
+  expect(state.previewRefs).toEqual([])
+  expect(state.unexpected).toEqual([])
+})
+
+test('a batch needing a PDF reader stays online when only text background indexing is enabled', async ({ page }) => {
+  const state = await visit(page, [read, meta, 'knowledge.library.update'])
+  state.background = { enabled: true, pdf: false }
+  const review = await reviewDocuments(page, ['manual.md', 'manual.pdf'])
+  await expect.poll(() => state.calls.filter(call => call.endsWith('/background-indexing')).length).toBe(1)
+  await expect(button(review, '提交后台索引')).toHaveCount(0)
+  await expect(button(review, '确认关联（2）')).toBeEnabled()
+  expect(state.unexpected).toEqual([])
+})
+
+for (const status of [202, 401]) {
+  test('background indexing does not replay a mismatched receipt or rejection ' + status, async ({ page }) => {
+    const state = await visit(page, [read, meta, 'knowledge.library.update'])
+    state.background = { enabled: true, pdf: true }
+    const review = await reviewDocuments(page, ['manual.pdf'])
+    await button(review, '提交后台索引').click()
+    let requests = 0
+    await page.route('**' + root + '/2/background-indexing', route => {
+      requests++
+      return route.fulfill({ status, json: { batch: secondRevision, execution_id: revision } })
+    })
+    await button(review, '确认提交后台索引').click()
+    await expect(review).toContainText(status === 401 ? '请求被拒绝' : '请先查看“导入批次”')
+    await expect(button(review, '提交后台索引')).toHaveCount(0)
+    await expect(button(review, '确认关联（1）')).toHaveCount(0)
+    expect(requests).toBe(1)
+    expect(state.unexpected).toEqual([])
+  })
 }
 
 test('batch link confirms exact targets, previews on demand and continues past individual read denials', async ({ page }) => {

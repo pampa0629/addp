@@ -1,10 +1,21 @@
 import { createAPIClient } from '@common-ui'
 import { useAuthStore } from '../store/auth'
 
-export const libraries = createAPIClient(useAuthStore, {
+const libraryAPI = {
   moduleName: 'Knowledge',
   baseURL: '/api/v1/knowledge/libraries'
-})
+}
+
+export const libraries = createAPIClient(useAuthStore, libraryAPI)
+
+// Never replay a one-shot submission after a 401. The user can check the batch first.
+const submissions = createAPIClient(useAuthStore, { ...libraryAPI, enableRefresh: false })
+
+export function submitBackgroundIndex(library, body, options) {
+  return submissions.post('/' + library + '/background-indexing', body, {
+    ...options, timeout: 120000, validateStatus: status => status === 202
+  })
+}
 
 export function linkDocument(path, format, options) {
   if (!['pdf', 'text', 'markdown'].includes(format)) throw new Error('unsupported_document_format')

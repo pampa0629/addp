@@ -1,6 +1,6 @@
 # Knowledge 知识库
 
-公开入库首版处理已由 Meta 扫描的 RustFS/MinIO 对象、NFS 文件和 Git 文件中的 PDF、TXT、Markdown。一个请求处理一个库中的一份文档。原件留在 Business，Knowledge 保存关联、生效版本和分块，Meilisearch 保存派生文本，启用 Inference 后还可保存向量。**分块可能覆盖全文**，数据库、搜索索引、备份和模型输入都需要按来源敏感度管理。Knowledge 复用 Common/Meta 的 canonical format 事实，不从文件名或 MIME 值推断格式。
+公开入库首版处理已由 Meta 扫描的 RustFS/MinIO 对象、NFS 文件和 Git 文件中的 PDF、TXT、Markdown。在线关联每次处理一份文档，另可按部署能力提交后台批次。原件留在 Business，Knowledge 保存关联、生效版本和分块，Meilisearch 保存派生文本，启用 Inference 后还可保存向量。**分块可能覆盖全文**，数据库、搜索索引、备份和模型输入都需要按来源敏感度管理。Knowledge 复用 Common/Meta 的 canonical format 事实，不从文件名或 MIME 值推断格式。
 
 本目录提供独立 FastAPI 应用、[OpenAPI](backend/openapi.json)、[WeKnora 版本与定制记录](weknora/README.md)和[隔离验证](pilot/README.md)。[前端](frontend/)已登记到 Console、开发启动及 Compose 静态镜像。本机开发可按需启动后端并通过 System 注册到 Gateway。支持按关键词检索单份文档和知识库内全部有效文档，不需要模型。TXT 与 Markdown 已开放基于 Meta DataItem 的关联、行号检索和文本引用回看，Knowledge 仍不上传或复制 Business 原件。
 
@@ -50,7 +50,8 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 - 租户内具有使用或创建权限的账号可进入。仅有创建权限时不请求库列表。有使用权限时可分页查看本人创建或已经加入的库。
 - 选库后，先显示已经关联且当前仍通过 Meta 目录可见性核验的文档和索引状态。列表只返回安全定位信息，不读取原件、索引分块、Meilisearch 或 Inference。使用 Meta 目录选择公开来源矩阵中的 `object` 或 `file` 单文档 PDF、TXT、Markdown。知道文档已有索引时可直接检索，命中后按页回看。页面按当前库的所有者或编辑者角色及更新权限显示维护操作。角色无法核实时隐藏维护操作，后端仍对每次请求核权。
 - “从文件夹关联”用于已扫描的业务目录。选择一个目录并点击“核对文件夹文档”后，才递归检查当前账号可见的子目录与文档。最多遍历 100 个目录并选择 100 份支持的文档。超过限制或可见数量无法核对时，整份清单不提交。生成清单不打开原件，预览和确认关联分别检查来源权限。此操作不上传本地文件，也不会在库内自动创建同名目录。
-- 批量关联按清单逐份提交。页面已知的已关联、处理中和重复文档会跳过。点击停止后，当前请求仍可能完成，可在当前页继续尚未提交的文档。只有明确缺少单份原件读取权限时，才可申请读取并在授权后重试该文档。结果不明时先刷新列表核对，关闭页面不会自动续跑。详见[批次规划与执行边界](docs/文件夹批量导入内部规划.md)。
+- 在线批量关联按清单逐份提交。页面已知的已关联、处理中和重复文档会跳过。点击停止后，当前请求仍可能完成，可在当前页继续尚未提交的文档。只有明确缺少单份原件读取权限时，才可申请读取并在授权后重试该文档。结果不明时先刷新列表核对，关闭页面不会自动续跑。详见[批次规划与执行边界](docs/文件夹批量导入内部规划.md)。
+- “提交后台索引”只在执行环境预检通过且待关联清单受支持时显示。核对清单和目标库后，点击“确认提交后台索引”才会读取原件并申请一次执行授权。收到批次号后可以关闭页面，从“导入批次”查看处理结果。若提交结果不明，先按批次号核对，避免再次签发。
 - “导入批次”按需查询最近 20 个已保存批次中当前可见的记录，点击明细查看逐份状态。具备更新权限的库维护者或编辑者可以二次确认取消。取消只影响未开始的项，正在处理和写入结果未核实的项会分别提示。当前页面逐份提交的关联不会出现在该列表中。
 - 刷新或解除关联使用所选文档的版本。版本来自已关联文档列表、关联或刷新结果，仅从目录新选且未在当前列表中的文档可用同库、同引擎、同数据项的检索命中补齐。列表未返回维护版本时，不显示重复关联、刷新、解绑或设置目录入口，引用版本也不会打开这些入口。整库检索不改变当前选择。预览中的读取申请针对预览文档，关联操作被拒后的申请针对所选文档，切换目标后不会沿用其他文件的申请编号。
 - 运行 `make test-knowledge-frontend` 验证页面、权限和构建。浏览器测试使用隔离端口和模拟接口，不读取业务存储，也不验证真实 PDF 的渲染。
@@ -66,6 +67,8 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 | GET 前缀本身 | 按编号降序返回本人创建和已加入的库。传 `page` 和 `page_size`，默认第 1 页、20 条，上限 100 条。返回 `data`、`total`、`page`、`page_size` 和 `total_pages`，每个库仅含字符串 id 和名称 name。 |
 | POST 前缀本身 | `{"name":"水利资料"}`，返回库编号和名称。记录返回的 id。 |
 | PATCH `/{library}` | `{"name":"水利资料新版"}`，重命名当前知识库。需要库维护权限，不改变成员、目录和文档关联。 |
+| GET `/{library}/background-indexing` | 返回 `enabled` 和 `pdf`，不读原件。需要库维护资格、`knowledge.library.update`、`meta.catalog.read` 和 `manager.data_item.read`。 |
+| POST `/{library}/background-indexing` | 权限同上，另逐项核对来源。请求含小写 UUIDv4 `batch` 和 1～100 份 `entries`，每份只传 `engine_id`、`item` 和原始文件名 `relative_path`。202 返回 `batch` 和 `execution_id`。查 `GET /{library}/batches/{batch}` 确认最终结果。 |
 | GET `/{library}/documents` | 列出当前库中已关联、非 retired 且同时通过当前 Meta 目录可见性核验的单文档 PDF、TXT 或 Markdown。来源可以是 `object`（RustFS/MinIO）或 `file`（NFS、受控本地文件路径或 Git）。传 `limit`，默认 20、上限 100；可传不透明 `cursor` 续查。返回文档名称、来源定位、引擎与数据项编号、canonical format、索引状态和分页信息。字段 `git_source` 根据 Meta 已核验的目录路径标识 Git 文件。列表只向同时具备更新权限的库所有者或编辑者返回 generation。查看者即使有模块更新权限也不返回该字段的值。此接口不读取原件、索引分块、Meilisearch 或 Inference。 |
 | PATCH `/{library}/directories/{directory}` | 仅重命名当前知识库内的目录，保留父目录和文档归属。请求体为 `{"name":"新名称"}`，名称沿用目录创建的长度和空白约束。 |
 | PUT、DELETE `/{library}/readers/{membership}` | 加入、移除使用者。使用 System 当前租户成员关系编号。 |
@@ -83,7 +86,7 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 
 建库、使用和维护分别需要 `knowledge.library.create`、`knowledge.library.read`、`knowledge.library.update`。建库者为库所有者。库所有者和编辑者都可凭本人的更新权限维护文档索引，读取原件时各自核权。使用者必须是建库者或显式加入的成员。添加成员还要有 `iam.tenant_membership.read`，且 System 返回同租户有效普通用户。列库需要使用权限，成员移除后不再列出该库。目前不支持库所有权转移。未给既有角色默认授予三项权限。
 
-[RequestAccess](backend/access.py) 通过 System 核验用户及当前权限。目录可见性取决于 `meta.catalog.read` 和各数据项的元数据权限。可见但无原件读取权限时，可以从文档预览申请读取该项。仅选择 Manager 读取适配器时才依赖对应的 Manager 权限。Meta 提供结构、`item_type` 与定位，Manager 的 storage-stream 或 System 的 source-stream 核实当前 System 授权、Security 保护投影和确切主对象或文件。Knowledge 不持有业务存储密钥，不直接读取 Security 内部表。缺少依据或受保护时停止。
+[RequestAccess](backend/access.py) 通过 System 核验用户及当前权限。目录可见性取决于 `meta.catalog.read` 和各数据项的元数据权限。可见但无原件读取权限时，可以从文档预览申请读取该项。后台索引按 System 的执行授权契约核对 `manager.data_item.read`，可通过 System 取件，无需部署 Manager 服务。Meta 提供结构、`item_type` 与定位，Manager 的 storage-stream 或 System 的 source-stream 核实当前 System 授权、Security 保护投影和确切主对象或文件。Knowledge 不持有业务存储密钥，不直接读取 Security 内部表。缺少依据或受保护时停止。
 
 索引版本生效前，Knowledge 在同一数据库事务内重新核对库维护资格，并锁定库及当前成员记录。启用 Security 时还要锁定本地保护投影，核对来源指纹、规则版本、正文快照、状态及有效期。核对失败将回滚版本和保护绑定，按失败版本清理索引。该事务只约束已同步到 Knowledge 的本地状态，不能替代 System 的来源授权或 Security 的同步。
 
@@ -106,6 +109,12 @@ Meilisearch 写入和按版本删除都通过 `customMetadata` 携带已落库�
 5. 未配置 `MANAGER_URL` 或 `KNOWLEDGE_SOURCE_URL` 时可建库、列库、管理成员及解绑，已有索引也不能绕过核验。启用任一受控读取适配器后，PDF 解析仍需配置 `KNOWLEDGE_READER` 和 `KNOWLEDGE_DOCREADER_PORT`，并依[修订记录](weknora/README.md#重建与复验)使用固定版本的 DocReader。仅在受控本机回环地址运行同版本 DocReader，启用 gRPC 认证时配置匹配的 `GRPC_AUTH_TOKEN`。本机调用未启用 TLS。解析子进程仅通过私有 Unix socket 取得本次授权的字节与摘要。
 5. 在 backend 下为 Python 3.12 准备 venv，使用该环境从本目录安装 requirements.txt。ASGI 入口为 `main:app`，须启用 lifespan。接口只供受控内网联调。
 
+### 可选的后台索引
+
+默认关闭。先按[执行隔离要求](../docs/spec/configuration/部署环境与密钥.md#postgresql-的-knowledge-执行隔离)完成同库受限登录部署和验证，并按下文标准迁移入口升级 Knowledge。使用支持批次授权的 System、Meta 和同版 Knowledge，配置受控取件通道、专用服务凭据、索引、保护及 Reader。将同版 `knowledge-admit` 和 `knowledge-run-once` 部署到受信、运行账号不可写的目录，仅给 Knowledge 设置该目录的绝对路径 `KNOWLEDGE_BATCH_EXECUTOR_DIR`。不要把密钥或用户令牌写入命令行。
+
+部署检查和精确任务领取见[单次执行命令](docs/文件夹批量导入内部规划.md#单次执行命令)。未配置目录或预检失败时仍可在线关联。移除配置并换载可关闭新提交，已有批次仍需核对状态。此功能不打开常驻调度、Git 同步或模型推理。
+
 ### 本机开发启动
 
 默认仅启动前端。已获准的本地开发环境可在根 `.env` 设置 `ADDP_DEV_KNOWLEDGE_ENABLED=true`，并提供预置的 `KNOWLEDGE_DSN`、`KNOWLEDGE_SEARCH_KEY` 和独立的 `KNOWLEDGE_SERVICE_CLIENT_SECRET`（32 至 72 字节）。先按上文准备私有库和专用索引。脚本不初始化这两项资源。运行凭据与发布凭据分离，首次启用或轮换运行凭据需由负责联调的会话安排 System 重新加载。
@@ -117,9 +126,9 @@ Meilisearch 写入和按版本删除都通过 `customMetadata` 携带已落库�
 
 ### 通过 System 注册
 
-在开发脚本之外，未设置 `KNOWLEDGE_BACKEND_PORT` 的独立 ASGI 联调不登记实例，`/health/live` 返回构建身份，`/health/ready` 返回 503。未配置模型也无需服务身份。
+在开发脚本之外，未设置 `KNOWLEDGE_BACKEND_PORT` 的独立 ASGI 联调不登记实例，`/health/live` 返回构建身份，`/health/ready` 返回 503。仅在线使用且不启用模型、后台执行或保护时无需服务身份。
 
-在有明确部署授权的环境连接 Gateway 时，先完成 System 的 [Knowledge 身份迁移](../system/docs/IAM数据模型与迁移规范.md#具体迁移约束)，再由部署端使用 `addp-knowledge-publisher` 发布 [knowledge/module-declaration.json](module-declaration.json)。运行进程仅使用 `KNOWLEDGE_SERVICE_CLIENT_SECRET`，不接收发布密钥。将 `SERVICE_HOST` 设为 Gateway 可达的服务主机，`KNOWLEDGE_BACKEND_PORT` 与本进程实际监听端口一致。监听须包含本机回环。未启用混合检索时只请求平台令牌，不请求租户令牌。
+在有明确部署授权的环境连接 Gateway 时，先完成 System 的 [Knowledge 身份迁移](../system/docs/IAM数据模型与迁移规范.md#具体迁移约束)，再由部署端使用 `addp-knowledge-publisher` 发布 [knowledge/module-declaration.json](module-declaration.json)。运行进程仅使用 `KNOWLEDGE_SERVICE_CLIENT_SECRET`，不接收发布密钥。将 `SERVICE_HOST` 设为 Gateway 可达的服务主机，`KNOWLEDGE_BACKEND_PORT` 与本进程实际监听端口一致。监听须包含本机回环。注册使用平台令牌，后台执行等租户操作单独申请租户令牌。
 
 启动注册前用零行查询检查库成员、文档版本、目录绑定、检索分页游标、Git 同步配置和索引投递所需的表与列是否可读。若缺少 `knowledge_index_delivery` 等表，进程会在注册前报错。按下文的 `provision.py --migrate` 升级后再启动，运行进程不会自行建表。HTTP 开始监听后才登记，运行中由公共客户端续租并在退出时注销。就绪响应中的本地状态与 `registration_state` 分开，只有注册成功且 System 存在有效租约、模块已启用时，Gateway 才能发现后端。就绪不证明来源、检索或模型可用。
 

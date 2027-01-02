@@ -1,4 +1,4 @@
-"""One online confirmation on a private executor channel. No public HTTP endpoint."""
+"""Bind an online confirmation over the private executor channel."""
 
 import asyncio
 from contextlib import asynccontextmanager
@@ -10,7 +10,7 @@ from uuid import UUID
 from addp_common.client.system import SystemClient
 from access import RequestAccess
 from batch_authorization import _manifest, _unique, issue_batch_grant
-from batch_snapshot import confirm_sources
+from batch_snapshot import confirm_selection, confirm_sources
 from batch_worker import BatchWorkerConflict
 
 
@@ -60,12 +60,15 @@ async def _helper(executable: Path, dsn: str):
         await process.communicate()
 
 
-async def admit_batch(access: RequestAccess, library: int, batch: UUID, *, executable: Path) -> UUID:
+async def admit_batch(access: RequestAccess, library: int, batch: UUID, *, executable: Path, selections=None, pdf=False) -> UUID:
     """The helper path is a trusted deployment input, never a request parameter."""
     if (not executable.is_absolute() or not executable.is_file()
             or not os.access(executable, os.X_OK) or not access.settings.dsn):
         raise BatchWorkerConflict("missing admission helper configuration")
-    config, record, directories = await confirm_sources(access, library, batch)
+    if selections is None:
+        config, record, directories = await confirm_sources(access, library, batch)
+    else:
+        config, record, directories = await confirm_selection(access, library, batch, selections, pdf=pdf)
     digest, _ = _manifest(config, record)
     facts = await _current_facts(access)
     async with _helper(executable, access.settings.dsn) as (reader, writer):

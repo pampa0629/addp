@@ -28,19 +28,36 @@ func main() {
 	}
 }
 
-func tenantID(args []string) (int, error) {
-	if len(args) != 1 {
-		return 0, executor.ErrScope
+type command struct {
+	tenant int
+	target string
+	check  bool
+}
+
+func parse(args []string) (command, error) {
+	if len(args) == 1 && args[0] == "--check" {
+		return command{check: true}, nil
+	}
+	if len(args) < 1 || len(args) > 2 {
+		return command{}, executor.ErrScope
 	}
 	id, err := strconv.Atoi(args[0])
 	if err != nil || id <= 0 || strconv.Itoa(id) != args[0] {
-		return 0, executor.ErrScope
+		return command{}, executor.ErrScope
 	}
-	return id, nil
+	cmd := command{tenant: id}
+	if len(args) == 2 {
+		target, err := uuid.Parse(args[1])
+		if err != nil || target == uuid.Nil || target.String() != args[1] {
+			return command{}, executor.ErrScope
+		}
+		cmd.target = args[1]
+	}
+	return cmd, nil
 }
 
 func run(ctx context.Context, args []string) error {
-	tenant, err := tenantID(args)
+	cmd, err := parse(args)
 	if err != nil {
 		return err
 	}
@@ -48,9 +65,21 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	r := executor.Runner{BackendDir: dir, Worker: "knowledge-" + uuid.NewString(), LeaseDuration: 3 * time.Minute}
+	r := executor.Runner{BackendDir: dir, ExecutionID: cmd.target, Worker: "knowledge-" + uuid.NewString(), LeaseDuration: 3 * time.Minute}
 	return privatedb.WithLogin(ctx, os.Getenv("KNOWLEDGE_DSN"), func(db *gorm.DB) error {
-		id, err := r.RunNext(ctx, db, tenant)
+		if cmd.check {
+			pdf, err := r.Check(ctx)
+			if err != nil {
+				return err
+			}
+			status := "ready-text"
+			if pdf {
+				status = "ready-pdf"
+			}
+			_, err = fmt.Fprintln(os.Stdout, status)
+			return err
+		}
+		id, err := r.RunNext(ctx, db, cmd.tenant)
 		if id != "" {
 			// A claimed ID is not an acknowledgement of publication.
 			_, writeErr := fmt.Fprintln(os.Stdout, id)

@@ -132,6 +132,20 @@
       "building": "索引构建中",
       "skipped": "已跳过"
     },
+    "background": {
+      "action": "提交后台索引",
+      "confirm": "确认提交后台索引",
+      "back": "返回核对",
+      "review": "将 {count} 份文档关联到知识库 {library} 的根目录。确认后，系统会读取原件、核对权限和版本，并申请一次性执行授权。提交成功后，即使关闭页面也会继续处理。",
+      "sending": "正在核对原件和权限。请等待提交结果后再关闭页面。",
+      "submitted": "批次 {batch} 已提交。可以关闭页面，在“导入批次”中查看索引进度。",
+      "unknown": "无法确认批次 {batch} 是否提交成功。请先查看“导入批次”，不要重复提交。",
+      "rejected": "后台索引请求被拒绝，请核对文档清单和原件读取权限。",
+      "sendingItem": "提交中",
+      "submittedItem": "已提交",
+      "unknownItem": "提交结果待核实",
+      "rejectedItem": "请求被拒绝"
+    },
     "batchLink": "批量关联",
     "reviewBatch": "核对文档（{count}）",
     "batchProgress": "已处理 {done} / {total}",

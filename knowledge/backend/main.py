@@ -40,10 +40,12 @@ from search_cursor import (
     SearchCursorExpired,
 )
 from search_cursor_store import PostgresSearchCursorStateStore
-from batch_ingest import BatchPlan, BatchSource, build_batch_plan
+from background_indexing import available_executor
+from batch_admission import admit_batch
+from batch_ingest import BatchPlan, BatchSource, build_batch_plan, normalize_relative_path
 from batch_store import BatchStore
 from batch_worker import BatchWorkerConflict
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from reader import read_pdf
 from source import (
     InternalSourceReader,
@@ -384,6 +386,35 @@ class BatchSourceInput(Body):
 
 class BatchCreateInput(Body):
     entries: Annotated[list[BatchSourceInput], Field(min_length=1, max_length=100)]
+
+
+class BackgroundItem(Body):
+    engine_id: Annotated[int, Field(gt=0, le=2**63 - 1)]
+    item: Annotated[int, Field(gt=0, le=2**63 - 1)]
+    relative_path: Annotated[str, StringConstraints(min_length=1, max_length=120)]
+
+
+class BackgroundSubmission(Body):
+    batch: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")]
+    entries: Annotated[list[BackgroundItem], Field(min_length=1, max_length=100)]
+
+    @model_validator(mode="after")
+    def exact_selection(self):
+        if (len({entry.item for entry in self.entries}) != len(self.entries)
+                or len({entry.relative_path for entry in self.entries}) != len(self.entries)
+                or any(len(normalize_relative_path(entry.relative_path)) != 1 for entry in self.entries)):
+            raise ValueError("expected distinct files at the library root")
+        return self
+
+
+class BackgroundCapability(BaseModel):
+    enabled: bool
+    pdf: bool
+
+
+class BackgroundReceipt(BaseModel):
+    batch: UUID
+    execution_id: UUID
 
 
 class SearchQuery(Query):
@@ -863,6 +894,46 @@ async def delete_directory(library: ID, directory: ID, ctx: Current) -> Response
         (access.user.tenant_id, library, directory),
     )
     return Response(status_code=204)
+
+
+@api.get(
+    "/{library}/background-indexing",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE, "meta.catalog.read", "manager.data_item.read"),
+    summary="检查后台索引能力 | Check background indexing capability",
+    description="只核对维护资格与执行环境，不领取任务或读取原件。 | Check eligibility and deployment without claiming work or reading sources.",
+)
+async def background_capability(library: ID, ctx: Current) -> BackgroundCapability:
+    access = ctx.access
+    await access.library(library, True, "meta.catalog.read", "manager.data_item.read")
+    executor = await available_executor(access.settings)
+    return BackgroundCapability(enabled=executor is not None, pdf=bool(executor and executor.pdf))
+
+
+@api.post(
+    "/{library}/background-indexing",
+    status_code=202,
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE, "meta.catalog.read", "manager.data_item.read"),
+    summary="提交后台索引 | Submit a background indexing batch",
+    description=(
+        "按已确认的库根目录文件清单核对原件并绑定一次授权。返回提交编号，实际结果请查询批次。 | "
+        "Verify selected root files and bind one execution grant. Check the batch for the actual outcome."
+    ),
+)
+async def submit_background(library: ID, body: BackgroundSubmission, ctx: Current) -> BackgroundReceipt:
+    access = ctx.access
+    await access.library(library, True, "meta.catalog.read", "manager.data_item.read")
+    executor = await available_executor(access.settings)
+    if executor is None:
+        raise RuntimeError("background indexing unavailable")
+    batch = UUID(body.batch)
+    try:
+        execution = await admit_batch(
+            access, library, batch, executable=executor.admission, selections=body.entries, pdf=executor.pdf,
+        )
+    except BatchWorkerConflict as exc:
+        raise Conflict("batch submission not confirmed") from exc
+    await executor.dispatch(access.user.tenant_id, execution)
+    return BackgroundReceipt(batch=batch, execution_id=execution)
 
 
 @api.post(

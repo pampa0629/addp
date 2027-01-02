@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { batchLimit, discoverFolderDocuments, selectableFolder } from '../src/folderDocuments.js'
+import { backgroundEntries, batchLimit, discoverFolderDocuments, selectableFolder } from '../src/folderDocuments.js'
+import { selectionFromResourceTreeNode } from '../../../common-frontend/basic/src/utils/resourceSelection.js'
 import { parseLocator } from '../../../common-frontend/basic/src/types/resourceLocator.js'
 
 function directory(id, name, count, type = 'dir') {
@@ -70,4 +71,23 @@ test('returns no partial review when the batch or traversal budget is exceeded',
   await assert.rejects(discover(root, () => ({ ...root, children: folders })), /folderLimit/)
   const boundary = directory(7, 'docs', batchLimit)
   assert.equal((await discover(boundary, () => ({ ...boundary, children: children.slice(1) }))).length, batchLimit)
+})
+
+test('background indexing uses only reviewed identities and decoded leaf names without partial submission', () => {
+  const engine = { id: 6, engine_type: 'nfs' }
+  const select = (id, path, format = 'text') => selectionFromResourceTreeNode(item(id, path, format), engine)
+  const settings = { enabled: true, pdf: false }
+  const text = select(7, 'docs/%E6%96%87%20A')
+  const pdf = select(8, 'dir/manual.pdf', 'pdf')
+  assert.deepEqual(backgroundEntries([text], settings), [{ engine_id: 6, item: 7, relative_path: '文 A' }])
+  assert.deepEqual(backgroundEntries([text, pdf], { enabled: true, pdf: true })[1],
+    { engine_id: 6, item: 8, relative_path: 'manual.pdf' })
+  for (const capabilities of [undefined, {}, { enabled: true }, { enabled: 'true', pdf: true }, { enabled: false, pdf: true }]) {
+    assert.equal(backgroundEntries([text], capabilities), null)
+  }
+  const git = selectionFromResourceTreeNode(item(9, 'docs/git.md', 'markdown'), { ...engine, engine_type: 'git' })
+  for (const other of [pdf, git, text, select(8, 'dir/文%20A'), select(8, 'docs/x%2Fy'),
+    select(8, 'docs/x%5Cy'), select(8, 'docs/file.pdf', 'csv'), select(8, 'docs/' + 'a'.repeat(121))]) {
+    assert.equal(backgroundEntries([text, other], settings), null)
+  }
 })
