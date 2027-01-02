@@ -1952,8 +1952,23 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             )).fetchall()
             self.assertEqual(rows, [("event", "success", "published"), ("scheduled", "success", "unchanged")])
 
+            # Race an idle publication on independent sessions. A losing
+            # worker must see NULL even if the winner has already committed.
+            barrier = asyncio.Barrier(8)
+
+            async def compete():
+                async with await psycopg.AsyncConnection.connect(app.state.settings.dsn, autocommit=True) as worker:
+                    await barrier.wait()
+                    row = await worker.execute("SELECT claim_git_sync(%s,%s,'scheduled')", (revision, uuid4()))
+                    return (await row.fetchone())[0]
+
+            async with asyncio.timeout(10):
+                claims = await asyncio.gather(*(compete() for _ in range(barrier.parties)))
+            self.assertEqual(claims.count(None), barrier.parties - 1)
+            winner, = (scope for scope in claims if scope is not None)
+
             # A dead worker's authorization and lease cannot follow a replacement execution.
-            abandoned = GitRun(app.state, self.db, await claim(revision))
+            abandoned = GitRun(app.state, self.db, winner)
             await abandoned.request("issue")
             await abandoned.step(self.db, "renew")
             await abandoned.request("read")
@@ -2009,9 +2024,16 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                 await saved(db, op)
 
             run.step = revoke
-            with self.assertRaises(PermissionError):
-                await run.refresh()
-            await run.step(self.db, "failed")
+            before = dict(self.index)
+            with patch.object(app.state.index, "remove", wraps=app.state.index.remove) as remove:
+                with self.assertRaises(ExceptionGroup) as denied:
+                    await run.execute()
+                remove.assert_awaited_once_with(run.job)
+            self.assertIsNone(denied.exception.split(PermissionError)[1])
+            self.assertEqual(self.index, before)
+            self.assertEqual(await (await self.db.execute(
+                "SELECT status FROM task_executions WHERE execution_id=%s", (str(run.job),)
+            )).fetchone(), ("failed",))
             self.assertIsNone(await claim(revision))
             self.assertEqual(await active(), [(new,), (other,)])
             await fixture.approve(self.db, sibling)

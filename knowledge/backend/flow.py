@@ -1049,15 +1049,17 @@ class Knowledge:
         )
         await recover_writes(self.db, self.index, doc)
 
-    async def collect(self, doc: Document):
-        retired = await (
-            await self.db.execute(
-                "SELECT generation FROM pdf_generation "
-                f"WHERE {MATCH} AND state IN ('failed','retired') AND NOT writer_open "
-                "AND failure_code IS DISTINCT FROM 'index_write_reconciled'",
-                doc.key,
-            )
-        ).fetchall()
+    async def collect(self, doc: Document, *, only_generation: UUID | None = None):
+        query = (
+            "SELECT generation FROM pdf_generation "
+            f"WHERE {MATCH} AND state IN ('failed','retired') AND NOT writer_open "
+            "AND failure_code IS DISTINCT FROM 'index_write_reconciled'"
+        )
+        params = doc.key
+        if only_generation is not None:
+            query += " AND generation=%s"
+            params = (*params, only_generation)
+        retired = await (await self.db.execute(query, params)).fetchall()
         for (generation,) in retired:
             await self.index.remove(generation)
             # Keep failed generations as an auditable retry record. Retired

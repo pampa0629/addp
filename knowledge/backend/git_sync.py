@@ -135,6 +135,13 @@ class GitRun:
         except (Exception, asyncio.CancelledError):
             with suppress(psycopg.Error, PermissionError):
                 await self.step(self.db, "failed")
+            # A revoked source may never be swept again. Collect only this
+            # unpublished candidate, leaving unresolved writes behind their barrier.
+            if self.blob is not None:
+                try:
+                    await self.service.collect(self.doc, only_generation=self.job)
+                except (psycopg.Error, httpx.HTTPError, TimeoutError, RuntimeError) as exc:
+                    log.warning("Git candidate cleanup failed (%s)", type(exc).__name__)
             raise
         await self.service.collect(self.doc)
 

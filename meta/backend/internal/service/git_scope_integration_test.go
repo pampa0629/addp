@@ -58,7 +58,6 @@ func TestGitScopeKnowledge(t *testing.T) {
 		t.Fatal(err)
 	}
 	engines := NewEngineService(db, nil)
-	engines.cacheEngine(*setup.Engine.TenantID, &setup.Engine)
 	serveGitScope(t, setup.Engine, db, NewScanExecutionService(db, nil, engines, nil))
 }
 
@@ -81,6 +80,9 @@ func serveGitScope(t *testing.T, engine models.Engine, db *gorm.DB, runs *ScanEx
 		switch r.URL.Path {
 		case "/scan":
 			if runs != nil {
+				// The fixture owns the engine, with no System discovery client.
+				// Supply it per scan, including after the five-minute sweep.
+				runs.engineService.cacheEngine(tenant, &engine)
 				err = runGitScopeScan(r.Context(), runs, &engine)
 			} else if r.ContentLength == 0 {
 				_, err = scan.ScanPaths(r.Context(), &engine, tenant, nil, "basic", true, nil)
