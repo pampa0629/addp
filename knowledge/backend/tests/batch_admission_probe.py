@@ -1,10 +1,12 @@
 """Online Knowledge handler with simulated System and Meta on the executor test schema."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import json
 import os
+from pathlib import Path
 import re
 import sys
 from types import SimpleNamespace
@@ -27,7 +29,7 @@ async def main():
     schema, batch, phase, digest = sys.argv[1:]
     if not re.fullmatch(r"kb_exec_[a-f0-9]{32}", schema):
         raise ValueError
-    settings = SimpleNamespace(system_url="https://system.invalid", meta_url="https://meta.invalid", security_enabled=False)
+    settings = SimpleNamespace(system_url="https://system.invalid", meta_url="https://meta.invalid", security_enabled=False, dsn="test")
     token = "addp_at_synthetic_online"
     issued = None
     reads = []
@@ -86,7 +88,20 @@ async def main():
                 await db.execute("INSERT INTO library_directory(tenant,library,name) VALUES(7,1,'资料')")
             return grant
 
+        @asynccontextmanager
+        async def helper(*_):
+            loop = asyncio.get_running_loop()
+            reader = asyncio.StreamReader(limit=1024)
+            await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
+            transport, protocol = await loop.connect_write_pipe(asyncio.streams.FlowControlMixin, sys.stdout.buffer)
+            writer = asyncio.StreamWriter(transport, protocol, None, loop)
+            try:
+                yield reader, writer
+            finally:
+                writer.close()
+
         with (
+            patch("batch_admission._helper", helper),
             patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
                          new=httpx.MockTransport(remote).handle_async_request),
             patch("batch_admission.issue_batch_grant", issue),
@@ -94,7 +109,7 @@ async def main():
             user = await authenticate(settings.system_url, token)
             access = RequestAccess(db, settings, token, user, InternalSourceReader(settings.system_url))
             try:
-                bound = await admit_batch(access, 1, UUID(batch), sys.stdin.buffer, sys.stdout.buffer)
+                bound = await admit_batch(access, 1, UUID(batch), executable=Path(sys.executable))
             except (PermissionError, BatchWorkerConflict):
                 if not issued or phase == "success":
                     raise
