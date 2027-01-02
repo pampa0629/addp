@@ -3,6 +3,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,14 +14,17 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
 	_ "github.com/addp/common/engine/plugins/git"
 	_ "github.com/addp/common/format/builtin"
 	"github.com/addp/common/models"
+	metaModels "github.com/addp/meta/internal/models"
 	"github.com/addp/meta/internal/repository"
 	"github.com/addp/meta/internal/scanruntime"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -31,14 +35,43 @@ func TestGitScopeMeta(t *testing.T) {
 	if err := json.NewDecoder(os.Stdin).Decode(&engine); err != nil {
 		t.Fatal(err)
 	}
+	serveGitScope(t, engine, openObjectCatalogScanTestDB(t).Session(&gorm.Session{Logger: logger.Discard}), nil)
+}
+
+func TestGitScopeKnowledge(t *testing.T) {
+	var setup struct {
+		Engine models.Engine
+		DSN    string
+	}
+	if err := json.NewDecoder(os.Stdin).Decode(&setup); err != nil {
+		t.Fatal(err)
+	}
+	db, err := gorm.Open(postgres.Open(setup.DSN), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = repository.PreparePostgres(db, func(tx *gorm.DB) error {
+		return RetireCollectionApproval(t.Context(), tx, func(context.Context, uint, uint) (*models.Engine, error) {
+			return nil, errors.New("expected empty Meta schema")
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	engines := NewEngineService(db, nil)
+	engines.cacheEngine(*setup.Engine.TenantID, &setup.Engine)
+	serveGitScope(t, setup.Engine, db, NewScanExecutionService(db, nil, engines, nil))
+}
+
+func serveGitScope(t *testing.T, engine models.Engine, db *gorm.DB, runs *ScanExecutionService) {
 	tenant := *engine.TenantID
-	db := openObjectCatalogScanTestDB(t).Session(&gorm.Session{Logger: logger.Discard})
 	sqlDB, err := db.DB()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sqlDB.Close()
-	sqlDB.SetMaxOpenConns(1) // SQLite ATTACH is per connection.
+	if runs == nil {
+		sqlDB.SetMaxOpenConns(1) // SQLite ATTACH is per connection.
+	}
 	scan := scanruntime.NewFilesystemCatalogRuntime(db, slog.Default(), repository.NewScanRepository(db), nil)
 	owner := NewMetadataQueryService(db)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -47,7 +80,9 @@ func TestGitScopeMeta(t *testing.T) {
 		var err error
 		switch r.URL.Path {
 		case "/scan":
-			if r.ContentLength == 0 {
+			if runs != nil {
+				err = runGitScopeScan(r.Context(), runs, &engine)
+			} else if r.ContentLength == 0 {
 				_, err = scan.ScanPaths(r.Context(), &engine, tenant, nil, "basic", true, nil)
 			} else {
 				var paths []plugin.EngineCatalogPath
@@ -92,4 +127,30 @@ func TestGitScopeMeta(t *testing.T) {
 		t.Fatal(err)
 	}
 	io.Copy(io.Discard, os.Stdin)
+}
+
+// Use the manual admission and Worker entry points so a broken dispatch or
+// missing terminal notification cannot be hidden by a synthetic success.
+func runGitScopeScan(ctx context.Context, runs *ScanExecutionService, engine *models.Engine) error {
+	tenant := *engine.TenantID
+	user := *engine.CreatedBy
+	job, err := runs.CreateManualRun(withMetaTestUserOrigin(ctx, tenant, user), tenant, user, &metaModels.ScanRequest{
+		EngineID:  engine.ID,
+		ScanDepth: "basic",
+		Force:     true,
+		Source:    "meta",
+	})
+	if err != nil {
+		return err
+	}
+	run, lease, err := runs.ClaimNextBoundedExecution(ctx, "git-sync-test", time.Now(), time.Minute)
+	if err != nil {
+		return err
+	}
+	if run == nil || lease == nil || run.ExecutionID != job.ExecutionID {
+		return errors.New("missing Meta lease")
+	}
+	runs.BindBoundedLease(run.ExecutionID, *lease)
+	defer runs.UnbindBoundedLease(*lease)
+	return runs.ExecuteScanRun(ctx, run.ExecutionID)
 }
