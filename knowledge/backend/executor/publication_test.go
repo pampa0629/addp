@@ -103,7 +103,7 @@ func TestAtomicPublication(t *testing.T) {
 		assertUnpublished(t, db)
 	}
 	var reply bytes.Buffer
-	if s.PublishDocument(ctx, db, true, bytes.NewReader(nil), &reply) == nil {
+	if s.PublishDocument(ctx, db, true, time.Minute, bytes.NewReader(nil), &reply) == nil {
 		t.Fatal("EOF accepted as publication")
 	}
 	assertUnpublished(t, db)

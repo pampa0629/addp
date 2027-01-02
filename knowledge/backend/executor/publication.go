@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/addp/common/execution"
@@ -24,8 +25,8 @@ var ErrPublicationAckLost = errors.New("document committed but acknowledgement l
 // protected must come from deployment configuration, not from the child frame.
 // Only the final frame after System verify can request a commit. Neither EOF
 // nor a successful intermediate lease check can activate an index.
-func (r ReservedDocument) PublishDocument(ctx context.Context, db *gorm.DB, protected bool, requests io.Reader, replies io.Writer) error {
-	return r.attempt.guardDocument(ctx, db, r.item, r.generation, requests, replies, &publicationSession{r, protected})
+func (r ReservedDocument) PublishDocument(ctx context.Context, db *gorm.DB, protected bool, ttl time.Duration, requests io.Reader, replies io.Writer) error {
+	return r.attempt.guardDocument(ctx, db, r.item, r.generation, requests, replies, &publicationSession{r, protected}, ttl)
 }
 
 type publicationSession struct {

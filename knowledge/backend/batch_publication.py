@@ -14,6 +14,17 @@ class Publication:
         self.reader, self.writer, self.handoff = reader, writer, handoff
         self.directory = None
 
+    async def confirm_read(self):
+        def exchange():
+            frame = self.handoff + b"+"
+            if self.writer.write(frame) != len(frame):
+                raise BatchWorkerConflict("incomplete read confirmation")
+            self.writer.flush()
+            if self.reader.readline(6) != b"true\n":
+                raise BatchWorkerConflict("lease renewal rejected")
+
+        await asyncio.to_thread(exchange)
+
     async def resolve(self, db, claim: BatchClaim, item: int):
         record = claim.record
         plan = record.plan

@@ -76,10 +76,10 @@ func (a Attempt) documentScope(ctx context.Context, db *gorm.DB, item int64, res
 // caller owns both ends and must close them on return or cancellation. EOF
 // ends the conversation, never confirming publication or successful parsing.
 func (a Attempt) GuardDocument(ctx context.Context, db *gorm.DB, item int64, requests io.Reader, replies io.Writer) error {
-	return a.guardDocument(ctx, db, item, uuid.Nil, requests, replies, nil)
+	return a.guardDocument(ctx, db, item, uuid.Nil, requests, replies, nil, 0)
 }
 
-func (a Attempt) guardDocument(ctx context.Context, db *gorm.DB, item int64, reserved uuid.UUID, requests io.Reader, replies io.Writer, publication *publicationSession) error {
+func (a Attempt) guardDocument(ctx context.Context, db *gorm.DB, item int64, reserved uuid.UUID, requests io.Reader, replies io.Writer, publication *publicationSession, ttl time.Duration) error {
 	raw, err := a.documentInput(ctx, db, item, reserved, publication)
 	if err != nil {
 		return err
@@ -89,16 +89,37 @@ func (a Attempt) guardDocument(ctx context.Context, db *gorm.DB, item int64, res
 	}
 	// Bind each request to this exact handoff without echoing the lease.
 	expected := fmt.Sprintf("%x\n", sha256.Sum256(raw))
+	if publication != nil {
+		// The trusted child signals '+' only after the System read, digest
+		// and protection checks. Ordinary checks never extend a lease.
+		err := a.Renew(ctx, db, ttl, func(ctx context.Context, _ Attempt) error {
+			return a.serveChecks(ctx, db, item, reserved, requests, replies, expected, '+')
+		})
+		if err != nil {
+			return err
+		}
+		if _, err := io.WriteString(replies, "true\n"); err != nil {
+			return err
+		}
+		if err := a.serveChecks(ctx, db, item, reserved, requests, replies, expected, ':'); err != nil {
+			return err
+		}
+		return publication.receive(ctx, db, requests, replies)
+	}
+	return a.serveChecks(ctx, db, item, reserved, requests, replies, expected, 0)
+}
+
+func (a Attempt) serveChecks(ctx context.Context, db *gorm.DB, item int64, reserved uuid.UUID, requests io.Reader, replies io.Writer, expected string, end byte) error {
 	var request [sha256.Size*2 + 1]byte
 	for {
 		if _, err := io.ReadFull(requests, request[:]); err != nil {
-			if err == io.EOF && publication == nil {
+			if err == io.EOF && end == 0 {
 				return nil
 			}
 			return err
 		}
-		if publication != nil && string(request[:64]) == expected[:64] && request[64] == ':' {
-			return publication.receive(ctx, db, requests, replies)
+		if end != 0 && string(request[:64]) == expected[:64] && request[64] == end {
+			return nil
 		}
 		if string(request[:]) != expected {
 			return ErrScope
