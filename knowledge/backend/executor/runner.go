@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -17,7 +19,8 @@ type Runner struct {
 	BackendDir    string
 	Worker        string
 	LeaseDuration time.Duration
-	Protected     bool
+	protected     bool
+	textOnly      bool
 }
 
 // RunNext returns the claimed execution ID even if work stops partway through.
@@ -31,11 +34,50 @@ func (r Runner) RunNext(ctx context.Context, db *gorm.DB, tenant int) (string, e
 	if err != nil {
 		return "", err
 	}
-	return r.runNext(ctx, db, tenant, func(ctx context.Context) *exec.Cmd {
-		cmd := exec.CommandContext(ctx, python, "-m", "batch_child")
-		cmd.Dir = r.BackendDir
+	env, err := r.childEnvironment()
+	if err != nil {
+		return "", err
+	}
+	child := func(ctx context.Context) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, python, "-E", "-s", "-B", "-m", "batch_child")
+		cmd.Dir, cmd.Env = r.BackendDir, env
 		return cmd
-	})
+	}
+	check := child(ctx)
+	check.Args = append(check.Args, "--check")
+	if err := check.Run(); err != nil {
+		return "", err
+	}
+	return r.runNext(ctx, db, tenant, child)
+}
+
+// Freeze the same deployment settings for preflight, every child and the Go
+// publication guard. Do not forward user credentials or Python path overrides.
+func (r *Runner) childEnvironment() ([]string, error) {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("KNOWLEDGE_SECURITY_ENABLED"))) {
+	case "1", "true", "yes":
+		r.protected = true
+	case "", "0", "false", "no":
+		r.protected = false
+	default:
+		return nil, ErrScope
+	}
+	keys := []string{"KNOWLEDGE_DSN", "SYSTEM_URL", "META_URL", "MEILISEARCH_URL",
+		"KNOWLEDGE_SEARCH_KEY", "KNOWLEDGE_SERVICE_CLIENT_SECRET"}
+	if r.protected {
+		keys = append(keys, "KNOWLEDGE_SECURITY_URL")
+	}
+	r.textOnly = os.Getenv("KNOWLEDGE_READER") == ""
+	if !r.textOnly || os.Getenv("KNOWLEDGE_DOCREADER_PORT") != "" {
+		keys = append(keys, "KNOWLEDGE_READER", "KNOWLEDGE_DOCREADER_PORT", "GRPC_AUTH_TOKEN")
+	}
+	env := []string{fmt.Sprintf("KNOWLEDGE_SECURITY_ENABLED=%t", r.protected)}
+	for _, key := range keys {
+		if value, ok := os.LookupEnv(key); ok {
+			env = append(env, key+"="+value)
+		}
+	}
+	return env, nil
 }
 
 func (r Runner) runNext(ctx context.Context, db *gorm.DB, tenant int, child func(context.Context) *exec.Cmd) (string, error) {
@@ -44,7 +86,7 @@ func (r Runner) runNext(ctx context.Context, db *gorm.DB, tenant int, child func
 	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested {
 		return "", ErrScope
 	}
-	a, err := ClaimNext(ctx, db, tenant, r.Worker, r.LeaseDuration)
+	a, err := claimNext(ctx, db, tenant, r.Worker, r.LeaseDuration, r.textOnly)
 	if err != nil || a == nil {
 		return "", err
 	}
@@ -163,7 +205,7 @@ func (r Runner) process(ctx context.Context, db *gorm.DB, doc ReservedDocument, 
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	result := doc.PublishDocument(ctx, db, r.Protected, r.LeaseDuration, out, in)
+	result := doc.PublishDocument(ctx, db, r.protected, r.LeaseDuration, out, in)
 	in.Close()
 	out.Close()
 	if result != nil {

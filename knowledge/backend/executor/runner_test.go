@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -171,5 +174,86 @@ func TestRunnerReservationRollback(t *testing.T) {
 		FROM knowledge_batch WHERE batch=?`, p.Batch).Row().Scan(&ok))
 	if !ok {
 		t.Fatal("claim survived failed reservation")
+	}
+}
+
+func TestWorkerEnvironment(t *testing.T) {
+	t.Setenv("KNOWLEDGE_SECURITY_ENABLED", " YeS ")
+	t.Setenv("KNOWLEDGE_SECURITY_URL", "https://security.invalid")
+	t.Setenv("KNOWLEDGE_READER", "")
+	t.Setenv("KNOWLEDGE_DOCREADER_PORT", "")
+	for _, key := range []string{"ACCESS_TOKEN", "PYTHONPATH", "GRPC_AUTH_TOKEN", "MANAGER_URL", "KNOWLEDGE_MODEL_PROFILE", "POSTGRES_PASSWORD"} {
+		t.Setenv(key, "must-not-cross")
+	}
+	var r Runner
+	env, err := r.childEnvironment()
+	must(t, err)
+	if !r.protected || !r.textOnly || !slices.Contains(env, "KNOWLEDGE_SECURITY_ENABLED=true") ||
+		!slices.Contains(env, "KNOWLEDGE_SECURITY_URL=https://security.invalid") ||
+		strings.Contains(strings.Join(env, "\n"), "must-not-cross") {
+		t.Fatal("unexpected child deployment settings")
+	}
+	t.Setenv("KNOWLEDGE_SECURITY_ENABLED", "typo")
+	if _, err := r.childEnvironment(); !errors.Is(err, ErrScope) {
+		t.Fatal("unknown protection setting accepted")
+	}
+}
+
+func TestPreflightLeavesAttemptAvailable(t *testing.T) {
+	db, p, _ := runnerFixture(t, 1)
+	dir, err := filepath.Abs("..")
+	must(t, err)
+	r := Runner{Worker: "test", LeaseDuration: time.Minute, BackendDir: dir}
+	for key, value := range map[string]string{
+		"KNOWLEDGE_DSN": os.Getenv("KNOWLEDGE_POSTGRES_TEST_DSN"),
+		"SYSTEM_URL":    "https://system.invalid", "META_URL": "https://meta.invalid",
+		"MEILISEARCH_URL": "https://search.invalid", "KNOWLEDGE_SEARCH_KEY": "synthetic",
+		"KNOWLEDGE_SERVICE_CLIENT_SECRET": strings.Repeat("s", 32),
+		"KNOWLEDGE_SECURITY_ENABLED":      "no", "KNOWLEDGE_SECURITY_URL": "",
+		"KNOWLEDGE_READER": "", "KNOWLEDGE_DOCREADER_PORT": "",
+	} {
+		t.Setenv(key, value)
+	}
+	ctx := t.Context()
+	for key, value := range map[string]string{
+		"KNOWLEDGE_SECURITY_ENABLED": "true", "KNOWLEDGE_READER": "/missing/reader",
+		"KNOWLEDGE_DOCREADER_PORT": "50051", "KNOWLEDGE_SEARCH_KEY": " ",
+		"KNOWLEDGE_SERVICE_CLIENT_SECRET": "too-short", "SYSTEM_URL": "bad-origin",
+	} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv(key, value)
+			if id, err := r.RunNext(ctx, db, 7); err == nil || id != "" {
+				t.Fatal("invalid configuration consumed an attempt")
+			}
+		})
+	}
+	if id, err := r.RunNext(ctx, db, 8); err != nil || id != "" {
+		t.Fatal("other tenant should have no work", err)
+	}
+	a, err := claimNext(ctx, db, 7, "test", time.Minute, true)
+	must(t, err)
+	if a == nil || a.Lease.ExecutionID != p.ID || a.Lease.Attempt != 1 {
+		t.Fatal("original text execution no longer available")
+	}
+}
+
+func TestTextWorkerLeavesMixedBatchPending(t *testing.T) {
+	db, _, raw, _ := plannedFixture(t, 2)
+	var plan execution.KnowledgeBatch
+	must(t, json.Unmarshal(raw, &plan))
+	plan.Entries[1].Format = "pdf"
+	raw, err := json.Marshal(plan)
+	must(t, err)
+	ctx := actor(t.Context(), "31")
+	p, err := Prepare(ctx, db, 7, raw)
+	must(t, err)
+	must(t, Bind(ctx, db, grant(p), [][]int64{{1}, {1}}))
+	if a, err := claimNext(ctx, db, 7, "text", time.Minute, true); err != nil || a != nil {
+		t.Fatal("text worker claimed a mixed batch", err)
+	}
+	a, err := ClaimNext(ctx, db, 7, "pdf", time.Minute)
+	must(t, err)
+	if a == nil || a.Lease.ExecutionID != p.ID || a.Lease.Attempt != 1 {
+		t.Fatal("mixed batch not available to PDF worker")
 	}
 }

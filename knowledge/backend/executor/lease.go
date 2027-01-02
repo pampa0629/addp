@@ -16,6 +16,10 @@ type Attempt struct {
 // ClaimNext starts an execution, not an individual document. No worker may
 // use its lease for a document until the owner's per-item checks pass.
 func ClaimNext(ctx context.Context, db *gorm.DB, tenant int, worker string, ttl time.Duration) (*Attempt, error) {
+	return claimNext(ctx, db, tenant, worker, ttl, false)
+}
+
+func claimNext(ctx context.Context, db *gorm.DB, tenant int, worker string, ttl time.Duration, textOnly bool) (*Attempt, error) {
 	if tenant <= 0 || worker == "" || ttl < time.Microsecond {
 		return nil, ErrScope
 	}
@@ -35,6 +39,11 @@ func ClaimNext(ctx context.Context, db *gorm.DB, tenant int, worker string, ttl 
                 AND (l.owner_membership=task_executions.actor_tenant_membership_id OR EXISTS (
                     SELECT 1 FROM library_member m WHERE m.tenant=b.tenant AND m.library=b.library
                     AND m.membership=task_executions.actor_tenant_membership_id AND m.role='editor')))`, tenant, module)
+		if textOnly {
+			// Leave the entire batch for a PDF-capable deployment, including
+			// when only a later document needs the reader.
+			eligible = eligible.Where(`NOT (execution_config->'entries' @> '[{"format":"pdf"}]'::jsonb)`)
+		}
 		id, err := execution.LockNextPending(ctx, eligible, module, execution.TaskTypeKnowledgeBatchIndex)
 		if err != nil || id == nil {
 			return err
