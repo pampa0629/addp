@@ -97,8 +97,9 @@ async def issue_batch_grant(
         await access.library(record.library, True)
         if await store.get(record.batch) != record:
             raise BatchWorkerConflict("batch changed during authorization")
+        return await store.resolve_directories(record.plan)
 
-    await confirm()
+    directories = await confirm()
     async with _client(access.settings.system_url) as client:
         response = await client.post(
             "/api/v1/system/auth/execution-authorizations/knowledge-batches",
@@ -117,7 +118,8 @@ async def issue_batch_grant(
     except (TypeError, ValueError):
         raise PermissionError("malformed batch authorization") from None
     grant.require_current(record.tenant, pending, digest)
-    await confirm()
+    if await confirm() != directories:
+        raise BatchWorkerConflict("batch directories changed during authorization")
     grant.require_current(record.tenant, pending, digest)
     return grant
 

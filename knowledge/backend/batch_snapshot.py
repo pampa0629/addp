@@ -72,6 +72,7 @@ async def freeze_batch_config(access: RequestAccess, library: int, batch: UUID) 
     if len(config) > 512 * 1024:
         raise ValueError("batch execution configuration exceeds 512 KiB")
 
+    directories = await store.resolve_directories(record.plan)
     # No row locks across external reads. Abort on cancellation before moving
     # to another item, and never substitute a newer version for a planned one.
     for entry in entries:
@@ -85,4 +86,6 @@ async def freeze_batch_config(access: RequestAccess, library: int, batch: UUID) 
     await access.library(library, True)
     if current != entries or await store.get(batch) != record:
         raise BatchWorkerConflict("batch changed during confirmation")
+    if await store.resolve_directories(record.plan) != directories:
+        raise BatchWorkerConflict("batch directories changed during confirmation")
     return config

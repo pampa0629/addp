@@ -70,6 +70,28 @@ class BatchStore:
         )).fetchone()
         return self._decode(row)
 
+    async def resolve_directories(self, plan: BatchPlan) -> dict[tuple[str, ...], int]:
+        """Resolve all planned parent chains in one query, without creating directories."""
+        if (plan.tenant, plan.library) != (self.tenant, self.library):
+            raise PermissionError("batch scope mismatch")
+        paths = plan.directory_paths
+        directories = {}
+        if paths:
+            rows = await (await self.db.execute(
+                "SELECT id,parent,name FROM library_directory WHERE tenant=%s AND library=%s AND name=ANY(%s)",
+                (self.tenant, self.library, sorted({path[-1] for path in paths})),
+            )).fetchall()
+            by_name = {}
+            for ident, parent, name in rows:
+                by_name.setdefault((parent, name), []).append(ident)
+            for path in paths:
+                ids = by_name.get((directories.get(path[:-1]), path[-1]), [])
+                if len(ids) != 1:
+                    raise BatchWorkerConflict("batch directory missing or ambiguous")
+                directories[path] = ids[0]
+        plan.resolve_directory_bindings(directories)
+        return directories
+
     async def require_new_item(self, expected: BatchRecord, engine: int, item: int) -> None:
         """Stop before the next read without fetching a full plan for every entry."""
         row = await (await self.db.execute(

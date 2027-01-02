@@ -39,6 +39,7 @@ class TestBatchAuthorization(unittest.IsolatedAsyncioTestCase):
         self.claim = claim_next(self.record)
         self.store = self.enterContext(patch("batch_authorization.BatchStore")).return_value
         self.store.get = AsyncMock(return_value=self.record)
+        self.store.resolve_directories = AsyncMock(return_value={("目录",): 17})
         self.config = {
             "version": 1, "library_id": 2, "batch_id": str(self.record.batch),
             "entries": [{"item_id": 8, "engine_id": 4, "format": "pdf", "relative_path": item.relative_path,
@@ -114,6 +115,17 @@ class TestBatchAuthorization(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(BatchWorkerConflict):
             await self.issue()
         self.assertEqual(len(self.requests), 1)
+
+    async def test_directory_loss_or_replacement_prevents_grant_delivery(self):
+        self.store.resolve_directories.side_effect = BatchWorkerConflict("batch directory missing")
+        with self.assertRaises(BatchWorkerConflict):
+            await self.issue()
+        self.assertFalse(self.requests)
+        self.store.resolve_directories.side_effect = [{("目录",): 17}, {("目录",): 18}]
+        with self.assertRaises(BatchWorkerConflict):
+            await self.issue()
+        self.assertEqual(len(self.requests), 1)
+        self.tokens.token.assert_not_awaited()
 
     async def test_scope_mismatch_or_duplicate_denied_before_issue(self):
         raw = self.raw

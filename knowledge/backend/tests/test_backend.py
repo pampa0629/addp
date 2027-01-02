@@ -1118,6 +1118,52 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             await store.require_new_item(initial, 4, 9)
         self.assertEqual(self.reads, reads)
 
+    async def test_batch_confirmation_requires_same_target_directories_before_and_after_read(self):
+        library = int(self.library.split("/")[-1])
+        response = await self.call(1, "POST", self.library + "/batches", 201, json={
+            "entries": [
+                {"item": 7, "source_digest": sha256(self.data).hexdigest(), "relative_path": "a.pdf"},
+                {"item": 9, "source_digest": sha256(TEXT_DATA).hexdigest(), "relative_path": "资料/归档/b.md"},
+            ],
+        })
+        batch = UUID(response.json()["batch"])
+        token = next(key.split()[1] for key, member in self.tokens.items() if member == 1)
+        settings = app.state.settings
+        actor = await authenticate(settings.system_url, token)
+        access = RequestAccess(self.db, settings, token, actor, InternalSourceReader(settings.system_url))
+        path = self.library + "/directories"
+
+        async def directory(name, parent=None):
+            data = {"name": name}
+            if parent is not None:
+                data["parent"] = int(parent)
+            return (await self.call(1, "POST", path, 201, json=data)).json()["id"]
+
+        root = await directory("资料")
+        await directory("归档")  # Same name under a different parent.
+        with self.assertRaisesRegex(BatchWorkerConflict, "directory missing"):
+            await freeze_batch_config(access, library, batch)
+        self.assertEqual((self.source_requests, self.reads), (0, 0))
+
+        child = await directory("归档", root)
+        original = access.batch_source_digest
+
+        async def replace_after_read(doc, metadata, source_format):
+            digest = await original(doc, metadata, source_format)
+            if doc.item == 9:
+                await self.call(1, "DELETE", path + "/" + child, 204)
+                self.assertNotEqual(await directory("归档", root), child)
+            return digest
+
+        with patch.object(access, "batch_source_digest", side_effect=replace_after_read):
+            with self.assertRaisesRegex(BatchWorkerConflict, "directories changed"):
+                await freeze_batch_config(access, library, batch)
+        self.assertEqual((self.source_requests, self.reads), (2, 2))
+        raw = await freeze_batch_config(access, library, batch)
+        self.assertEqual([entry["item_id"] for entry in json.loads(raw)["entries"]], [7, 9])
+        self.assertEqual((self.source_requests, self.reads), (4, 4))
+        self.assertFalse(self.index)
+
     async def test_batch_authorization_drops_late_document_after_editor_downgrade(self):
         library = int(self.library.split("/")[-1])
         await self.call(1, "PUT", self.library + "/members/2", 204, json={"role": "editor"})
