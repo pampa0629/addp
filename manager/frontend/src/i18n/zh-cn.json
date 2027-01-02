@@ -1354,6 +1354,10 @@
       "deepScanNodeFailed": "深度扫描失败：{error}",
       "refreshItemTooltip": "深度刷新：重建当前数据项的完整元数据",
       "scanSubmitting": "正在提交后台扫描",
+      "cancelScan": "取消扫描",
+      "cancellingScan": "正在取消",
+      "scanCancelled": "扫描已取消",
+      "cancelScanFailed": "取消扫描失败",
       "scanSubmitted": "后台扫描已提交，正在等待完成",
       "scanRunning": "后台扫描进行中",
       "scanProgress": {

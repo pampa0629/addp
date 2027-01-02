@@ -3,6 +3,8 @@ package models
 import (
 	"encoding/json"
 
+	"github.com/addp/common/authorization"
+	"github.com/addp/common/engine/plugin"
 	commonExecution "github.com/addp/common/execution"
 )
 
@@ -15,8 +17,10 @@ type ScanExecutionResponse struct {
 }
 
 type ScanExecutionContext struct {
-	EngineID  uint   `json:"engine_id"`
-	ScanDepth string `json:"scan_depth,omitempty"`
+	NodeRefresh           bool   `json:"node_refresh,omitempty"`
+	CancellationRequested bool   `json:"cancellation_requested,omitempty"`
+	EngineID              uint   `json:"engine_id"`
+	ScanDepth             string `json:"scan_depth,omitempty"`
 }
 
 func NewScanExecutionResponse(item *commonExecution.TaskExecution) *ScanExecutionResponse {
@@ -33,6 +37,8 @@ func NewScanExecutionResponse(item *commonExecution.TaskExecution) *ScanExecutio
 			}
 		}
 	}
+	context.NodeRefresh = NodeRefreshScope(item) != nil
+	_, context.CancellationRequested = item.Metadata[ScanCancellationKey]
 	progress := ObserveScanProgress(item.Metadata)
 	// A final progress report can precede a cancellation or a failed completion.
 	if progress != nil && item.Status != commonExecution.ExecutionStatusSuccess {
@@ -56,4 +62,25 @@ type ScanExecutionListResponse struct {
 	Page       int                      `json:"page"`
 	PageSize   int                      `json:"page_size"`
 	TotalPages int64                    `json:"total_pages"`
+}
+
+const ScanCancellationKey = "scan_cancellation"
+
+// NodeRefreshScope describes an interactive directory execution, never a task,
+// a production child, an item refresh or an engine-wide scan.
+func NodeRefreshScope(run *commonExecution.TaskExecution) *authorization.MetadataRefreshScope {
+	if run == nil || run.SourceTaskID != nil || run.ParentExecutionID != nil || run.TriggerType != commonExecution.TriggerTypeManual ||
+		(run.ExecutionConfig["scan_depth"] != "basic" && run.ExecutionConfig["scan_depth"] != "deep") || run.ExecutionConfig["engine_type"] != "nfs" || run.ActorPrincipalID == nil || run.ActorTenantMembershipID == nil {
+		return nil
+	}
+	raw, err := json.Marshal(run.ExecutionConfig["refresh_scope"])
+	var scope authorization.MetadataRefreshScope
+	if err != nil || json.Unmarshal(raw, &scope) != nil || scope.Query.Kind != "node" || scope.Validate() != nil ||
+		scope.Query.Target.Segments[len(scope.Query.Target.Segments)-1].Term != plugin.EngineCatalogTermDirectory ||
+		run.IssuedAuthorizationVersion == nil || scope.Operator.AuthorizationVersion != *run.IssuedAuthorizationVersion ||
+		scope.TenantID != int64(run.TenantID) || scope.EngineVersion != run.ExecutionConfig["engine_version"] ||
+		scope.Operator.PrincipalID != *run.ActorPrincipalID || scope.Operator.MembershipID != *run.ActorTenantMembershipID {
+		return nil
+	}
+	return &scope
 }

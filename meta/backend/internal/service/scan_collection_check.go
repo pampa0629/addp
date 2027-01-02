@@ -96,6 +96,9 @@ func (s *ScanExecutionService) bindCollectionRead(ctx context.Context, run *exec
 	ctx = scanresource.WithCollectionReadCheck(ctx, check)
 	if refresh != nil {
 		ctx = scanresource.WithMetadataRefreshScope(ctx, refresh)
+		if refresh.Query.Kind == "node" && run.ExecutionConfig["engine_type"] == "nfs" {
+			ctx = scanresource.WithScanCheckpoint(ctx, func(call context.Context) error { return s.checkScanCancellation(call, run.TenantID, run.ExecutionID) })
+		}
 	}
 	return ctx, nil
 }

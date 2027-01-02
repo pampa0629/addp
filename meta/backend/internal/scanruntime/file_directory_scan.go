@@ -2,6 +2,7 @@ package scanruntime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -48,7 +49,7 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 	force bool,
 	plan *fileScanPlan,
 ) (int, scanflow.ExtractionCounts, error) {
-	if err := ctx.Err(); err != nil {
+	if err := scanresource.CheckScanContinuation(ctx); err != nil {
 		return 0, scanflow.ExtractionCounts{}, err
 	}
 	d := plan.catalogDirectories[plan.directoryKeyFor(dirPath, catalogPath)]
@@ -112,6 +113,10 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 	scannedItemFullNames := make(map[string]bool)
 	scannedSubdirFullNames := make(map[string]bool)
 	reconcileScannedDirectory := func() {
+		if err := scanresource.CheckScanContinuation(ctx); err != nil {
+			failures.Add(dirPath, err)
+			return
+		}
 		if (!force && (snapshot == nil || gitRefIndex(catalogPath) < 0)) || failures.Err() != nil || ctx.Err() != nil {
 			return
 		}
@@ -155,7 +160,7 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 			}
 		}
 		for _, detected := range detection.Items {
-			if err := ctx.Err(); err != nil {
+			if err := scanresource.CheckScanContinuation(ctx); err != nil {
 				failures.Add(dirPath, err)
 				return
 			}
@@ -203,7 +208,7 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 	if resource.EngineType == "git" {
 		workerCount = scanFileItemConcurrency
 	}
-	fileResults := scanFileItems(ctx, remainingFiles, workerCount, func(scanCtx context.Context, file metaitem.StorageFileRef) fileSingleItemScanResult {
+	fileResults, stopErr := scanFileItems(ctx, remainingFiles, workerCount, func(scanCtx context.Context, file metaitem.StorageFileRef) fileSingleItemScanResult {
 		if snapshot != nil {
 			file.GitBlobID = snapshot.objects[catalogPathKey(file.EngineCatalogPath)]
 		}
@@ -249,8 +254,11 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 		}
 	}
 
+	if stopErr != nil {
+		return totalItems, extractionStats, stopErr
+	}
 	for _, subdir := range subdirs {
-		if err := ctx.Err(); err != nil {
+		if err := scanresource.CheckScanContinuation(ctx); err != nil {
 			failures.Add(dirPath, err)
 			return totalItems, extractionStats, failures.Err()
 		}
@@ -281,6 +289,7 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 			continue
 		}
 
+		previousStatus, previousError := subdirNode.ScanStatus, subdirNode.ScanError
 		var nodeStateErr error
 		if err := s.repo.ResetNodeState(subdirNode, "running"); err != nil {
 			failures.Add(subdir.Path, err)
@@ -292,6 +301,12 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 		}
 		items, subdirExtractionStats, scanErr := s.scanPreparedDirectoryWithCatalogPath(ctx, contentReader, catalogProvider, connInfo, resource, tenantID, subdir.Path, childCatalogPath, subdirNode, itemTerm, scanDepth, force, plan)
 		extractionStats = scanflow.MergeExtractionCounts(extractionStats, subdirExtractionStats)
+		if stop := scanresource.CheckScanContinuation(ctx); errors.Is(stop, scanresource.ErrScanCancellationRequested) {
+			err := s.repo.RestoreInterruptedNode(subdirNode, previousStatus, previousError)
+			return totalItems + items, extractionStats, errors.Join(stop, err)
+		} else if scanErr == nil {
+			scanErr = stop
+		}
 		if scanErr != nil {
 			s.log.Warn("递归扫描子目录失败", "path", subdir.Path, "error", scanErr)
 			failures.Add(subdir.Path, scanErr)
@@ -309,7 +324,7 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectoryWithCatalogPath(
 		totalItems += items
 	}
 
-	if err := ctx.Err(); err != nil {
+	if err := scanresource.CheckScanContinuation(ctx); err != nil {
 		return totalItems, extractionStats, err
 	}
 	reconcileScannedDirectory()

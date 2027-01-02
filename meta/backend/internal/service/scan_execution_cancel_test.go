@@ -52,10 +52,10 @@ func exerciseScanCancellation(t *testing.T, db *gorm.DB) {
 				return nil
 			}
 			// Permission denial and another tenant must leave the exact execution intact.
-			if _, err := s.CancelPGCollection(ctx, 7, run.ExecutionID, actor, func(context.Context, uint) error { return commonapi.ErrForbidden }); !errors.Is(err, commonapi.ErrForbidden) {
+			if _, err := s.CancelManagedScan(ctx, 7, run.ExecutionID, actor, func(context.Context, uint) error { return commonapi.ErrForbidden }); !errors.Is(err, commonapi.ErrForbidden) {
 				t.Fatal(err)
 			}
-			if _, err := s.CancelPGCollection(ctx, 8, run.ExecutionID, actor, allow); !errors.Is(err, commonapi.ErrNotFound) {
+			if _, err := s.CancelManagedScan(ctx, 8, run.ExecutionID, actor, allow); !errors.Is(err, commonapi.ErrNotFound) {
 				t.Fatal(err)
 			}
 			var clean execution.TaskExecution
@@ -89,7 +89,7 @@ func exerciseScanCancellation(t *testing.T, db *gorm.DB) {
 					t.Fatal(err)
 				}
 			}
-			result, err := s.CancelPGCollection(ctx, 7, run.ExecutionID, actor, allow)
+			result, err := s.CancelManagedScan(ctx, 7, run.ExecutionID, actor, allow)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -126,7 +126,7 @@ func exerciseScanCancellation(t *testing.T, db *gorm.DB) {
 					t.Fatal("cancelled execution claimed", err)
 				}
 			}
-			final, err := s.CancelPGCollection(ctx, 7, run.ExecutionID, actor, allow)
+			final, err := s.CancelManagedScan(ctx, 7, run.ExecutionID, actor, allow)
 			finalJSON, _ := json.Marshal(final.Metadata[scanCancellationKey])
 			if err != nil || final.Status != "cancelled" || final.CompletedAt == nil || !bytes.Equal(finalJSON, intentJSON) {
 				t.Fatalf("idempotent cancel %v %v", final, err)
