@@ -48,9 +48,9 @@ class ReviewTask:
 
 
 DEFAULT_TASKS = (
-    ReviewTask("load_confirmed_candidates", "candidate_load", ()),
+    ReviewTask("load_confirmed_candidates", "land_conversion_load", ()),
     ReviewTask("dual_temporal_evidence_review", "land_conversion_review", ("load_confirmed_candidates",)),
-    ReviewTask("save_review_result", "candidate_save", ("dual_temporal_evidence_review",)),
+    ReviewTask("save_review_result", "land_conversion_save", ("dual_temporal_evidence_review",)),
 )
 
 
@@ -66,50 +66,20 @@ def _tasks(definition: dict[str, Any] | None) -> tuple[ReviewTask, ...]:
         if not isinstance(item, dict) or not isinstance(item.get("id"), str):
             raise LandConversionError("workflow task must have a string id")
         task_id = item["id"]
-        if task_id in ids:
-            raise LandConversionError("duplicate workflow task id")
+        if not task_id.strip() or task_id != task_id.strip() or task_id in ids:
+            raise LandConversionError("invalid or duplicate workflow task id")
         ids.add(task_id)
         deps = item.get("depends_on")
         if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
             raise LandConversionError("workflow task depends_on must be a string array")
         result.append(ReviewTask(task_id, item.get("operator"), tuple(deps)))
-    expected = {task.id: task for task in DEFAULT_TASKS}
-    actual = {task.id: task for task in result}
-    if set(actual) != set(expected) or any(
-        actual[key].operator != expected[key].operator or actual[key].depends_on != expected[key].depends_on
-        for key in expected
-    ):
+    by_operator = {task.operator: task for task in result if isinstance(task.operator, str)}
+    if len(result) != 3 or set(by_operator) != LAND_CONVERSION_OPERATORS:
         raise LandConversionError("invalid land conversion workflow shape")
-    _topological_order(result)
-    return tuple(result)
-
-
-def _topological_order(tasks: list[ReviewTask] | tuple[ReviewTask, ...]) -> list[str]:
-    by_id = {task.id: task for task in tasks}
-    if len(by_id) != len(tasks):
-        raise LandConversionError("duplicate workflow task id")
-    for task in tasks:
-        if any(dep not in by_id for dep in task.depends_on):
-            raise LandConversionError("workflow dependency does not exist")
-    visiting: set[str] = set()
-    visited: set[str] = set()
-    order: list[str] = []
-
-    def visit(task_id: str):
-        if task_id in visiting:
-            raise LandConversionError("workflow contains a cycle")
-        if task_id in visited:
-            return
-        visiting.add(task_id)
-        for dep in by_id[task_id].depends_on:
-            visit(dep)
-        visiting.remove(task_id)
-        visited.add(task_id)
-        order.append(task_id)
-
-    for task in tasks:
-        visit(task.id)
-    return order
+    load, review, save = (by_operator[step.operator] for step in DEFAULT_TASKS)
+    if load.depends_on or review.depends_on != (load.id,) or save.depends_on != (review.id,):
+        raise LandConversionError("invalid land conversion workflow shape")
+    return load, review, save
 
 
 def _number(value: Any, name: str) -> float:
@@ -161,17 +131,17 @@ def _window_stats(dataset, bbox: tuple[int, int, int, int]) -> dict[str, Any]:
     bands = dataset.ReadAsArray(x1, y1, width, height, band_list=[1, 2, 3])
     if bands is None or bands.shape[0] < 3:
         raise LandConversionError("failed to read source image window")
-    rgb = bands[:3].astype(np.float32)
+    rgb = bands[:3]
     finite = np.isfinite(rgb).all(axis=0)
     if not finite.any():
         raise LandConversionError("source image window contains no valid pixels")
     values = rgb[:, finite]
-    gray = values.mean(axis=0)
+    gray = values.mean(axis=0, dtype=np.float64)
     return {
         "bbox_width": width,
         "bbox_height": height,
         "valid_pixel_count": int(finite.sum()),
-        "mean_rgb": [round(float(v), 3) for v in values.mean(axis=1)],
+        "mean_rgb": [round(float(v), 3) for v in values.mean(axis=1, dtype=np.float64)],
         "mean_brightness": round(float(gray.mean()), 3),
         "brightness_stddev": round(float(gray.std()), 3),
     }
@@ -184,6 +154,10 @@ def _feature(candidate: dict[str, Any], early: Path, late: Path, early_stats: di
         "candidate_id": candidate.get("candidate_id"),
         "suspected_type": candidate.get("suspected_type") or candidate.get("type"),
         "confidence": candidate.get("confidence"),
+        "evidence_grade": candidate.get("evidence_grade"),
+        "priority": candidate.get("priority"),
+        "note": candidate.get("note"),
+        "formal_enforcement": False,
         "review_status": candidate.get("review_status"),
         "user_confirmation": candidate.get("user_confirmation"),
         "formal_geospatial": False,
@@ -209,7 +183,8 @@ def execute_land_conversion_workflow(
 ) -> dict[str, Any]:
     """Execute the deterministic review DAG and atomically write GeoJSON output."""
     tasks = _tasks(workflow_def)
-    if not isinstance(manifest, dict) or not manifest.get("schema", "").startswith("addp.land_conversion"):
+    if (not isinstance(manifest, dict) or not isinstance(manifest.get("schema"), str)
+            or not manifest["schema"].startswith("addp.land_conversion")):
         raise LandConversionError("invalid land conversion manifest schema")
     if manifest.get("status") not in {"user_confirmed", "suspected_pending"}:
         raise LandConversionError("manifest must be user_confirmed or suspected_pending")
@@ -225,12 +200,11 @@ def execute_land_conversion_workflow(
         late = _resolve(candidate.get("late_image"), root)
         early_ds = _open_rgb(early)
         late_ds = _open_rgb(late)
-        early_bbox = _bbox(candidate, early_ds.RasterXSize, early_ds.RasterYSize)
-        late_bbox = _bbox(candidate, late_ds.RasterXSize, late_ds.RasterYSize)
-        if early_bbox != late_bbox:
-            raise LandConversionError("candidate pixel bbox differs between temporal images")
-        early_stats = _window_stats(early_ds, early_bbox)
-        late_stats = _window_stats(late_ds, late_bbox)
+        if (early_ds.RasterXSize, early_ds.RasterYSize) != (late_ds.RasterXSize, late_ds.RasterYSize):
+            raise LandConversionError("temporal images have different pixel dimensions")
+        bbox = _bbox(candidate, early_ds.RasterXSize, early_ds.RasterYSize)
+        early_stats = _window_stats(early_ds, bbox)
+        late_stats = _window_stats(late_ds, bbox)
         features.append(_feature(candidate, early, late, early_stats, late_stats))
         early_ds = None
         late_ds = None
@@ -270,7 +244,10 @@ def is_land_conversion_workflow(definition: Any) -> bool:
     """Return whether a definition is the fixed, three-step land conversion DAG."""
     if not isinstance(definition, dict) or not isinstance(definition.get("tasks"), list):
         return False
-    return {task.get("operator") for task in definition["tasks"] if isinstance(task, dict)} == LAND_CONVERSION_OPERATORS
+    tasks = definition["tasks"]
+    return (len(tasks) == 3 and all(isinstance(task, dict) and isinstance(task.get("operator"), str)
+                                   for task in tasks)
+            and {task["operator"] for task in tasks} == LAND_CONVERSION_OPERATORS)
 
 
 def validate_land_conversion_workflow(definition: dict[str, Any], runtime: dict[str, Any]) -> tuple[list[dict[str, Any]], Path]:
@@ -287,24 +264,25 @@ def validate_land_conversion_workflow(definition: dict[str, Any], runtime: dict[
     validate_execution_authorization(definition, operator_effects=effects, runtime=runtime)
     tasks = validate_workflow_def(definition, operator_ids=effects)
     by_id = {task["id"]: task for task in tasks}
-    expected = {
-        "load_confirmed_candidates": ("land_conversion_load", ()),
-        "dual_temporal_evidence_review": ("land_conversion_review", ("load_confirmed_candidates",)),
-        "save_review_result": ("land_conversion_save", ("dual_temporal_evidence_review",)),
-    }
-    if set(by_id) != set(expected) or any(
-        by_id[key]["operator"] != operator or tuple(by_id[key]["depends_on"]) != deps
-        for key, (operator, deps) in expected.items()
-    ):
-        raise LandConversionError("invalid land conversion workflow shape")
+    load, review, save = (by_id[step.id] for step in _tasks({"tasks": tasks}))
+
+    def refers_to(value, parent):
+        return value in ({"$ref": parent["id"]}, {"$ref": parent["id"], "port": "result"})
+
+    if (set(load["params"]) != {"access_plan"} or set(review["params"]) != {"manifest"}
+            or set(save["params"]) != {"reviewed", "access_plan"}
+            or not refers_to(review["params"]["manifest"], load)
+            or not refers_to(save["params"]["reviewed"], review)):
+        raise LandConversionError("invalid land conversion workflow parameters")
     binding = runtime.get("land_conversion_execution")
-    if not isinstance(binding, dict) or set(binding) != {"allowed_root"}:
+    if (not isinstance(binding, dict) or set(binding) != {"allowed_root"}
+            or not isinstance(binding["allowed_root"], str) or not Path(binding["allowed_root"]).is_absolute()):
         raise LandConversionError("runtime.land_conversion_execution.allowed_root is required")
     root = Path(binding["allowed_root"]).expanduser().resolve()
     if not root.is_dir():
         raise LandConversionError("land conversion allowed root is unavailable")
-    load_plan = by_id["load_confirmed_candidates"]["params"].get("access_plan")
-    save_plan = by_id["save_review_result"]["params"].get("access_plan")
+    load_plan = load["params"]["access_plan"]
+    save_plan = save["params"]["access_plan"]
     try:
         source = require_source_plan({"access_plan": load_plan})["source"]
         target = require_target_plan({"access_plan": save_plan})["target"]
@@ -321,7 +299,7 @@ def validate_land_conversion_workflow(definition: dict[str, Any], runtime: dict[
                 Path(access["path"]).expanduser().resolve().relative_to(root)
             except (KeyError, TypeError, ValueError):
                 raise LandConversionError("land conversion access path is outside the authorized root") from None
-    return tasks, root
+    return [load, review, save], root
 
 
 class LandConversionPipeline:
@@ -337,10 +315,12 @@ class LandConversionPipeline:
         from addp_common.workflow_runtime import WorkflowRunner
 
         tasks, allowed_root = validate_land_conversion_workflow(workflow_def, self.runtime)
-        by_id = {task["id"]: task for task in tasks}
-        source_plan = by_id["load_confirmed_candidates"]["params"]["access_plan"]
-        target_plan = by_id["save_review_result"]["params"]["access_plan"]
+        load, _, save = tasks
+        source_plan = load["params"]["access_plan"]
+        target_plan = save["params"]["access_plan"]
         review_path = self.workspace / "land-conversion-review.geojson"
+
+        summary = {}
 
         def invoke(name, params):
             if name == "land_conversion_load":
@@ -351,13 +331,11 @@ class LandConversionPipeline:
                     raise LandConversionError("land conversion manifest is not valid UTF-8 JSON") from exc
                 return manifest
             if name == "land_conversion_review":
-                execute_land_conversion_workflow(params["manifest"], review_path, allowed_root=allowed_root)
-                body = json.loads(review_path.read_text(encoding="utf-8"))
-                return {"__ports__": {"reviewed": review_path, "result": {
-                    "status": body["properties"]["workflow_status"],
-                    "candidate_count": body["properties"]["candidate_count"],
-                    "coordinate_reference": body["properties"]["coordinate_reference"],
-                }}}
+                result = execute_land_conversion_workflow(params["manifest"], review_path, allowed_root=allowed_root,
+                                                          workflow_def=workflow_def)
+                summary.update(status=result["status"], candidate_count=result["candidate_count"],
+                               coordinate_reference="panorama_pixel")
+                return review_path
             if name == "land_conversion_save":
                 receipt = publish_target_file(params["reviewed"], target_plan)
                 return {"uploaded_files": receipt["uploaded_files"], "uploaded_bytes": receipt["uploaded_bytes"],
@@ -368,8 +346,8 @@ class LandConversionPipeline:
             if isinstance(value, dict) and "candidates" in value and "schema" in value:
                 return {"schema": value.get("schema"), "status": value.get("status"),
                         "candidate_count": len(value.get("candidates", []))}
-            if isinstance(value, dict) and "reviewed" in value and "result" in value:
-                return value["result"]
+            if value == review_path:
+                return summary
             return value
 
         runner = WorkflowRunner(LAND_CONVERSION_OPERATORS, invoke, result_projector=project)
