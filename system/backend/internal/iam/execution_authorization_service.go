@@ -479,6 +479,16 @@ func (s *ExecutionAuthorizationService) IssueFromExecution(
 		}); err != nil {
 			return err
 		}
+		// Remote scope checks and audit writes can outlast the original leases.
+		// Recheck under the issuing transaction so a late decision rolls back both
+		// the new authorization and its success audit. Renewals do not shorten the
+		// durable authorization itself.
+		if audience == commonExecution.AudienceTransfer {
+			live, err := tx.GetExecutionAuthorizationProvenance(ctx, input.ParentExecutionID, input.ExecutionID, audience, input.Attempt, input.LeaseToken)
+			if err != nil || live.TenantID != provenance.TenantID || live.ActorPrincipalID != principal.ID || live.ActorTenantMembershipID != membership.ID || live.IssuedAuthorizationVersion != principal.AuthorizationVersion {
+				return ErrExecutionAuthorizationUnavailable
+			}
+		}
 		issued = &IssuedExecutionAuthorization{
 			ID: authorization.ID, ExecutionID: authorization.ExecutionID, Audience: audience,
 			Accesses:  cloneExecutionEngineAccessScopes(accesses),
@@ -589,7 +599,18 @@ func (s *ExecutionAuthorizationService) AuthorizeEngineAccess(
 			authorization.ExecutionID != input.ExecutionID || authorization.Audience == "" {
 			return ErrExecutionAuthorizationUnavailable
 		}
-		if authorization.SourceExecutionAttempt != nil || authorization.SourceExecutionLeaseToken != nil {
+		accessUntil := authorization.ExpiresAt.UTC()
+		leased := authorization.SourceExecutionAttempt != nil || authorization.SourceExecutionLeaseToken != nil
+		transferChild := authorization.Audience == commonExecution.AudienceTransfer && leased
+		if transferChild {
+			claim, err := tx.transferAuthorizationLease(ctx, authorization)
+			if err != nil {
+				return ErrExecutionAuthorizationUnavailable
+			}
+			if claim.LeaseExpiresAt.Before(accessUntil) {
+				accessUntil = claim.LeaseExpiresAt
+			}
+		} else if leased {
 			current, err := tx.ExecutionAuthorizationLeaseCurrent(ctx, authorization)
 			if err != nil || !current {
 				return ErrExecutionAuthorizationUnavailable
@@ -651,13 +672,19 @@ func (s *ExecutionAuthorizationService) AuthorizeEngineAccess(
 			}
 			developWrite = !workflow
 		}
+		if transferChild {
+			now, err := tx.CurrentDatabaseTime(ctx)
+			if err != nil || !accessUntil.After(now) {
+				return ErrExecutionAuthorizationUnavailable
+			}
+		}
 		authorized = &AuthorizedExecutionEngineAccess{
 			ActorPrincipalID: authorization.ActorPrincipalID, TenantMembershipID: authorization.TenantMembershipID, IssuedAuthorizationVersion: authorization.IssuedAuthorizationVersion,
 			DevelopSQLWrite: developWrite,
 			AuthorizationID: authorization.ID, ExecutionID: authorization.ExecutionID,
 			Audience: authorization.Audience, EngineID: input.EngineID,
 			Effects: append([]string(nil), requiredEffects...), TenantID: input.TenantID,
-			ExpiresAt: authorization.ExpiresAt.UTC(),
+			ExpiresAt: accessUntil,
 		}
 		return nil
 	})
