@@ -292,7 +292,7 @@ const sourceReadRuleCTEs = `, targets AS (
        target.value->>'whole_read_hash' AS whole_read_hash,
        target.value->>'previous_git_fingerprint' AS previous_git_fingerprint,
        target.value->>'previous_git_hash' AS previous_git_hash,
-       COALESCE(target.value->'binding'->'file_composition'->>'format' IN ('kml','kmz','netcdf','html','gim'), false) AS exact_nfs_read
+       COALESCE(target.value->'binding'->'file_composition'->>'format' IN ('kml','kmz','netcdf','html','gim'), false) AS exact_file_read
 	FROM input, jsonb_array_elements(input.targets) WITH ORDINALITY AS target(value, ordinality)
  CROSS JOIN LATERAL (SELECT CASE WHEN jsonb_exists(target.value->'binding', 'file_composition') THEN
    (SELECT ref->'target' FROM jsonb_array_elements(target.value->'binding'->'file_composition'->'refs') AS ref
@@ -306,7 +306,7 @@ const sourceReadRuleCTEs = `, targets AS (
  JOIN system.engine_access_grants g ON g.tenant_id=input.tenant_id AND g.engine_id=target.engine_id
   AND (target.history IS NOT TRUE OR g.version_scope='history')
   AND (target.proven_boundary->'scope'->>'format' IS DISTINCT FROM 'parquet' OR target.requested_action <> 'read')
-  AND (NOT target.exact_nfs_read OR target.requested_action <> 'read')
+  AND (NOT target.exact_file_read OR target.requested_action <> 'read')
   AND g.node_recursive IS NOT NULL AND system.source_node_covers(g.catalog_path,g.node_recursive,target.path)
   AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(target.proven_boundary->'file_composition'->'refs','[]'::jsonb)) AS ref
     WHERE system.source_node_covers(g.catalog_path,g.node_recursive,ref->'target') IS NOT TRUE)
@@ -344,7 +344,8 @@ CASE WHEN NOT EXISTS (SELECT 1 FROM current_source) THEN 'source_unavailable'
                       AND (target.requested_action = 'metadata_read' OR
                        ((target.path->'segments'->-1->>'term'='index') = (e.engine_type='elasticsearch')
                        AND (target.path->'segments'->-1->>'term'='topic') = (e.engine_type='kafka')
-                       AND (target.path->'segments'->-1->>'term'='keyspace') = (e.engine_type='redis') AND (NOT target.exact_nfs_read OR e.engine_type='nfs')
+                       AND (target.path->'segments'->-1->>'term'='keyspace') = (e.engine_type='redis') AND (NOT target.exact_file_read OR
+                            e.engine_type=CASE WHEN target.path->'segments'->-1->>'term'='object' AND target.proven_boundary->'file_composition'->>'format'='gim' THEN 'minio' ELSE 'nfs' END)
                        AND (target.path->'segments'->-1->>'term' <> 'file' OR
                             CASE WHEN e.engine_type='git' THEN
                               target.proven_boundary->'native_target'=target.path
