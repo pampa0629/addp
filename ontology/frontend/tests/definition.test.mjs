@@ -125,10 +125,16 @@ test('translations have matching leaves and lifecycle and build registration exi
     keys(JSON.parse(read('../src/i18n/zh-cn.json')))
   )
   const root = '../../..'
-  assert.match(
-    read(`${root}/scripts/dev/start.sh`),
-    /FRONTEND_CONFIGS\+=\("ontology:\$\{ONTOLOGY_FE_PORT\}:ontology\/frontend"\)/
-  )
+  const manifest = JSON.parse(read(`${root}/console/frontend/src/config/module-manifest.json`))
+  const entries = manifest.frontends.filter(entry => entry.key === 'ontology' || entry.console_key === 'ontology')
+  assert.equal(entries.length, 1, 'Ontology must have one shared startup and Console entry')
+  const [entry] = entries
+  assert.equal(entry.key, 'ontology')
+  assert.equal(entry.directory, 'ontology/frontend')
+  assert.equal(entry.start_flag, 'START_ONTOLOGY_FRONTEND')
+  assert.equal(entry.port_env, 'ONTOLOGY_FE_PORT')
+  assert.equal(entry.console_key, 'ontology')
+  assert.equal(entry.url_segment, 'ontology')
   // Manifest generation and offline export are exercised by test-compose-release.
   for (const file of ['build-images.sh', 'push-images.sh'])
     assert.match(read(`${root}/scripts/build/${file}`), /ontology-frontend/)
@@ -139,5 +145,4 @@ test('translations have matching leaves and lifecycle and build registration exi
   assert.match(read(`${root}/nginx/nginx.conf`), /ontology-frontend:80/)
   const portal = read(`${root}/console/frontend/src/config/portalConfig.js`)
   assert.match(portal, /ontology\.revision\.read/)
-  assert.match(portal, /ontology:\s+_url\('ontology'\)/)
 })
