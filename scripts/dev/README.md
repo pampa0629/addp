@@ -25,7 +25,7 @@ scripts/dev/
 ├── stop.sh            # 停止所有开发服务
 ├── stop-exact-process.sh # 仅供 addp-online T4 精确停止正式进程
 ├── restart.sh         # 智能重启服务；纯扩展服务参数支持局部重启
-├── keepalive.sh       # 托管命令环境前台保活入口
+├── keepalive.sh       # 托管命令环境保活入口
 ├── ai-workflow.sh       # AI Workflow 原生依赖、健康核验与 PID 启动
 ├── document-workflow.sh # Document 原生依赖准备、版本检查与 PID 启动
 ├── modtidy.sh         # 清理 Go 模块依赖
@@ -139,7 +139,7 @@ SuperMap Workflow 首次使用或升级 iObjects C++ SDK、许可时，通过 `S
 
 ### keepalive.sh
 
-**功能**: 为 Codex 等托管命令环境提供前台保活入口。
+**功能**: 为 Codex 等托管命令环境提供前台和独立会话两种保活方式。
 
 **背景**: `start.sh` 和 `restart.sh` 会以后台进程方式启动开发服务。在普通终端中脚本退出后后台服务会继续运行；但 Codex 等托管命令执行环境可能会在命令结束时回收其派生的后台进程，导致脚本内健康检查通过、脚本退出后端口立刻不可用。
 
@@ -151,13 +151,11 @@ bash scripts/dev/keepalive.sh restart -orchestrator
 # 启动指定模块并保持命令前台运行
 bash scripts/dev/keepalive.sh start -system
 
-# 全量重启并保持命令前台运行
-bash scripts/dev/keepalive.sh restart -all
+# 经授权、无其他持锁者时，全量重启并与调用方进程组隔离
+bash scripts/dev/keepalive.sh --detach restart -all
 ```
 
-**退出行为**: `Ctrl+C`、宿主回收、TERM 或脚本异常退出时只释放生命周期锁并保留已托管服务，避免命令会话结束造成页面全部离线。需要停止时显式执行 `scripts/dev/stop.sh`，该请求会排入当前 keepalive 并由持有者安全执行。keepalive 会把退出原因、退出码、PID 和托管范围追加记录到 `.dev-state/keepalive-exit.log`。
-
-**生命周期锁**: 整个托管周期持有 `.dev-state/lifecycle.lock`。宿主回收时释放锁但不停止服务。已有 keepalive 持锁时，外部 `start.sh`、`restart.sh` 或 `stop.sh` 会进入 `.dev-state/lifecycle-requests` 请求队列，由 keepalive 所有者串行执行并同步返回结果。失效锁会先原子隔离到 `.dev-state/lifecycle-stale/`，再允许新的持有者接管，不会因为残留目录长期阻塞，也不会自动停止现有进程。锁的所有权与继承规则见[生命周期规范](../../docs/spec/addp开发服务生命周期与构建身份规范.md#一生命周期互斥)。
+使用 `--detach` 时，调用方等到初始启动成功、持锁进程写入本次就绪回执后返回。启动前会打印 PID 和本次私有日志路径。调用方提前退出时先核对持锁 PID、日志和实际就绪状态，勿再次发起全量重启。已持锁的前台保活不会自动转为独立会话。停止、失效锁和保护范围见[生命周期规范](../../docs/spec/addp开发服务生命周期与构建身份规范.md#1-生命周期互斥)。
 
 **已有 keepalive 下追加模块**: keepalive 已经保活整套环境时，可以直接执行 `bash scripts/dev/start.sh -ai-workflow` 或 `bash scripts/dev/restart.sh -ai-workflow`。命令不会夺取锁或停止未选模块，而是等待现有 keepalive 串行执行目标模块。请求失败会返回目标脚本的原始退出码和输出，keepalive 退出或 TERM 清理期间到达的请求不会伪装成成功。
 
