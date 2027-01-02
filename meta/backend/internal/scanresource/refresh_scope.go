@@ -9,6 +9,19 @@ import (
 	"github.com/addp/common/engine/plugin"
 )
 
+// An exact object can only narrow a verified management scope. It never
+// supplies collection authority or a committed production receipt.
+type exactRefreshObjectKey struct{}
+
+func WithExactRefreshObject(ctx context.Context, target plugin.EngineCatalogPath) context.Context {
+	return context.WithValue(ctx, exactRefreshObjectKey{}, target)
+}
+
+func ExactRefreshObject(ctx context.Context) (plugin.EngineCatalogPath, bool) {
+	target, ok := ctx.Value(exactRefreshObjectKey{}).(plugin.EngineCatalogPath)
+	return target, ok
+}
+
 type metadataRefreshScopeKey struct{}
 type directDirectoryRefreshKey struct{}
 type verifiedRefreshItemRefsKey struct{}
@@ -52,7 +65,7 @@ func MetadataRefreshScope(ctx context.Context) *authorization.MetadataRefreshSco
 // CheckRefreshEnumeration is a local maximum-range check; the current source
 // authorization callback must also pass before every actual Catalog call.
 func CheckRefreshEnumeration(ctx context.Context, target plugin.EngineCatalogPath, recursive bool) error {
-	if hasCommittedContentTargets(ctx) {
+	if ctx.Value(exactRefreshObjectKey{}) != nil || hasCommittedContentTargets(ctx) {
 		return commonapi.ErrForbidden
 	}
 	scope := MetadataRefreshScope(ctx)
@@ -76,6 +89,9 @@ func CheckRefreshEnumeration(ctx context.Context, target plugin.EngineCatalogPat
 }
 
 func CheckRefreshContent(ctx context.Context, target plugin.EngineCatalogPath) error {
+	if exact, ok := ExactRefreshObject(ctx); ok && (MetadataRefreshScope(ctx) == nil || !reflect.DeepEqual(exact, target)) {
+		return commonapi.ErrForbidden
+	}
 	if targets, present := ctx.Value(committedContentTargetsKey{}).([]plugin.EngineCatalogPath); present {
 		for _, allowed := range targets {
 			if reflect.DeepEqual(allowed, target) {

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"path"
 	"reflect"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/execution"
+	"github.com/addp/common/format/plugins/gim"
 	commonmodels "github.com/addp/common/models"
 	"github.com/addp/common/resourcetree"
 	"github.com/addp/meta/internal/models"
@@ -34,6 +36,37 @@ func (s *ScanExecutionService) SetMetadataRefreshScopeClient(client metadataRefr
 	s.refreshScopes = client
 }
 
+const refreshObjectFingerprint = "refresh_object_fingerprint"
+
+// Resolve from Meta's current tenant-owned item and parent chain. A historical
+// deep scan may lack GIM facts, so no content-read grant is inferred here.
+func (s *ScanExecutionService) gimRefreshObject(ctx context.Context, tenant, engine, itemID uint) (plugin.EngineCatalogPath, string, error) {
+	var item models.MetaItem
+	db := s.db.WithContext(ctx)
+	if err := db.Where("tenant_id=? AND engine_id=? AND id=?", tenant, engine, itemID).First(&item).Error; err != nil {
+		return plugin.EngineCatalogPath{}, "", err
+	}
+	if !strings.EqualFold(path.Ext(item.FullName), ".gim") {
+		return plugin.EngineCatalogPath{}, "", nil
+	}
+	lookup, err := loadMetadataIdentityNodes(db, tenant, []models.MetaItem{item})
+	if err != nil {
+		return plugin.EngineCatalogPath{}, "", err
+	}
+	target, err := metadataItemTarget(lookup, item)
+	if err != nil {
+		return plugin.EngineCatalogPath{}, "", err
+	}
+	desc := scanflow.KnownItemDescriptorFromAttributes(item.Attributes)
+	fp, err := authorizationfacts.PrimaryCandidateFingerprint(target)
+	if err != nil || fp != item.Fingerprint || desc.Layout != "single" || len(desc.Refs) != 0 ||
+		desc.PhysicalPath != item.FullName || desc.StorageBucket == "" ||
+		!gim.MatchesSource(engine, "minio", item.ItemType, item.FullName, desc.StorageBucket, target) {
+		return plugin.EngineCatalogPath{}, "", commonapi.ErrForbidden
+	}
+	return target, fp, nil
+}
+
 func (s *ScanExecutionService) prepareManualRefreshScope(ctx context.Context, origin *execution.TaskExecution, resource *commonmodels.Engine, req *models.ScanRequest, scope scanflow.Scope) (*authorization.MetadataRefreshScope, error) {
 	// System checks MinIO management eligibility. The frozen selector limits
 	// reads to the resolved directory or the explicit selectors.
@@ -44,6 +77,22 @@ func (s *ScanExecutionService) prepareManualRefreshScope(ctx context.Context, or
 	}
 	managedObjectScan := manualMinIO && req.ItemID == 0 && len(scope.RefGroups) == 0 &&
 		(len(scope.CatalogPaths) > 0 || len(scope.Targets) > 0)
+	// An Item request stays in item mode. Only System can qualify the
+	// operator for managed scanning, including before a GIM summary exists.
+	if origin != nil && resource.EngineType == "minio" && req.ItemID != 0 && scope.ScanDepth == scanflow.ScanDepthDeep &&
+		(scope.Source == execution.ModuleManager || scope.Source == execution.ModuleMeta) {
+		_, fp, err := s.gimRefreshObject(ctx, uint(origin.TenantID), resource.ID, req.ItemID)
+		if err != nil {
+			return nil, err
+		}
+		if fp != "" {
+			if scope.Mode != scanflow.ModeItem || req.NodeID != 0 || len(req.CatalogPaths)+len(req.Targets)+len(req.RefGroups) != 0 {
+				return nil, commonapi.ErrBadRequest
+			}
+			origin.ExecutionConfig[refreshObjectFingerprint] = fp
+			managedObjectScan = true
+		}
+	}
 	if origin == nil || (resource.EngineType != "postgresql" && resource.EngineType != "nfs" && !managedObjectScan) {
 		return nil, nil
 	}

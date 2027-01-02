@@ -14,6 +14,7 @@ import (
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/execution"
 	commonmodels "github.com/addp/common/models"
+	"github.com/addp/meta/internal/scanflow"
 	"github.com/addp/meta/internal/scanresource"
 )
 
@@ -96,9 +97,34 @@ func (s *ScanExecutionService) bindCollectionRead(ctx context.Context, run *exec
 	ctx = scanresource.WithCollectionReadCheck(ctx, check)
 	if refresh != nil {
 		ctx = scanresource.WithMetadataRefreshScope(ctx, refresh)
+		if run.ExecutionConfig["engine_type"] == "minio" {
+			return s.bindObjectRefresh(ctx, run, facts.EngineID)
+		}
 		if refresh.Query.Kind == "node" && run.ExecutionConfig["engine_type"] == "nfs" {
 			ctx = scanresource.WithScanCheckpoint(ctx, func(call context.Context) error { return s.checkScanCancellation(call, run.TenantID, run.ExecutionID) })
 		}
 	}
 	return ctx, nil
+}
+
+// The execution plan digest includes both selectors. Recheck the ID against
+// the frozen fingerprint before narrowing the management scope to one object.
+func (s *ScanExecutionService) bindObjectRefresh(ctx context.Context, run *execution.TaskExecution, engineID uint) (context.Context, error) {
+	cfg := scanflow.ParseExecutionConfig(run.ExecutionConfig)
+	raw, present := run.ExecutionConfig[refreshObjectFingerprint]
+	if !present && cfg.ItemID == 0 {
+		return ctx, nil
+	}
+	frozen, _ := raw.(string)
+	if frozen == "" || cfg.ItemID == 0 || cfg.ScanDepth != scanflow.ScanDepthDeep || len(cfg.Targets)+len(cfg.CatalogPaths)+len(cfg.RefGroups) != 0 {
+		return nil, commonapi.ErrForbidden
+	}
+	target, fp, err := s.gimRefreshObject(ctx, uint(run.TenantID), engineID, cfg.ItemID)
+	if err != nil {
+		return nil, err
+	}
+	if fp != frozen || scanresource.CheckRefreshContent(ctx, target) != nil {
+		return nil, commonapi.ErrForbidden
+	}
+	return scanresource.WithExactRefreshObject(ctx, target), nil
 }

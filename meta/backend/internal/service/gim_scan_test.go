@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"gorm.io/gorm"
 	"io"
 	"log/slog"
 	"net"
@@ -12,19 +14,23 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/authorization"
 	"github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/execution"
 	"github.com/addp/common/format/plugins/gim"
 	"github.com/addp/common/jsonmap"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/metatest"
 	"github.com/addp/meta/internal/models"
 	metaRepo "github.com/addp/meta/internal/repository"
+	"github.com/addp/meta/internal/scanflow"
 	"github.com/addp/meta/internal/scanresource"
 	"github.com/addp/meta/internal/scanruntime"
-	"gorm.io/gorm"
+	"github.com/google/uuid"
 )
 
 type gimScanSource struct{ fileFactsScanProvider }
@@ -201,10 +207,25 @@ func TestGIMMinIOObjectScan(t *testing.T) {
 		}
 		return got
 	}
+	proof := func(want bool) {
+		t.Helper()
+		facts, err := NewMetadataQueryService(db).GetDataItemAuthorizationFacts(t.Context(), tenant, item().Fingerprint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = facts.ProvePrimaryTarget(plugin.ObjectItemPath(71, "assets", "models/grid.GIM"))
+		if (err == nil) != want {
+			t.Fatalf("want proof=%v err=%v", want, err)
+		}
+		if _, err = facts.ProvePrimaryTarget(plugin.ObjectItemPath(71, "assets", "models/other.GIM")); err == nil {
+			t.Fatal("sibling authorized")
+		}
+	}
 	if err := scan(ctx, "basic", true); err != nil {
 		t.Fatal(err)
 	}
 	initial := item()
+	proof(false)
 	if initial.ItemType != "object" || jsonmap.String(initial.Attributes, "item", "format") != "gim" || gim.ValidFacts(initial.Attributes) || provider.reads != 0 {
 		t.Fatal("invalid basic candidate")
 	}
@@ -215,6 +236,7 @@ func TestGIMMinIOObjectScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	deep := item()
+	proof(true)
 	if deep.ID != initial.ID || deep.ScannedDepth != "deep" || !gim.ValidFacts(deep.Attributes) || jsonmap.String(deep.Attributes, "storage", "engine_type") != "minio" || jsonmap.String(deep.Attributes, "storage", "physical_path") != name || jsonmap.String(deep.Attributes, "storage", "content_hash") != fmt.Sprintf("%x", sha256.Sum256(provider.files[name])) || provider.reads != 1 || calls.Load() != 2 {
 		t.Fatalf("invalid object scan: depth=%s reads=%d calls=%d valid=%t", deep.ScannedDepth, provider.reads, calls.Load(), gim.ValidFacts(deep.Attributes))
 	}
@@ -232,16 +254,124 @@ func TestGIMMinIOObjectScan(t *testing.T) {
 	if err := scan(ctx, "deep", false); err != nil {
 		t.Fatal(err)
 	}
+	proof(true)
 	if repaired := item(); repaired.ID != deep.ID || !gim.ValidFacts(repaired.Attributes) || provider.reads != 2 || calls.Load() != 4 {
 		t.Fatalf("unchanged legacy object skipped: reads=%d calls=%d", provider.reads, calls.Load())
 	}
+	t.Run("Manager single item refresh", func(t *testing.T) {
+		beforeReads, beforeCalls := provider.reads, calls.Load()
+		if err := db.Model(&deep).Update("attributes", deep.Attributes).Error; err != nil {
+			t.Fatal(err)
+		}
+		proof(false)
+		if _, err := rt.ItemRefresh.RefreshKnownItemByID(t.Context(), engine, tenant, initial.ID); !errors.Is(err, commonapi.ErrForbidden) || provider.reads != beforeReads {
+			t.Fatalf("unscoped item peek: %v reads=%d", err, provider.reads)
+		}
+		createTaskExecutionTable(t, db)
+		engine.Version = 3
+		engines := NewEngineService(db, nil)
+		engines.cacheEngine(tenant, engine)
+		scanner := NewScanService(db, engines)
+		scanner.runtimes = rt
+		runs := NewScanExecutionService(db, scanner, engines, nil)
+		user := WithScanRefreshCredential(withMetaTestUserOrigin(t.Context(), tenant, 33), "test-user")
+		req := models.ScanRequest{Source: "manager", ItemID: initial.ID, ScanDepth: "deep", Force: true}
+		allowed := false
+		runs.SetMetadataRefreshScopeClient(refreshScopeClientFunc(func(ctx context.Context, token string, q authorization.MetadataRefreshQuery) (*authorization.MetadataRefreshScope, error) {
+			if token != "test-user" || q.Kind != "engine" || q.Target.EngineID != engine.ID || q.Target.Segments[0].Term != "service" {
+				t.Fatal("wrong management query")
+			}
+			if !allowed {
+				return nil, commonapi.ErrForbidden
+			}
+			o, err := verifiedScanUserOrigin(ctx, tenant, 33)
+			if err != nil {
+				return nil, err
+			}
+			return &authorization.MetadataRefreshScope{TenantID: int64(tenant), EngineVersion: "3", Query: q, ObservedAt: time.Now(),
+				Operator: authorization.SharingFulfillmentOperator{PrincipalID: *o.ActorPrincipalID, MembershipID: *o.ActorTenantMembershipID, AuthorizationVersion: *o.IssuedAuthorizationVersion},
+				Ranges:   []authorization.MetadataRefreshRange{{Node: &authorization.SourceNodeScope{Target: q.Target, Recursive: true}}}}, nil
+		}))
+		if _, err := runs.CreateManualRun(user, tenant, 33, &req); !errors.Is(err, commonapi.ErrForbidden) {
+			t.Fatalf("unqualified Manager item refresh: %v", err)
+		}
+		allowed = true
+		mixed := req
+		mixed.CatalogPaths = []string{"assets/models/"}
+		if _, err := runs.CreateManualRun(user, tenant, 33, &mixed); !errors.Is(err, commonapi.ErrBadRequest) {
+			t.Fatalf("mixed selector: %v", err)
+		}
+		run, err := runs.CreateManualRun(user, tenant, 33, &req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved execution.TaskExecution
+		if err := db.First(&saved, run.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		config := scanflow.ParseExecutionConfig(saved.ExecutionConfig)
+		if config.ItemID != initial.ID || len(config.CatalogPaths)+len(config.RefGroups)+len(config.Targets) != 0 || config.Source != "manager" {
+			t.Fatal("selector changed")
+		}
+		lease := execution.Lease{ExecutionID: run.ExecutionID, TenantID: int(tenant), Attempt: 1, Token: uuid.NewString()}
+		checks := 0
+		runs.SetCollectionAuthorizationClient(collectionClientFunc(func(_ context.Context, tid uint, r execution.MetaCollectionAccessRequest) (*execution.MetaCollectionAccessObservation, error) {
+			checks++
+			if tid != tenant || r.ExecutionID != run.ExecutionID || r.Validate() != nil {
+				t.Fatal("wrong execution")
+			}
+			if !allowed {
+				return nil, commonapi.ErrForbidden
+			}
+			return &execution.MetaCollectionAccessObservation{ExecutionID: r.ExecutionID, ExecutionPlanDigest: r.ExecutionPlanDigest, ObservedAt: time.Now()}, nil
+		}))
+		if saved.ExecutionConfig[refreshObjectFingerprint] != initial.Fingerprint {
+			t.Fatal("missing frozen object fingerprint")
+		}
+		saved.ExecutionConfig[refreshObjectFingerprint] = commonModels.GenerateItemFingerprint(engine.ID, "assets/models/other.GIM")
+		if _, err := runs.bindCollectionRead(t.Context(), &saved, lease); !errors.Is(err, commonapi.ErrForbidden) {
+			t.Fatalf("changed object: %v", err)
+		}
+		saved.ExecutionConfig[refreshObjectFingerprint] = initial.Fingerprint
+		bound, err := runs.bindCollectionRead(t.Context(), &saved, lease)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if scanresource.CheckRefreshEnumeration(bound, plugin.ObjectDirectoryPath(71, "assets", "models"), false) == nil || scanresource.CheckRefreshContent(bound, plugin.ObjectItemPath(71, "assets", "models/other.GIM")) == nil {
+			t.Fatal("item refresh expanded into parent or sibling")
+		}
+		opts := scanflow.Options{Context: bound, TenantID: tenant, EngineID: config.EngineID, ItemID: config.ItemID, Source: config.Source, ScanDepth: config.ScanDepth, Force: config.Force}
+		allowed = false
+		if _, err := scanner.ScanEngineWithOptions(opts); err == nil || provider.reads != beforeReads {
+			t.Fatalf("revoked management read: %v reads=%d", err, provider.reads)
+		}
+		allowed = true
+		drift := item()
+		drift.FullName = "assets/models/other.GIM"
+		var parent models.MetaNode
+		if err := db.First(&parent, drift.NodeID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rt.ItemRefresh.RefreshKnownItem(bound, engine, tenant, drift, parent); !errors.Is(err, commonapi.ErrForbidden) || provider.reads != beforeReads {
+			t.Fatalf("changed identity: %v reads=%d", err, provider.reads)
+		}
+		if _, err := scanner.ScanEngineWithOptions(opts); err != nil {
+			t.Fatal(err)
+		}
+		if repaired := item(); repaired.ID != initial.ID || !gim.ValidFacts(repaired.Attributes) || provider.reads != beforeReads+1 || calls.Load() != beforeCalls+2 || checks < 4 {
+			t.Fatalf("bad refresh: reads=%d calls=%d checks=%d", provider.reads, calls.Load(), checks)
+		}
+		proof(true)
+	})
+	callsBeforeReject := calls.Load()
 	unmatched.Store(true)
 	provider.files[name] = []byte("invalid")
 	if err := scan(ctx, "deep", true); err != nil {
 		t.Fatal(err)
 	}
 	rejected := item()
-	if rejected.ID != initial.ID || jsonmap.String(rejected.Attributes, "item", "format") != "unknown" || len(jsonmap.Section(rejected.Attributes, "format_info.gim")) != 0 || calls.Load() != 5 {
+	proof(false)
+	if rejected.ID != initial.ID || jsonmap.String(rejected.Attributes, "item", "format") != "unknown" || len(jsonmap.Section(rejected.Attributes, "format_info.gim")) != 0 || calls.Load() != callsBeforeReject+1 {
 		t.Fatal("invalid content retained GIM facts")
 	}
 }
