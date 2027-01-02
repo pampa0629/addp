@@ -14,8 +14,10 @@ func TestDocumentSnapshotContract(t *testing.T) {
 		must(t, err)
 		sample, err := dataprotection.DocumentTextSnapshotHash(text, false)
 		must(t, err)
-		cmd := exec.CommandContext(t.Context(), "venv/bin/python", "-c", `import sys
-from protection import snapshot_hash
+		// The Go workspace runs before any module venv is installed. Exclude
+		// site packages and PYTHONPATH so local installations cannot mask drift.
+		cmd := exec.CommandContext(t.Context(), "python3", "-E", "-S", "-B", "-c", `import sys
+from document_snapshot import snapshot_hash
 print(snapshot_hash(sys.stdin.buffer.read().decode(), False, "reader/v1", "nfc/v1"))`)
 		cmd.Dir = ".."
 		cmd.Stdin = bytes.NewReader([]byte(text))
