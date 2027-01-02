@@ -130,7 +130,9 @@
         "unsupported": "不支持",
         "unknown": "未知"
       },
+      "missingModel3D": "未注册 Model3D",
       "runtimeCapabilities": {
+        "model_3d_info": "Model3D 工程摘要",
         "table": "表格读取",
         "format_detection": "格式探测",
         "container_info": "容器信息",

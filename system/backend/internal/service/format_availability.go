@@ -11,7 +11,7 @@ import (
 	"github.com/addp/system/internal/repository"
 )
 
-// ListFormatCapabilities probes only platform-managed GeoPython hosts. No
+// ListFormatCapabilities probes only platform-managed format hosts. No
 // database transaction is held while waiting for an operator inventory.
 func (s *EngineService) ListFormatCapabilities(ctx context.Context) ([]repository.RuntimeFormatCapability, error) {
 	engines, err := s.repo.ListFormatRuntimeEngines(ctx)
@@ -51,11 +51,26 @@ func (s *EngineService) ListFormatCapabilities(ctx context.Context) ([]repositor
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	type inventory struct {
+		hosts  []repository.FormatRuntimeHost
+		direct []map[string]bool
+	}
+	byType := map[string]*inventory{"geopython_workflow": {}, "model3d_workflow": {}}
+	for i, e := range engines {
+		if group := byType[e.EngineType]; group != nil {
+			group.hosts = append(group.hosts, hosts[i])
+			group.direct = append(group.direct, direct[i])
+		}
+	}
 	rows := repository.RegisteredFormatCapabilities()
 	for i := range rows {
 		row := &rows[i]
 		if row.RuntimeRequired {
-			setFormatAvailability(row, hosts, direct)
+			group := byType["geopython_workflow"]
+			if slices.Contains(row.RuntimeCapabilities, "model_3d_info") {
+				group = byType["model3d_workflow"]
+			}
+			setFormatAvailability(row, group.hosts, group.direct)
 		}
 	}
 	return rows, nil
@@ -76,8 +91,9 @@ func (s *EngineService) formatDirectOperators(ctx context.Context, e *models.Eng
 	// or ID is authoritative, even when the operator is workflow-only.
 	index := make(map[string]bool, len(operators))
 	for _, op := range operators {
+		invalidModel := e.EngineType == "model3d_workflow" && (op.EngineType != e.EngineType || !slices.Equal(op.Effects, []string{"read"}))
 		for _, name := range []string{op.Name, op.ID} {
-			if _, seen := index[name]; !seen {
+			if _, seen := index[name]; !seen && !invalidModel {
 				index[name] = slices.Contains(op.ExecutionModes, "direct")
 			}
 		}
@@ -86,9 +102,12 @@ func (s *EngineService) formatDirectOperators(ctx context.Context, e *models.Eng
 }
 
 func setFormatAvailability(row *repository.RuntimeFormatCapability, hosts []repository.FormatRuntimeHost, direct []map[string]bool) {
-	row.RuntimeHosts = hosts
+	if len(hosts) > 0 {
+		row.RuntimeHosts = hosts
+	}
 	ops := &row.Operations
 	required, ready := 0, 0
+	readyOnHost := make([]int, len(hosts))
 	for _, op := range []*repository.FormatOperation{&ops.Identify, &ops.Metadata, &ops.Read, &ops.Preview, &ops.Write} {
 		if !op.RuntimeRequired {
 			continue
@@ -98,6 +117,9 @@ func setFormatAvailability(row *repository.RuntimeFormatCapability, hosts []repo
 		for j, host := range hosts {
 			check := checkFormatOperators(op.RequiredOperators, host, direct[j])
 			op.Hosts = append(op.Hosts, check)
+			if check.Status == "available" {
+				readyOnHost[j]++
+			}
 			if len(op.Hosts) == 1 {
 				op.Status = check.Status
 			} else if op.Status == "available" || check.Status == "available" {
@@ -110,8 +132,11 @@ func setFormatAvailability(row *repository.RuntimeFormatCapability, hosts []repo
 			ready++
 		}
 	}
+	// A model probe and its inspection must be available on one host.
+	// GeoPython operations retain their existing independent routing.
+	sameHost := slices.Contains(row.RuntimeCapabilities, "model_3d_info")
 	switch {
-	case ready > 0 && ready == required:
+	case ready > 0 && ready == required && (!sameHost || slices.Contains(readyOnHost, required)):
 		row.RuntimeStatus, row.RuntimeAvailable = "available", true
 	case ready > 0:
 		row.RuntimeStatus = "partial"

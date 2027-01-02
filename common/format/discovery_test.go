@@ -113,7 +113,7 @@ func TestListRuntimeBoundFormatCapabilitySnapshots(t *testing.T) {
 		formats = append(formats, string(snapshot.Descriptor.Format))
 	}
 	want := []string{
-		"access", "envi", "feather", "filegdb", "gml", "grd", "grib", "img",
+		"access", "envi", "feather", "filegdb", "gim", "gml", "grd", "grib", "img",
 		"jpeg2000", "kml", "kmz", "netcdf", "orc", "pgeo", "topojson",
 	}
 	if !slices.Equal(formats, want) {

@@ -164,6 +164,14 @@ func (r *ProviderRegistry) GetScopeTableWriterProvider(formatType FormatType) (S
 	return pluginCapability[ScopeTableWriterProvider](r, formatType, "scope table writer provider")
 }
 
+func GetRuntimeModel3DProvider(formatType FormatType) (RuntimeModel3DProvider, error) {
+	return globalProviderRegistry.GetRuntimeModel3DProvider(formatType)
+}
+
+func (r *ProviderRegistry) GetRuntimeModel3DProvider(formatType FormatType) (RuntimeModel3DProvider, error) {
+	return pluginCapability[RuntimeModel3DProvider](r, formatType, "runtime model3d provider")
+}
+
 func GetRuntimeMediaInfoProviderFactory(formatType FormatType) (RuntimeMediaInfoProviderFactory, error) {
 	return globalProviderRegistry.GetRuntimeMediaInfoProviderFactory(formatType)
 }

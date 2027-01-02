@@ -1920,6 +1920,8 @@ func WorkflowRegistrar(engineType string) string {
 		return AIWorkflowRegistrar
 	case "spark_workflow":
 		return "addp-spark"
+	case "model3d_workflow":
+		return "addp-model3d"
 	case "geopython_workflow":
 		return "addp-geopython"
 	}

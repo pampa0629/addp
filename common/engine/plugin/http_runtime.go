@@ -201,6 +201,10 @@ func HTTPInvokeOperator(ctx context.Context, connInfo ConnectionInfo, operatorNa
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	client := &http.Client{Timeout: workflowRuntimeTimeout(req.Timeout)}
+	// Never replay authorized file bytes to a redirect target.
+	if req.BinaryPayload != nil {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
 	resp, err := client.Do(httpReq)
 	if err != nil {
 		return nil, err

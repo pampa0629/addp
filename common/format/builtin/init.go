@@ -21,6 +21,7 @@ import (
 	_ "github.com/addp/common/format/plugins/feather"
 	_ "github.com/addp/common/format/plugins/filegdb"
 	_ "github.com/addp/common/format/plugins/geojson"
+	_ "github.com/addp/common/format/plugins/gim"
 	_ "github.com/addp/common/format/plugins/glb"
 	_ "github.com/addp/common/format/plugins/gltf"
 	_ "github.com/addp/common/format/plugins/gml"
