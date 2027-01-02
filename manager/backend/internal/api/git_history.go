@@ -23,6 +23,8 @@ import (
 // @Param page query int false "从 1 开始 | One-based page"
 // @Success 200 {object} service.GitHistoryPage
 // @Failure 400,401,403,404,503 {object} map[string]interface{} "请求、权限或来源错误 | Request, permission or source error"
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["manager.content.read","manager.data_item.read"]
 // @Router /git-history [get]
 func (h *ExplorerHandler) GitHistory(c *gin.Context) { h.serveGitHistory(c, false) }
 
@@ -38,6 +40,8 @@ func (h *ExplorerHandler) GitHistory(c *gin.Context) { h.serveGitHistory(c, fals
 // @Param image_locator query string false "同一引用下的图片定位符 | Image locator on the same ref"
 // @Success 200 {file} binary "文本或图片 | Text or image"
 // @Failure 400,401,403,404,503 {object} map[string]interface{} "请求、权限或来源错误 | Request, permission or source error"
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["manager.content.read","manager.data_item.read"]
 // @Router /git-history/content [get]
 func (h *ExplorerHandler) GitHistoryContent(c *gin.Context) { h.serveGitHistory(c, true) }
 
