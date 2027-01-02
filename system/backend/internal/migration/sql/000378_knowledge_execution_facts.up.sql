@@ -8,9 +8,10 @@ CREATE FUNCTION system.knowledge_execution_facts(
     pending boolean, expected_attempt integer, token uuid, authorization_key bigint, deadline timestamptz)
 RETURNS TABLE(execution_config jsonb, source_task_id text)
 LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $facts$
+DECLARE lease_deadline timestamptz;
 BEGIN
- RETURN QUERY
- SELECT e.execution_config::jsonb, e.source_task_id::text
+ SELECT e.execution_config::jsonb, e.source_task_id::text, e.lease_expires_at
+ INTO execution_config, source_task_id, lease_deadline
  FROM common.task_executions e
  WHERE e.execution_id=execution_key AND e.tenant_id=tenant
    AND e.module='knowledge' AND e.source='knowledge' AND e.task_type='knowledge_batch_index'
@@ -27,6 +28,9 @@ BEGIN
         AND e.lease_expires_at>clock_timestamp() AND e.execution_authorization_id=authorization_key
         AND e.authorization_expires_at=deadline AND deadline>clock_timestamp()))
  FOR SHARE OF e;
+ -- A conflicting lock can outlive either deadline without changing the row.
+ IF FOUND AND (pending OR (lease_deadline>clock_timestamp() AND deadline>clock_timestamp()))
+ THEN RETURN NEXT; END IF;
 END
 $facts$;
 REVOKE ALL ON FUNCTION system.knowledge_execution_facts FROM PUBLIC;
