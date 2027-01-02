@@ -29,18 +29,34 @@ func WithBoundedStop(ctx context.Context, stop context.CancelFunc) context.Conte
 // The poller must not extend a guarded lease while the initial check is
 // outstanding. Reuse the live attempt's serialized check and original grants.
 type boundedRenewal struct {
-	mu    sync.Mutex
-	check func(context.Context) error
+	mu        sync.Mutex
+	preflight bool
+	check     func(context.Context) (*time.Time, error)
 }
 type renewalKey struct{}
 
-func WithBoundedRenewal(ctx context.Context) (context.Context, func() bool) {
-	gate := &boundedRenewal{}
-	return context.WithValue(ctx, renewalKey{}, gate), func() bool {
+// A child cannot use standalone preflight. Wait for its real attempt to bind
+// a write plan before permitting a heartbeat. Other paths keep their own protocol.
+func WithBoundedRenewal(ctx context.Context, run *execution.TaskExecution, preflight bool) (context.Context, func() (*time.Time, bool)) {
+	if !preflight {
+		if run.Module != execution.ModuleTransfer || run.TaskType != execution.TaskTypeSync || run.Source != execution.ModuleOrchestrator || run.ParentExecutionID == nil || isReplayExecutionConfig(run.ExecutionConfig) {
+			return ctx, nil
+		}
+		spec, err := planner.ParseTableExportTaskSpec(run.ExecutionConfig, 1)
+		if err != nil || spec.Source.Representation != "native" || spec.Target.Representation != "native" || len(spec.Source.ProtectionChoices) != 0 {
+			return ctx, nil
+		}
+	}
+	gate := &boundedRenewal{preflight: preflight}
+	return context.WithValue(ctx, renewalKey{}, gate), func() (*time.Time, bool) {
 		gate.mu.Lock()
 		check := gate.check
 		gate.mu.Unlock()
-		return check != nil && check(ctx) == nil && ctx.Err() == nil
+		if check == nil {
+			return nil, false
+		}
+		until, err := check(ctx)
+		return until, err == nil && ctx.Err() == nil
 	}
 }
 
@@ -131,8 +147,14 @@ func (s *ExecutionEngineService) authorizeBoundedTarget(ctx context.Context, run
 		return ctx, nil, err
 	}
 	if check == nil {
-		if ctx.Value(renewalKey{}) != nil {
-			return ctx, nil, plugin.ErrBoundedTargetChanged
+		if gate, ok := ctx.Value(renewalKey{}).(*boundedRenewal); ok {
+			if gate.preflight {
+				return ctx, nil, plugin.ErrBoundedTargetChanged
+			}
+			// The descriptor resolved a non-PG/MySQL child; it has no table admission window.
+			gate.mu.Lock()
+			gate.check = func(context.Context) (*time.Time, error) { return nil, nil }
+			gate.mu.Unlock()
 		}
 		return ctx, func() {}, nil
 	}
@@ -169,11 +191,11 @@ func watchTransferWrites(parent context.Context, req client.TransferTableWriteRe
 		return err
 	}
 	var checking sync.Mutex
-	refresh := func(call context.Context) error {
+	renew := func(call context.Context) (*time.Time, error) {
 		checking.Lock()
 		defer checking.Unlock()
 		if ctx.Err() != nil {
-			return context.Cause(ctx)
+			return nil, context.Cause(ctx)
 		}
 		start := time.Now()
 		bounded, done := context.WithTimeout(call, interval)
@@ -182,16 +204,16 @@ func watchTransferWrites(parent context.Context, req client.TransferTableWriteRe
 		mu.Lock()
 		defer mu.Unlock()
 		if stopped || ctx.Err() != nil {
-			return context.Cause(ctx)
+			return nil, context.Cause(ctx)
 		}
 		if err != nil {
-			return deny(fmt.Errorf("bounded write authorization: %w", err))
+			return nil, deny(fmt.Errorf("bounded write authorization: %w", err))
 		}
 		ttl := min(30*time.Second, result.ExpiresAt.Sub(result.ObservedAt))
 		next := start.Add(ttl)
 		now := time.Now()
 		if result.ObservedAt.IsZero() || !next.After(now) || !deadline.IsZero() && !deadline.After(now) || len(result.Plan.Grants) == 0 || result.ObservationTag == "" || req.Original != nil && result.ObservationTag != req.ObservationTag || req.Original != nil && !reflect.DeepEqual(*req.Original, result.Plan) {
-			return deny(errors.New("bounded write authorization expired or changed"))
+			return nil, deny(errors.New("bounded write authorization expired or changed"))
 		}
 		if req.Original == nil {
 			req.Original = &result.Plan
@@ -208,15 +230,16 @@ func watchTransferWrites(parent context.Context, req client.TransferTableWriteRe
 				deny(errors.New("bounded write authorization expired"))
 			}
 		})
-		return nil
+		return &result.ExpiresAt, nil
 	}
+	refresh := func(call context.Context) error { _, err := renew(call); return err }
 	if err := refresh(ctx); err != nil {
 		stop()
 		return parent, nil, err
 	}
 	if gate, ok := parent.Value(renewalKey{}).(*boundedRenewal); ok {
 		gate.mu.Lock()
-		gate.check = refresh
+		gate.check = renew
 		gate.mu.Unlock()
 	}
 	w := &plugin.BoundedWrite{Target: req.Target, Version: req.EngineVersion, Mode: req.Original.Mode, OriginalDigest: req.Original.OriginalDigest, Recheck: refresh}

@@ -2,8 +2,10 @@ package execution
 
 import (
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
+	"time"
 
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/jsonmap"
@@ -183,4 +185,27 @@ func bindTransferDispatch(tx *gorm.DB, child *TaskExecution) error {
 	child.ExecutionID = d.ChildID
 	child.Metadata["dispatch_config_digest"] = digest
 	return nil
+}
+
+// The caller holds the child attempt lock. Lock only the matching parent
+// and project the same step evidence as System, never its token or plan.
+func lockTransferRenewalParent(tx *gorm.DB, child *TaskExecution) (time.Time, error) {
+	if child.ParentExecutionID == nil || (child.TriggerType != TriggerTypeManual && child.TriggerType != TriggerTypeScheduled) {
+		return time.Time{}, commonapi.ErrConflict
+	}
+	var parent struct {
+		TransferStepFacts
+		LeaseExpiresAt time.Time
+	}
+	err := tx.Table("common.task_executions AS parent").
+		Select("parent.lease_expires_at, "+TransferStepColumns(tx)).
+		Where("parent.execution_id=? AND parent.tenant_id=? AND parent.trigger_type=?", *child.ParentExecutionID, child.TenantID, child.TriggerType).
+		Where("parent.module=? AND parent.task_type=? AND parent.execution_boundary=? AND parent.status=?", ModuleOrchestrator, TaskTypeOrchestration, ExecutionBoundaryBounded, ExecutionStatusRunning).
+		Where("parent.actor_principal_id=? AND parent.actor_tenant_membership_id=? AND parent.issued_authorization_version=?", child.ActorPrincipalID, child.ActorTenantMembershipID, child.IssuedAuthorizationVersion).
+		Where("parent.attempt>0 AND parent.lease_owner<>'' AND parent.lease_token IS NOT NULL AND parent.lease_expires_at IS NOT NULL").
+		Clauses(clause.Locking{Strength: "SHARE"}).Take(&parent).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) || err == nil && !parent.CheckTransferChild(child) {
+		return time.Time{}, commonapi.ErrConflict
+	}
+	return parent.LeaseExpiresAt, err
 }

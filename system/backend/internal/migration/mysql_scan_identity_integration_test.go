@@ -14,6 +14,7 @@ import (
 
 	commonapi "github.com/addp/common/api"
 	commonauth "github.com/addp/common/authorization"
+	"github.com/addp/common/execution"
 	"github.com/addp/common/execution/executiontest"
 	"github.com/addp/common/infra/database"
 	platformmysql "github.com/addp/common/infra/database/mysql"
@@ -590,6 +591,19 @@ func testMySQLExecutionAuthorizationLeaseClock(t *testing.T, db *gorm.DB, issued
 		if current, err := repo.ExecutionAuthorizationLeaseCurrent(ctx, &transfer); err != nil || !current {
 			t.Fatalf("live Transfer parent current=%t err=%v", current, err)
 		}
+		lease := execution.Lease{ExecutionID: cid.String(), TenantID: int(issued.TenantID), Owner: "transfer", Token: leaseToken.String(), Attempt: 1}
+		now, err := execution.DatabaseNow(conn)
+		if err != nil {
+			return err
+		}
+		until := now.Add(time.Second)
+		renew := func(deadline time.Time, want bool) {
+			t.Helper()
+			err := execution.RenewLeaseBefore(ctx, conn, lease, 2*time.Minute, &deadline)
+			if want && err != nil || !want && !errors.Is(err, commonapi.ErrConflict) {
+				t.Fatalf("Transfer renewal want=%v err=%v", want, err)
+			}
+		}
 		for _, receipt := range []string{uuid.NewString(), cid.String()} {
 			if err := conn.Table("common.task_executions").Where("execution_id=?", pid).Update("metadata", executiontest.TransferStep(dispatch, "waiting", receipt)).Error; err != nil {
 				return err
@@ -597,13 +611,16 @@ func testMySQLExecutionAuthorizationLeaseClock(t *testing.T, db *gorm.DB, issued
 			if current, err := repo.ExecutionAuthorizationLeaseCurrent(ctx, &transfer); err != nil || current != (receipt == cid.String()) {
 				t.Fatalf("Transfer waiting receipt current=%t err=%v", current, err)
 			}
+			renew(until, receipt == cid.String())
 		}
+		renew(now, false)
 		if err := conn.Exec("UPDATE common.task_executions SET lease_expires_at=TIMESTAMPADD(MICROSECOND,-250000,NOW(6)) WHERE execution_id=?", pid).Error; err != nil {
 			return err
 		}
 		if current, err := repo.ExecutionAuthorizationLeaseCurrent(ctx, &transfer); err != nil || current {
 			t.Fatalf("expired Transfer parent current=%t err=%v", current, err)
 		}
+		renew(until, false)
 		t.Log("Transfer parent expiry rejected with active child")
 
 		return nil

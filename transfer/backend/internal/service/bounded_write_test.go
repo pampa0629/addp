@@ -230,8 +230,8 @@ func TestBoundedClaimRequiresExplicitTaskDenial(t *testing.T) {
 func TestBoundedRenewalNeedsLiveOriginalGrant(t *testing.T) {
 	owner, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	gate, renew := WithBoundedRenewal(owner)
-	if renew() {
+	gate, renew := WithBoundedRenewal(owner, &execution.TaskExecution{}, true)
+	if _, ok := renew(); ok {
 		t.Fatal("renewed before initial authorization")
 	}
 	var calls atomic.Int32
@@ -250,7 +250,88 @@ func TestBoundedRenewalNeedsLiveOriginalGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stop()
-	if !renew() || renew() || ctx.Err() == nil || owner.Err() == nil || renew() || calls.Load() != 3 {
+	until, live := renew()
+	_, changed := renew()
+	_, stopped := renew()
+	if !live || until == nil || changed || ctx.Err() == nil || owner.Err() == nil || stopped || calls.Load() != 3 {
 		t.Fatal("renewal did not stop with original grant")
+	}
+}
+
+func TestOrchestratedRenewalBindsRunningDecision(t *testing.T) {
+	parent := uuid.NewString()
+	run := &execution.TaskExecution{ExecutionID: uuid.NewString(), Module: execution.ModuleTransfer, TaskType: execution.TaskTypeSync, Source: execution.ModuleOrchestrator, ParentExecutionID: &parent, SourceTaskID: execution.NewSourceTaskIDFromUint(1), TenantID: 7, Attempt: 1, ExecutionConfig: validOverridableTargetTransferTaskConfig()}
+	for _, kind := range []string{"postgresql", "mysql", "other"} {
+		t.Run(kind, func(t *testing.T) {
+			var calls atomic.Int32
+			lease := execution.Lease{TenantID: 7, ExecutionID: run.ExecutionID, Attempt: 1, Token: uuid.NewString()}
+			deadline := time.Now().UTC().Add(20 * time.Second).Truncate(time.Microsecond)
+			server := authtest.NewExecutionServiceServer(t, "7", "addp-transfer", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/system/runtime/engine-descriptors/2":
+					json.NewEncoder(w).Encode(models.EngineRuntimeDescriptor{ID: 2, EngineType: kind, Version: 3})
+				case "/api/v1/system/engine-access/write-checks/transfer-table":
+					n := calls.Add(1)
+					var req client.TransferTableWriteRequest
+					if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&req) != nil || req.Preflight || req.Attempt != 1 || req.ExecutionID != lease.ExecutionID || req.LeaseToken != lease.Token || (n == 1) != (req.Original == nil) {
+						t.Error("wrong child binding")
+					}
+					if n > 1 && (req.Original == nil || req.Original.Grants["insert"] != "grant-id" || req.ObservationTag != "test-observation") {
+						t.Error("lost original grant")
+					}
+					if n == 3 {
+						w.WriteHeader(http.StatusForbidden)
+						return
+					}
+					result := testDecision(30 * time.Second)
+					if n == 2 {
+						result.ExpiresAt = deadline
+					}
+					json.NewEncoder(w).Encode(result)
+				default:
+					t.Error("unexpected request", r.URL.Path)
+				}
+			}), "addp_at_role_service")
+			defer server.Close()
+			s := ExecutionEngineService{systemRuntime: client.NewSystemServiceClient(server.URL, roleTestTokens{}, server.Client())}
+			if until, err := s.CheckBoundedClaim(t.Context(), run); until != nil || err != nil || calls.Load() != 0 {
+				t.Fatal("unexpected child preflight", err)
+			}
+			owner, cancel := context.WithCancel(execution.ContextWithLease(t.Context(), lease))
+			defer cancel()
+			gate, renew := WithBoundedRenewal(owner, run, false)
+			if renew == nil {
+				t.Fatal("child missing renewal check")
+			}
+			if _, ok := renew(); ok {
+				t.Fatal("renewed before initial check")
+			}
+			spec, err := planner.ParseTableExportTaskSpec(run.ExecutionConfig, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, stop, err := s.authorizeBoundedTarget(WithBoundedStop(gate, cancel), run, spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stop()
+			until, ok := renew()
+			if kind == "other" {
+				if !ok || until != nil || calls.Load() != 0 {
+					t.Fatal("unrelated engine changed")
+				}
+				return
+			}
+			if !ok || until == nil || !until.Equal(deadline) || calls.Load() != 2 {
+				t.Fatal("heartbeat lost current decision deadline")
+			}
+			if _, ok := renew(); ok || owner.Err() == nil || ctx.Err() == nil || calls.Load() != 3 {
+				t.Fatal("child did not stop on denial")
+			}
+		})
+	}
+	run.ExecutionConfig["replay"] = map[string]any{}
+	if _, check := WithBoundedRenewal(t.Context(), run, false); check != nil {
+		t.Fatal("replay gated as child")
 	}
 }

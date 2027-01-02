@@ -8,6 +8,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -207,6 +208,9 @@ func (s *Service) CheckTransferTableWrite(ctx context.Context, actor Actor, req 
 					return commonapi.ErrForbidden
 				}
 				current, err := tx.identity().GetExecutionAuthorizationProvenance(ctx, parent, id, execution.AudienceTransfer, req.Attempt, token)
+				if err != nil && !errors.Is(err, commonapi.ErrNotFound) {
+					return err
+				}
 				if err != nil || current.TenantID != actor.TenantID || current.ActorPrincipalID != source.PrincipalID || current.ActorTenantMembershipID != source.MembershipID || current.IssuedAuthorizationVersion != source.AuthorizationVersion {
 					return commonapi.ErrForbidden
 				}
