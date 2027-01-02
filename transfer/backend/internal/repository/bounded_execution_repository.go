@@ -297,8 +297,8 @@ func failAbandonedSourcePreparations(ctx context.Context, tx *gorm.DB, limit int
 	return len(items), nil
 }
 
-func (r *TaskRepository) RenewBoundedExecutionLease(ctx context.Context, lease commonExecution.Lease, duration time.Duration) error {
-	return commonExecution.RenewLease(ctx, r.db, lease, duration)
+func (r *TaskRepository) RenewBoundedExecutionLease(ctx context.Context, lease commonExecution.Lease, duration time.Duration, until *time.Time) error {
+	return commonExecution.RenewLeaseBefore(ctx, r.db, lease, duration, until)
 }
 
 func (r *TaskRepository) BoundedExecutionAttemptIsTerminal(ctx context.Context, lease commonExecution.Lease) (bool, error) {

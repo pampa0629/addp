@@ -238,18 +238,45 @@ func RenewLeaseBefore(ctx context.Context, db *gorm.DB, lease Lease, duration ti
 		return fmt.Errorf("execution lease database is required")
 	}
 	renew := func(tx *gorm.DB) error {
-		_, now, err := lockAttempt(ctx, tx, lease, false)
+		item, now, err := lockAttempt(ctx, tx, lease, false)
 		if err != nil {
 			return err
 		}
+		cutoff := notAfter
+		guardedTransfer := cutoff != nil && item.Module == ModuleTransfer && item.TaskType == TaskTypeSync
+		if guardedTransfer && (item.Source == ModuleOrchestrator || item.ParentExecutionID != nil) {
+			if item.Source != ModuleOrchestrator {
+				return commonapi.ErrConflict
+			}
+			parentUntil, err := lockTransferRenewalParent(tx, item)
+			if err != nil {
+				return err
+			}
+			if parentUntil.Before(*cutoff) {
+				cutoff = &parentUntil
+			}
+		}
 		update := ownedActiveExecution(tx, lease, now)
-		if notAfter != nil {
-			update = update.Where("? < ?", leaseClockValue(tx, now), notAfter.UTC().Truncate(time.Microsecond))
+		if cutoff != nil {
+			update = update.Where("? < ?", leaseClockValue(tx, now), cutoff.UTC().Truncate(time.Microsecond))
 		}
 		result := update.Updates(map[string]any{
 			"lease_expires_at": now.Add(duration), "updated_at": now,
 		})
-		return requireOwnedRow(result, lease.ExecutionID, "renew")
+		if err := requireOwnedRow(result, lease.ExecutionID, "renew"); err != nil {
+			return err
+		}
+		// A trigger or a lock inside UPDATE can outlast an otherwise valid decision.
+		if guardedTransfer {
+			end, err := DatabaseNow(tx)
+			if err != nil {
+				return err
+			}
+			if !end.Before(*cutoff) || !end.Before(*item.LeaseExpiresAt) {
+				return commonapi.ErrConflict
+			}
+		}
+		return nil
 	}
 	return RunLeaseRenewal(ctx, db, renew)
 }

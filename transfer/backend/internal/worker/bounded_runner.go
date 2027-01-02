@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	commonapi "github.com/addp/common/api"
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/transfer/internal/repository"
 	"github.com/addp/transfer/internal/service"
@@ -83,10 +84,10 @@ func retryContendedClaim(canClaim func() bool, claim boundedClaim) boundedClaim 
 }
 
 func (r *BoundedRunner) claimNext(ctx context.Context, workerID string) (func(context.Context), error) {
-	var guarded bool
+	var preflight bool
 	execution, lease, err := r.tasks.ClaimNextBoundedExecution(ctx, workerID, r.config.LeaseDuration, &r.cursor, func(ctx context.Context, item *commonExecution.TaskExecution) (*time.Time, error) {
 		until, err := r.service.CheckBoundedClaim(ctx, item)
-		guarded = until != nil
+		preflight = until != nil
 		return until, err
 	})
 	if err != nil {
@@ -99,11 +100,12 @@ func (r *BoundedRunner) claimNext(ctx context.Context, workerID string) (func(co
 		return nil, nil
 	}
 	return func(active context.Context) {
-		r.executeClaimed(active, uint(execution.ID), *lease, guarded)
+		r.executeClaimed(active, execution, *lease, preflight)
 	}, nil
 }
 
-func (r *BoundedRunner) executeClaimed(ctx context.Context, executionID uint, lease commonExecution.Lease, guarded bool) {
+func (r *BoundedRunner) executeClaimed(ctx context.Context, run *commonExecution.TaskExecution, lease commonExecution.Lease, preflight bool) {
+	executionID := uint(run.ID)
 	r.active.Add(1)
 	defer r.active.Add(-1)
 
@@ -111,15 +113,16 @@ func (r *BoundedRunner) executeClaimed(ctx context.Context, executionID uint, le
 	r.executions.BindBoundedLease(executionID, lease)
 	defer r.executions.UnbindBoundedLease(executionID)
 	heartbeatDone := make(chan error, 1)
-	var canRenew func() bool
-	if guarded {
-		execCtx, canRenew = service.WithBoundedRenewal(execCtx)
-	}
+	execCtx, canRenew := service.WithBoundedRenewal(execCtx, run, preflight)
 	go r.heartbeat(execCtx, cancel, lease, canRenew, heartbeatDone)
 	execErr := r.service.ExecuteExecution(service.WithBoundedStop(execCtx, cancel), executionID)
 	cancel()
 	heartbeatErr := <-heartbeatDone
-	if heartbeatErr != nil {
+	if errors.Is(heartbeatErr, errBoundedAdmissionLost) {
+		// The parent or admission can expire while this child still owns
+		// its lease. FinishIfRunning locks and checks the exact attempt again.
+		execErr = heartbeatErr
+	} else if heartbeatErr != nil {
 		r.logger.Error("bounded execution lease lost", "execution_id", lease.ExecutionID, "error", heartbeatErr)
 		return
 	}
@@ -129,7 +132,9 @@ func (r *BoundedRunner) executeClaimed(ctx context.Context, executionID uint, le
 	}
 }
 
-func (r *BoundedRunner) heartbeat(ctx context.Context, cancel context.CancelFunc, lease commonExecution.Lease, canRenew func() bool, done chan<- error) {
+var errBoundedAdmissionLost = errors.New("bounded transfer renewal no longer authorized or current")
+
+func (r *BoundedRunner) heartbeat(ctx context.Context, cancel context.CancelFunc, lease commonExecution.Lease, canRenew func() (*time.Time, bool), done chan<- error) {
 	ticker := time.NewTicker(r.config.HeartbeatInterval)
 	defer ticker.Stop()
 	for {
@@ -138,10 +143,14 @@ func (r *BoundedRunner) heartbeat(ctx context.Context, cancel context.CancelFunc
 			done <- nil
 			return
 		case <-ticker.C:
-			if canRenew != nil && !canRenew() {
-				continue
+			var until *time.Time
+			if canRenew != nil {
+				var ok bool
+				if until, ok = canRenew(); !ok {
+					continue
+				}
 			}
-			if err := r.tasks.RenewBoundedExecutionLease(ctx, lease, r.config.LeaseDuration); err != nil {
+			if err := r.tasks.RenewBoundedExecutionLease(ctx, lease, r.config.LeaseDuration, until); err != nil {
 				if ctx.Err() != nil {
 					done <- nil
 					return
@@ -150,6 +159,9 @@ func (r *BoundedRunner) heartbeat(ctx context.Context, cancel context.CancelFunc
 				if stateErr == nil && terminal {
 					done <- nil
 					return
+				}
+				if stateErr == nil && until != nil && errors.Is(err, commonapi.ErrConflict) {
+					err = errBoundedAdmissionLost
 				}
 				if stateErr != nil {
 					err = fmt.Errorf("renew lease: %w; inspect attempt state: %v", err, stateErr)

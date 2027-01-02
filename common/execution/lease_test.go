@@ -549,3 +549,63 @@ func TestIndependentLeaseRenewalRollback(t *testing.T) {
 		})
 	}
 }
+
+func TestTransferRenewalRechecksParentAndRollsBackAtDeadline(t *testing.T) {
+	db := newLeaseTestDB(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	db.NowFunc = func() time.Time { return now }
+	principal, member, version := int64(11), int64(12), int64(13)
+	owner, token := "worker", "00000000-0000-4000-8000-000000000001"
+	childUntil := now.Add(time.Minute)
+	parentUntil := now.Add(5 * time.Second)
+	parent := execution.TaskExecution{ExecutionID: "11111111-1111-4111-8111-111111111111", TenantID: 7, Module: execution.ModuleOrchestrator,
+		Source: execution.ModuleOrchestrator, TaskType: execution.TaskTypeOrchestration, ExecutionBoundary: execution.ExecutionBoundaryBounded,
+		Status: execution.ExecutionStatusRunning, TriggerType: execution.TriggerTypeManual, Attempt: 1, LeaseOwner: &owner, LeaseToken: &token,
+		LeaseExpiresAt: &parentUntil, ActorPrincipalID: &principal, ActorTenantMembershipID: &member, IssuedAuthorizationVersion: &version}
+	child := parent
+	child.ExecutionID, child.ParentExecutionID, child.LeaseExpiresAt = "22222222-2222-4222-8222-222222222222", &parent.ExecutionID, &childUntil
+	child.Module, child.TaskType = execution.ModuleTransfer, execution.TaskTypeSync
+	childToken := "00000000-0000-4000-8000-000000000002"
+	child.LeaseToken = &childToken
+	for _, row := range []*execution.TaskExecution{&parent, &child} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := executiontest.BindTransferFixture(db, parent.ExecutionID, child.ExecutionID, 7); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := execution.LeaseFromExecution(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cutoff := now.Add(20 * time.Second)
+	for column, value := range map[string]any{"tenant_id": 8, "attempt": 2, "actor_principal_id": 42, "actor_tenant_membership_id": 43, "issued_authorization_version": 14, "trigger_type": "scheduled", "lease_token": nil} {
+		t.Run(column, func(t *testing.T) {
+			tx := db.Begin()
+			defer tx.Rollback()
+			if err := tx.Model(&parent).UpdateColumn(column, value).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := execution.RenewLeaseBefore(t.Context(), tx, lease, 2*time.Minute, &cutoff); !errors.Is(err, commonapi.ErrConflict) {
+				t.Fatal("mismatched parent renewed", err)
+			}
+		})
+	}
+	updated := false
+	if err := db.Callback().Update().After("gorm:update").Register("test:expire_parent", func(tx *gorm.DB) {
+		if tx.RowsAffected == 1 {
+			updated = true
+			now = parentUntil
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := execution.RenewLeaseBefore(t.Context(), db, lease, 2*time.Minute, &cutoff); !errors.Is(err, commonapi.ErrConflict) || !updated {
+		t.Fatal("expected rollback after update", err, updated)
+	}
+	var stored execution.TaskExecution
+	if err := db.First(&stored, child.ID).Error; err != nil || stored.LeaseExpiresAt == nil || !stored.LeaseExpiresAt.Equal(childUntil) {
+		t.Fatal("child lease changed", err)
+	}
+}

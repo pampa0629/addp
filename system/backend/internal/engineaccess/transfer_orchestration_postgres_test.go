@@ -225,7 +225,52 @@ func exerciseTransferDestinations(t *testing.T, db *gorm.DB, s *Service, actor A
 			if _, err := ea.AuthorizeEngineAccess(ctx, access); err != nil {
 				t.Fatal("consume", err)
 			}
+			rejectRenewal := func() {
+				t.Helper()
+				if err := execution.RenewLeaseBefore(ctx, db, lease, 2*time.Minute, &decision.ExpiresAt); !errors.Is(err, commonapi.ErrConflict) {
+					t.Fatal("obsolete child renewed", err)
+				}
+			}
+			if tc.name == "explicit_default" {
+				t.Run("parent lookup failure is not a grant denial", func(t *testing.T) {
+					blocker := db.Begin()
+					defer blocker.Rollback()
+					if err := blocker.Exec("SELECT execution_id FROM common.task_executions WHERE execution_id=? FOR UPDATE", parent.ExecutionID).Error; err != nil {
+						t.Fatal(err)
+					}
+					tx := s.repository.db.Begin()
+					defer tx.Rollback()
+					if err := tx.Exec("SET LOCAL lock_timeout='150ms'").Error; err != nil {
+						t.Fatal(err)
+					}
+					scoped := *s
+					scoped.repository = NewRepository(tx)
+					got, err := scoped.CheckTransferTableWrite(ctx, actor, req)
+					var state interface{ SQLState() string }
+					if got != nil || errors.Is(err, commonapi.ErrForbidden) || !errors.As(err, &state) || state.SQLState() != "55P03" {
+						t.Fatal("lost parent query error", err)
+					}
+				})
+				t.Run("renewal locks the current parent until commit", func(t *testing.T) {
+					tx := db.Begin()
+					defer tx.Rollback()
+					if err := execution.RenewLeaseBefore(ctx, tx, lease, 2*time.Minute, &decision.ExpiresAt); err != nil {
+						t.Fatal(err)
+					}
+					var state interface{ SQLState() string }
+					err := db.Exec("SELECT execution_id FROM common.task_executions WHERE execution_id=? FOR UPDATE NOWAIT", parent.ExecutionID).Error
+					if !errors.As(err, &state) || state.SQLState() != "55P03" {
+						t.Fatal("parent lock not held", err)
+					}
+					if err := tx.Commit().Error; err != nil {
+						t.Fatal(err)
+					}
+				})
+			}
 			step(tc.name, "waiting", lease.ExecutionID)
+			if err := execution.RenewLeaseBefore(ctx, db, lease, 2*time.Minute, &decision.ExpiresAt); err != nil {
+				t.Fatal("waiting child failed to renew", err)
+			}
 			if _, err := ea.AuthorizeEngineAccess(ctx, access); err != nil {
 				t.Fatal("waiting for this child", err)
 			}
@@ -239,6 +284,7 @@ func exerciseTransferDestinations(t *testing.T, db *gorm.DB, s *Service, actor A
 				if got, err := ea.AuthorizeEngineAccess(ctx, access); got != nil || !errors.Is(err, commonapi.ErrForbidden) {
 					t.Fatal("changed target allowed engine access", err)
 				}
+				rejectRenewal()
 				req.Target = other
 				if got, err := s.CheckTransferTableWrite(ctx, actor, req); got != nil || !errors.Is(err, commonapi.ErrForbidden) {
 					t.Fatal("changed target allowed a new write plan", err)
@@ -251,6 +297,7 @@ func exerciseTransferDestinations(t *testing.T, db *gorm.DB, s *Service, actor A
 			}
 			for _, bad := range []struct{ current, phase, child string }{{tc.name, "waiting", uuid.NewString()}, {"next", "dispatching", ""}, {tc.name, "terminal", lease.ExecutionID}} {
 				step(bad.current, bad.phase, bad.child)
+				rejectRenewal()
 				if got, err := ea.AuthorizeEngineAccess(ctx, access); got != nil || !errors.Is(err, commonapi.ErrForbidden) {
 					t.Fatal("obsolete step allowed credentials", err)
 				}
@@ -286,6 +333,7 @@ func exerciseTransferDestinations(t *testing.T, db *gorm.DB, s *Service, actor A
 					name := pgx.Identifier{dst.Segments[1].Name, dst.Segments[2].Name}.Sanitize()
 					rollback := openRevocableInsert(t, db, s, actor, req, renewed, name, 4)
 					setUntil(time.Now().UTC().Add(-time.Second))
+					rejectRenewal()
 					if got, err := ea.AuthorizeEngineAccess(ctx, access); got != nil || !errors.Is(err, commonapi.ErrForbidden) {
 						t.Fatal("connection after parent expiry", err)
 					}
@@ -302,6 +350,7 @@ func exerciseTransferDestinations(t *testing.T, db *gorm.DB, s *Service, actor A
 					}
 				}
 				setStatus("failed")
+				rejectRenewal()
 				defer setStatus("running")
 				if got, err := ea.AuthorizeEngineAccess(ctx, access); got != nil || !errors.Is(err, commonapi.ErrForbidden) {
 					t.Fatal("connection after parent stop", err)

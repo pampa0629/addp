@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/execution"
 	"github.com/addp/common/execution/executiontest"
 	"github.com/addp/transfer/internal/repository"
 	"gorm.io/driver/sqlite"
@@ -92,5 +93,39 @@ func TestRetryContendedClaim(t *testing.T) {
 				t.Fatalf("calls=%d work=%t err=%v", calls, run != nil, err)
 			}
 		})
+	}
+}
+
+// System may have accepted the heartbeat before a parent stops. Even with a
+// valid child token the renewal must fail, and its owner must stop immediately.
+func TestBoundedHeartbeatStopsOnLostParent(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := executiontest.EnsureSQLiteStore(db); err != nil {
+		t.Fatal(err)
+	}
+	parent := "11111111-1111-4111-8111-111111111111"
+	lease := execution.Lease{ExecutionID: "22222222-2222-4222-8222-222222222222", TenantID: 7, Owner: "worker", Token: "33333333-3333-4333-8333-333333333333", Attempt: 1}
+	until := time.Now().UTC().Truncate(time.Microsecond).Add(time.Minute)
+	row := execution.TaskExecution{ExecutionID: lease.ExecutionID, TenantID: 7, Module: execution.ModuleTransfer, TaskType: execution.TaskTypeSync,
+		Source: execution.ModuleOrchestrator, ParentExecutionID: &parent, TriggerType: execution.TriggerTypeManual, ExecutionBoundary: execution.ExecutionBoundaryBounded,
+		Status: execution.ExecutionStatusRunning, Attempt: 1, LeaseOwner: &lease.Owner, LeaseToken: &lease.Token, LeaseExpiresAt: &until}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	r := BoundedRunner{tasks: repository.NewTaskRepository(db), config: BoundedRunnerConfig{HeartbeatInterval: time.Millisecond, LeaseDuration: 2 * time.Minute}}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	deadline := until.Add(-30 * time.Second)
+	r.heartbeat(ctx, cancel, lease, func() (*time.Time, bool) { return &deadline, true }, done)
+	if err := <-done; !errors.Is(err, errBoundedAdmissionLost) || ctx.Err() != context.Canceled {
+		t.Fatalf("heartbeat error=%v context=%v", err, ctx.Err())
+	}
+	var got execution.TaskExecution
+	if err := db.First(&got, row.ID).Error; err != nil || got.LeaseExpiresAt == nil || !got.LeaseExpiresAt.Equal(until) {
+		t.Fatal("child lease extended", err)
 	}
 }
