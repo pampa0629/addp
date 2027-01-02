@@ -90,7 +90,8 @@ function submission(type, fail = false) {
     tableUsesRuntime: { value: false }, defaultFieldsInput: { value: [] }, filterableFieldsInput: { value: [] },
     allowedFields: { value: ['value'] }, fieldOptions: { value: ['value'] }, hasGeometryField: { value: false },
     validSQLNamedParameters: { value: true }, sqlNamedParameters: { value: [] }, sqlStableKey: { value: ['value'] },
-    buildSQLOutputContract: () => ({ fields: [{ name: 'value' }] }), enableOgcFeatures: { value: true },
+    buildSQLOutputContract: () => ({ fields: [{ name: 'value' }] }),
+    enableRestApi: { value: true }, enableOgcFeatures: { value: true },
     queryServiceAPI: { createService: async payload => { sent.push(JSON.parse(JSON.stringify(payload))); if (fail) throw new Error('revision withdrawn'); return { id: 41 } } },
     ElMessage: Object.fromEntries(['success', 'warning', 'error'].map(kind => [kind, text => messages.push({ kind, text })])),
     t: key => key, console: { error() {} }, router: {},
@@ -136,8 +137,13 @@ test('missing metric choice blocks only metric creation; ordinary sources need n
     const h = submission(type)
     h.context.metricSource.value = null
     await h.submit()
-    assert.equal(h.sent.length, type === 'analytical' ? 0 : 1)
-    if (type !== 'analytical') assert.equal('metric_source' in h.sent[0], false)
+    assert.equal(h.sent.length, type === 'analytical' ? 0 : 1, `${type}: ${JSON.stringify(h.messages)}`)
+    if (type === 'analytical') {
+      assert.deepEqual(h.messages, [{ kind: 'warning', text: 'service.query.metricSourceRequired' }])
+    } else {
+      assert.equal('metric_source' in h.sent[0], false)
+      assert.deepEqual(h.sent[0].protocols, { rest_api: { enabled: true }, ogc_features: { enabled: false } })
+    }
   }
   const root = parse(formSource).descriptor.template.content
   assert.match(root, /v-if="!isEdit && currentStep === 1"[\s\S]*v-if="form.config_type === 'analytical'"[^>]*>\s*<PublishedMetricSourcePicker/)

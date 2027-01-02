@@ -83,6 +83,7 @@ func TestDescriptorsKeepOnlyStaticFactsForBuiltinFormats(t *testing.T) {
 		{FormatSKP, datatype.Model3D, LayoutSingle},
 		{FormatMAX, datatype.Model3D, LayoutSingle},
 		{FormatIFC, datatype.Model3D, LayoutSingle},
+		{FormatGIM, datatype.Model3D, LayoutSingle},
 		{FormatPLY, datatype.Model3D, LayoutSingle},
 		{FormatSplat, datatype.GaussianSplat, LayoutSingle},
 		{FormatKSplat, datatype.GaussianSplat, LayoutSingle},

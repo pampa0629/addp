@@ -15,6 +15,7 @@ from flask_cors import CORS
 
 from addp_common.workflow_access import WorkflowAccessError
 from addp_common.workflow_runtime import ExecutionRegistry, ExecutionSnapshot, WorkflowRunner, WorkflowValidationError, validate_execution_authorization, validate_workflow_def
+import gim_reader
 from operators import ConverterError, converter_dependencies, get_operator, invoke_operator, list_operators
 
 
@@ -106,8 +107,10 @@ def execute_workflow():
 def invoke_single_operator(name: str):
     started = time.time()
     execution_id = str(uuid.uuid4())
+    if name in gim_reader.OPERATORS and (not request.content_length or request.content_length > gim_reader.MAX_REQUEST):
+        return jsonify(error_response(ErrorCode.INVALID_PARAMS, "Invalid GIM request length")), 413
     data = request.get_json(silent=True) or {}
-    params = data.get("params")
+    params = data.get("params") if isinstance(data, dict) else None
     if not isinstance(params, dict):
         response = error_response(ErrorCode.INVALID_PARAMS, "request body must contain object field 'params'")
         response["execution_id"] = execution_id
@@ -121,7 +124,8 @@ def invoke_single_operator(name: str):
         operator = get_operator(name)
         if operator and "direct" not in operator["execution_modes"]:
             raise ConverterError("DIRECT_NOT_SUPPORTED", "Operator requires workflow execution", http_status=403)
-        result = invoke_operator(name, params, timeout_seconds=timeout_seconds)
+        extra = {"binary_payload": data.get("binary_payload")} if name in gim_reader.OPERATORS else {}
+        result = invoke_operator(name, params, timeout_seconds=timeout_seconds, **extra)
         execution_time_ms = (time.time() - started) * 1000
         response = {
             "status": "success",

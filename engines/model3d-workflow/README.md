@@ -2,6 +2,12 @@
 
 `model3d_workflow` 是 ADDP 三维建模与格式转换工作流运行时，遵循 `addp.workflow/v1` HTTP 接口。
 
+## 输电线路 GIM
+
+`gim_probe` 和 `gim_inspect` 只支持只读 direct 调用。调用方负责精确单文件授权，向已有 `POST /api/operators/<name>/invoke` 提交空对象 `params` 和 `binary_payload`。后者只有 `content_type=application/octet-stream`、`encoding=base64` 和 `data` 三个字段。文件大小及工程计数口径见[三维模型规范](../../docs/spec/builtin-formats/三维模型与场景.md#gim)。
+
+成功响应的 `result.outcome` 为 `matched`、`not_matched`、`unsupported` 或 `limit_exceeded`。只有摘要算子在匹配时返回 `result.summary`。进程不可用或超时分别返回 HTTP 503 或 504。系统依赖支持 7z 的 libarchive 和 Python 绑定 libarchive-c，缺少依赖时不公布这两个算子。已有宿主在 System 更新后需以原有 `addp-model3d` 身份重新注册，才能进入格式能力清单。
+
 ## 倾斜摄影重建
 
 `photogrammetry_reconstruct` 是首期单塔体照片闭环。输入为一个照片目录，目录成员使用 `jpg`、`jpeg` 或 `png`，输出为新建的自包含 GLB。算子沿用 workflow access plan 的目录读取和文件新建授权，不能覆盖已有结果。当前输出使用局部坐标和逐顶点颜色，先完成 COLMAP CPU 稀疏重建、OpenMVS 稠密点云、网格清理和颜色回填，再由现有 `glb_to_html` 算子导出离线网页。没有 GCP、RTK 或已核验的尺度控制点时，结果不宣称测量级地理配准。

@@ -450,3 +450,29 @@ test('platform registers an independent reader and approves only a separately ve
     { method: 'PUT', path: platformEndpoint, query: {}, body: { engine_id: 17, manifest_digest: digest, manifest: discovered } }
   ])
 })
+
+test('GIM stays searchable under Model3D without a registered host', async ({ page }) => {
+  await fixture(page, 'tenant', ['system.format_activation.update'], {}, [{
+    operations: {
+      identify: { ...host('probe', 'missing'), required_operators: ['gim_probe'] },
+      metadata: { ...host('inspect', 'missing'), required_operators: ['gim_inspect'] },
+      read: core('undeclared'), preview: core('undeclared'), write: core('undeclared')
+    },
+    format_id: 'gim', origin: 'system', management_kind: 'format_plugin', runtime_required: true,
+    descriptor: { id: 'builtin-gim', data_type: 'model_3d', layouts: ['single'], identification: { extensions: ['.gim'] } },
+    runtime_hosts: [], runtime_available: false, runtime_status: 'missing', runtime_capabilities: ['format_detection', 'model_3d_info']
+  }])
+  await page.goto(path)
+  await page.getByRole('tab', { name: /系统插件/ }).click()
+  await page.getByLabel('搜索格式、插件或版本').fill('Model3D')
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  const panel = page.getByRole('tabpanel')
+  await expect(panel.getByText('feather', { exact: true })).toHaveCount(0)
+  const row = panel.getByRole('row').filter({ hasText: '.gim' })
+  await expect(row.getByText('未注册 Model3D')).toBeVisible()
+  await row.getByRole('button', { name: '查看详情' }).click()
+  const summary = page.getByRole('region', { name: '格式处理能力' })
+  await expect(summary.getByText('gim_probe')).toBeVisible()
+  await expect(summary.getByText('gim_inspect')).toBeVisible()
+  await expect(summary.getByText('未声明', { exact: true })).toHaveCount(3)
+})

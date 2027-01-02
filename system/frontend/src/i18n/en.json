@@ -130,7 +130,9 @@
         "unsupported": "Unsupported",
         "unknown": "Unknown"
       },
+      "missingModel3D": "Model3D not registered",
       "runtimeCapabilities": {
+        "model_3d_info": "Model3D engineering summary",
         "table": "Table read",
         "format_detection": "format detection",
         "container_info": "container info",

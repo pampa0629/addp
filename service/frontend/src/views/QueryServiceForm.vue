@@ -647,6 +647,7 @@ const captureDraft = () => {
     defaultFields: defaultFieldsInput.value,
     filterableFields: filterableFieldsInput.value,
     metricSource: metricSource.value,
+    enableRestApi: enableRestApi.value,
     enableOgcFeatures: enableOgcFeatures.value,
     keywordInput: inputValue.value
   })
@@ -673,6 +674,7 @@ const resetDraft = () => {
   sqlNamedParameters.value = []
   metricSource.value = null
   loadOutputFields()
+  enableRestApi.value = true
   enableOgcFeatures.value = false
   metricRestFormats.value = ['json']
   inputValue.value = ''

@@ -20,6 +20,7 @@ import building_model
 import building_roof
 import building_texture
 import glb_viewer
+import gim_reader
 import scene_compose
 import scene_polygons
 import vehicle_model
@@ -617,6 +618,21 @@ def list_operators(language: str = "zh-cn") -> list[dict[str, Any]]:
         "output_ports": [{"name": "result", "type": "object", "is_default": True,
                           "description": tr("离线网页发布结果。", "Published offline viewer.")}],
     })
+    if gim_reader.available():
+        for name, title, detail in (
+            ("gim_probe", tr("识别输电线路 GIM", "Identify transmission line GIM"),
+             tr("核验封装和工程入口。", "Validate the archive and project entry.")),
+            ("gim_inspect", tr("读取输电线路 GIM 摘要", "Inspect transmission line GIM"),
+             tr("统计可达节点、父子关系、杆塔和线记录。", "Count reachable nodes, child edges, towers and wire records.")),
+        ):
+            category = tr("工程模型", "Engineering models")
+            operators.append({
+                "id": name, "name": name, "display_name": title,
+                "engine_type": ENGINE_TYPE, "category": category, "category_path": [category],
+                "description": detail, "execution_modes": ["direct"], "effects": ["read"],
+                "parameters": [], "output_ports": [{"name": "result", "type": "object",
+                                                    "is_default": True, "description": detail}],
+            })
     return operators
 
 
@@ -628,12 +644,24 @@ def invoke_operator(
     name: str,
     params: dict[str, Any],
     *,
+    binary_payload: dict | None = None,
     runner: CommandRunner | None = None,
     env: dict[str, str] | None = None,
     timeout_seconds: int | None = None,
 ) -> dict[str, Any]:
     if get_operator(name) is None:
         raise ConverterError("OPERATOR_NOT_FOUND", f"Operator not found: {name}", http_status=404)
+    if name in gim_reader.OPERATORS:
+        if params:
+            raise ConverterError("INVALID_PARAMS", "GIM accepts only a binary payload")
+        try:
+            return gim_reader.invoke(name, binary_payload, timeout_seconds)
+        except ValueError:
+            raise ConverterError("INVALID_PARAMS", "Invalid GIM payload") from None
+        except subprocess.TimeoutExpired:
+            raise ConverterError("GIM_TIMEOUT", "GIM inspection timed out", http_status=504) from None
+        except (OSError, subprocess.SubprocessError):
+            raise ConverterError("GIM_UNAVAILABLE", "GIM reader unavailable", http_status=503) from None
     if name == "photogrammetry_reconstruct":
         return _photogrammetry_reconstruct(params, runner=runner, env=env, timeout_seconds=timeout_seconds)
     if name in _TWO_FILE_MODELS or name in {

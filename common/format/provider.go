@@ -8,6 +8,7 @@ import (
 	"github.com/addp/common/datatype"
 	engineplugin "github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/workflowaccess"
+	"github.com/addp/common/models"
 	"github.com/addp/common/resume"
 )
 
@@ -23,6 +24,17 @@ type FormatPlugin interface {
 type FormatDescriptorProvider interface {
 	FormatPlugin
 	Descriptor() FormatDescriptor
+}
+
+// RuntimeModel3DProvider consumes an already authorized, exact single file.
+// Keep this separate from automatic format detection, which can select
+// arbitrary workflow engines by operator name alone.
+type RuntimeModel3DProvider interface {
+	FormatPlugin
+	RequiredModel3DProbeOperators() []string
+	RequiredModel3DInfoOperators() []string
+	ProbeModel3D(context.Context, *models.Engine, io.Reader) (bool, error)
+	InspectModel3D(context.Context, *models.Engine, io.Reader) (*Model3DDescribeResult, error)
 }
 
 // ContentSniffer 表示格式 plugin 可以基于内容前缀自行判断是否认领资源。

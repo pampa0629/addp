@@ -560,6 +560,7 @@ function runtimeHostName(row) {
   const host = row.runtime_hosts?.find(item => item.available) || row.runtime_hosts?.[0]
   if (host?.engine_name) return `${host.engine_name}${host.engine_id ? ` (#${host.engine_id})` : ''}`
   if (row.engine_name) return `${row.engine_name}${row.engine_id ? ` (#${row.engine_id})` : ''}`
+  if (row.runtime_capabilities?.includes('model_3d_info')) return t('system.formatPlugins.missingModel3D')
   return t('system.formatPlugins.noRuntimeHost')
 }
 function runtimeCapabilityLabel(value) {

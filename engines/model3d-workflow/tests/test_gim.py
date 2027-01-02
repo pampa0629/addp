@@ -1,0 +1,103 @@
+import base64
+import subprocess
+
+import libarchive
+import pytest
+
+from api_server import app
+import gim_reader as gim
+
+ROWS = [
+    ("Cbm/project.cbm", b"SUBSYSTEM = line.cbm\n"),
+    ("Cbm/line.cbm", b"ENTITYNAME=F1System\nSECTION0=group.cbm\nSECTION1=other.cbm"),
+    ("Cbm/group.cbm", b"ENTITYNAME=F4System\nTOWER=t.cbm\nSUBDEVICE0=acc.cbm\nSUBDEVICE1=w.cbm"),
+    ("Cbm/other.cbm", b"ENTITYNAME=F4System\nTOWER0=T.cbm\nSUBDEVICE0=W.cbm\nSUBDEVICE1=missing.cbm"),
+    ("Cbm/t.cbm", b"ENTITYNAME=TOWER_DEVICE"),
+    ("Cbm/acc.cbm", b"ENTITYNAME=TOWER_DEVICE"),
+    ("Cbm/w.cbm", b"ENTITYNAME=WIRE"),
+]
+
+
+def archive(tmp_path, rows=ROWS):
+    path = tmp_path / "fixture.7z"
+    with libarchive.file_writer(str(path), "7zip") as writer:
+        for name, body in rows:
+            writer.add_file_from_memory(name, len(body), body)
+    return b"GIMPKGT" + bytes(48) + path.read_bytes()
+
+
+def request(data, name="gim_inspect", **overrides):
+    body = {"params": {}, "binary_payload": {"content_type": "application/octet-stream",
+            "encoding": "base64", "data": base64.b64encode(data).decode()}}
+    body.update(overrides)
+    return app.test_client().post(f"/api/operators/{name}/invoke", json=body)
+
+
+def test_direct_operations_and_graph(tmp_path):
+    raw = archive(tmp_path)
+    assert request(raw, "gim_probe").json["result"] == {"outcome": "matched"}
+    assert request(raw).json["result"] == {"outcome": "matched", "summary": {
+        "envelope": "GIMPKGT", "project_kind": "line", "file_count": 7,
+        "expanded_bytes": sum(len(data) for _, data in ROWS), "cbm_count": 7,
+        "node_count": 7, "edge_count": 8, "missing_child_count": 1, "tower_count": 1, "wire_count": 1,
+    }}
+
+
+def test_envelope_boundaries(tmp_path):
+    raw = archive(tmp_path)
+    for bad in (raw[55:], b"PK" + raw[2:], raw[:74], raw[:-1], raw + b"junk",
+                raw[:7] + gim.MAGIC + raw[7:], raw[:63] + bytes([raw[63] ^ 1]) + raw[64:],
+                raw[:-1] + bytes([raw[-1] ^ 1])):
+        with pytest.raises(gim.InvalidPackage):
+            gim.inspect(bad)
+    assert request(raw[:-1], "gim_probe").json["result"] == {"outcome": "not_matched"}
+    assert request(raw[:61] + b"\x02" + raw[62:]).json["result"] == {"outcome": "unsupported"}
+
+
+@pytest.mark.parametrize("rows", [
+    ROWS[:1], ROWS[1:], ROWS + [("Cbm/../bad", b"x")], ROWS + [("cbm/LINE.cbm", b"x")],
+    ROWS + [("/outside", b"x")], ROWS + [("nested", gim.MAGIC)],
+    [("Cbm/project.cbm", b"SUBSYSTEM=../line.cbm")] + ROWS[1:],
+    [("Cbm/project.cbm", b"SUBSYSTEM=line.cbm\nSUBSYSTEM=second.cbm")] + ROWS[1:],
+    ROWS[:1] + [("Cbm/line.cbm", b"ENTITYNAME=unknown")],
+])
+def test_reject_ambiguous_or_unsupported(tmp_path, rows):
+    with pytest.raises((gim.InvalidPackage, gim.Unsupported)):
+        gim.inspect(archive(tmp_path, rows))
+
+
+def test_resource_limits(tmp_path, monkeypatch):
+    assert request(archive(tmp_path, ROWS + [("Mod/large", b"x" * 120000)])).json["result"] == {
+        "outcome": "limit_exceeded"}
+    raw = archive(tmp_path)
+    with monkeypatch.context() as m:
+        m.setattr(gim, "MAX_FILES", 2)
+        with pytest.raises(gim.Limit):
+            gim.inspect(raw)
+    monkeypatch.setattr(gim, "MAX_EXPANDED", 12)
+    with pytest.raises(gim.Limit):
+        gim.inspect(raw)
+
+
+def test_reject_other_inputs_and_missing_dependency(monkeypatch):
+    for overrides in ({"params": {"path": "local"}}, {"params": {"access_plan": {}}},
+                      {"binary_payload": None}, {"binary_payload": {"content_type": "application/octet-stream",
+                                                                   "encoding": "base64", "data": "$"}}):
+        assert request(b"test", **overrides).status_code == 400
+    with monkeypatch.context() as m:
+        m.setattr(gim, "MAX_REQUEST", 10)
+        assert request(b"test").status_code == 413
+    monkeypatch.setattr(gim, "available", lambda: False)
+    ops = app.test_client().get("/api/operators").json["operators"]
+    assert len(ops) == 27 and not any(op["name"] in gim.OPERATORS for op in ops)
+    assert request(b"test").status_code == 404
+
+
+def test_timeout_and_isolation(monkeypatch):
+    def hang(command, **options):
+        assert "-I" in command and set(options["env"]) == {"LC_ALL"}
+        assert options["input"] == b"private"
+        raise subprocess.TimeoutExpired(command, 10)
+    monkeypatch.setattr(subprocess, "run", hang)
+    response = request(b"private")
+    assert response.status_code == 504 and b"private" not in response.data
