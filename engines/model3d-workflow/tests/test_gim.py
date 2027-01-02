@@ -205,3 +205,59 @@ def test_layout_does_not_guess_overlaps_or_distant_positions():
     assert gim._local_offsets({"a": origin, "b": (0, -179.999, 11, 0)})["b"] == (2224, 0, 10)
     for other in [(0, 179.999, 10, 1), (4, 179.999, 10, 0), (0, 90, 10, 0)]:
         assert not gim._local_offsets({"a": origin, "b": other})
+
+
+def attachment_rows():
+    rows = dict(line_rows())
+    rows["Cbm/g.cbm"] += b"\nSTRING0.GPOINT=arm1"
+    rows["Mod/t.mod"] += b"\nG,C,arm1,1000,0,15000"
+    prefix = b"1,0,0,0,0,1,0,0,0,0,1,0,"
+    rows["Cbm/s.cbm"] += b"\nTRANSFORMMATRIX=" + prefix + b"1,0,15,1"
+    rows["Cbm/w.cbm"] += b"\nSPLIT=2\nKVALUE=0.0017"
+    for i in range(2):
+        for j in range(2):
+            rows["Cbm/w.cbm"] += f"\nPOINT{i}.MATRIX{j}=".encode() + prefix + f"{1+j/4},{i},13,1".encode()
+    return rows
+
+
+def test_wire_matrix_pairing_and_template_evidence(tmp_path):
+    rows = attachment_rows()
+    rows["Mod/t.mod"] = rows["Mod/t.mod"].replace(b"arm1,1000", b"arm1,-1000")
+    raw = archive(tmp_path, list(rows.items()))
+    response = request(raw, "gim_inventory")
+    detail = response.json["result"]["details"][gim._object_id("cbm/w.cbm")]
+    assert detail["k_value"] == "0.0017"
+    assert detail["attachments"][0] == {
+        "anchor_mm": [1000, 0, 15000], "template_mm": [-1000, 0, 15000], "name": "arm1",
+        "tips_mm": [[1000, 0, 13000], [1250, 0, 13000]],
+    }
+    assert detail["attachments"][1]["tips_mm"][1] == [1250, 1000, 13000]
+    assert b"attachments" not in request(raw).data
+    history = app.test_client().get("/api/executions/" + response.json["execution_id"])
+    assert history.status_code == 200 and b"arm1" not in history.data
+
+
+@pytest.mark.parametrize("before,after", [
+    (b"POINT1.MATRIX1=", b"POINT1.MATRIX2="),
+    (b"1.25,1,13,1", b"nan,1,13,1"),
+    (b"1.25,1,13,1", b"501,1,13,1"),
+    (b"1.25,1,13,1", b"1.0,1,13,1"),
+    (b"1.25,1,13,1", b"1.25,1,13,0"),
+    (b"TRANSFORMMATRIX=1,", b"TRANSFORMMATRIX=2,"),
+    (b"STRING0.GPOINT=arm1", b"STRING0.GPOINT=../private"),
+    (b"SPLIT=2", b"SPLIT=1"),
+    (b"STRING0.STRING=s.cbm", b"STRING0.STRING=s.cbm\nSTRING1.STRING=s.cbm"),
+])
+def test_bad_mount_keeps_tower_link_without_partial_wire(tmp_path, before, after):
+    contents = [(p, v.replace(before, after)) for p, v in attachment_rows().items()]
+    result = gim.inspect(archive(tmp_path, contents), True)
+    detail = result["details"][gim._object_id("cbm/w.cbm")]
+    assert len(detail["ends"]) == 2 and "attachments" not in detail
+
+
+def test_tower_and_template_share_selected_foot_plane(tmp_path):
+    rows = attachment_rows()
+    rows["Mod/t.mod"] = rows["Mod/t.mod"].replace(b"700,0,0", b"700,0,1000")
+    details = gim.inspect(archive(tmp_path, list(rows.items())), True)["details"]
+    assert details[gim._object_id("cbm/t.cbm")]["parts"]["feet"][-1] == 0
+    assert details[gim._object_id("cbm/w.cbm")]["attachments"][0]["template_mm"][2] == 14000

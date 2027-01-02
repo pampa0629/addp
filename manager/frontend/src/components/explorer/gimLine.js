@@ -23,3 +23,8 @@ export function lineLayout(rows) {
   }
   return { towers, spans, same, omitted, crossing }
 }
+
+// BLHA A is the local +Y direction in degrees from east in this line profile.
+export function towerRotation(row) {
+  return row.detail.axis_mdeg == null ? 0 : (row.detail.axis_mdeg / 1000 - 90) * Math.PI / 180
+}

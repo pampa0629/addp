@@ -43,6 +43,7 @@
 import { computed, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Box3, Vector3 } from 'three'
+import { towerRotation } from './gimLine.js'
 import { useGIMProjection, projectMembers } from './useGIMProjection.js'
 
 const props = defineProps({ layout: { type: Object, required: true }, total: { type: Number, required: true } })
@@ -77,14 +78,17 @@ function pick(e) {
 // Models are in local template axes. A connection joins the two base markers,
 // never invented suspension points, phase positions or conductor sag.
 const box = new Box3()
+const vertical = new Vector3(0, 0, 1)
 const models = Array.from(towers, ([id, row]) => {
   const base = new Vector3().fromArray(row.detail.offset_dm).multiplyScalar(0.1)
   box.expandByPoint(base)
   const members = Object.values(row.detail.parts || {}).flat()
   const point = new Vector3()
+  const angle = towerRotation(row)
   let height = 0
   for (let i = 0; i < members.length; i += 3) {
-    point.fromArray(members, i).multiplyScalar(0.001)
+    point.fromArray(members, i).applyAxisAngle(vertical, angle).toArray(members, i)
+    point.multiplyScalar(0.001)
     height = Math.max(height, point.z)
     box.expandByPoint(point.add(base))
   }

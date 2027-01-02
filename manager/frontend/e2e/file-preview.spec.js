@@ -215,13 +215,18 @@ test('GIM line groups cross-tower wires and returns to the selected span', async
   const b = '1000000000000002'
   const parts = { body: [0, 0, 36000, 0, 0, 8000], legs: [0, 0, 8000, 2000, 0, 3000], feet: [2000, 0, 3000, 3000, 0, 0] }
   const rows = [
-    { id: a, kind: 'tower', label: 'T01', detail: { paths: [[0, 0]], parts, offset_dm: [0, 0, 0] } },
-    { id: b, kind: 'tower', label: 'T02', detail: { paths: [[0, 0]], offset_dm: [2000, 300, 200] } },
+    { id: a, kind: 'tower', label: 'T01', detail: { paths: [[0, 0]], parts, axis_mdeg: 90000, offset_dm: [0, 0, 0] } },
+    { id: b, kind: 'tower', label: 'T02', detail: { paths: [[0, 0]], axis_mdeg: 90000, offset_dm: [2000, 300, 200] } },
     { id: '1000000000000003', kind: 'wire', label: 'B', detail: { paths: [[0, 0]], type: 'conductor', ends: [a, b], declared: ['T01', 'T01'] } },
     { id: '1000000000000004', kind: 'wire', detail: { paths: [[0, 0]], type: 'ground', ends: [b, a] } },
     { id: '1000000000000005', kind: 'wire', detail: { paths: [[0, 0]], type: 'jumper', ends: [a, a] } },
     { id: '1000000000000006', kind: 'wire', detail: { paths: [[0, 0]], declared: ['T01', 'T02'] } }
   ]
+  rows[2].detail.attachments = [
+    { name: 'left', anchor_mm: [0, 0, 28000], tips_mm: [[-100, 0, 25000], [100, 0, 25000]], template_mm: [0, 0, 28000] },
+    { name: 'right', anchor_mm: [0, 0, 26000], tips_mm: [[-100, 0, 23000], [100, 0, 23000]], template_mm: [500, 0, 26000] }
+  ]
+  rows[2].detail.k_value = '0'
   const attributes = [{ key: 'format_info', value: { gim: { node_count: 12, edge_count: 13 } } }]
   const url = await installBackend(page, 'gim', null, {
     preview_type: 'model_3d', data: { mode: 'model_3d', preview_kind: 'gim_inventory', item_meta: { attributes }, rows }
@@ -243,7 +248,22 @@ test('GIM line groups cross-tower wires and returns to the selected span', async
   await panel.locator('path.hit').click()
   await panel.getByRole('button', { name: /导线 B/ }).click()
   await expect(panel.getByText(/原始塔号与模型端点冲突/)).toBeVisible()
+  await expect(panel.locator('.wire path.chord')).toHaveCount(2)
+  await expect(panel.getByText(/模板挂点不符/)).toBeVisible()
+  await expect(panel.getByText(/与模板挂点一致/)).toBeVisible()
+  await expect(panel.getByText('原始 K 值')).toBeVisible()
+  await panel.getByText('子线 2', { exact: true }).click()
+  await expect(panel.locator('path.chord').nth(1)).toHaveClass(/selected/)
+  await panel.getByText('终点 · right', { exact: true }).click()
+  await expect(panel.locator('.wire path.chord')).toHaveCount(0)
+  await expect(panel.locator('.wire circle.anchor')).toHaveCount(1)
+  await expect(panel.locator('.wire rect')).toHaveCount(1)
+  await panel.getByText('整条线', { exact: true }).click()
+  await expect(panel.locator('.wire path.chord')).toHaveCount(2)
   await panel.getByText(/返回线路三维/).click()
   await expect(panel.getByRole('button', { name: /地线.*T02 → T01/ })).toBeVisible()
+  await panel.getByRole('button', { name: /地线.*T02 → T01/ }).click()
+  await expect(panel.getByText(/挂串或子线矩阵不完整/)).toBeVisible()
+  await expect(panel.locator('.wire')).toHaveCount(0)
   expect(errors).toEqual([])
 })
