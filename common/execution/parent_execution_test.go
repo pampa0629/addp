@@ -2,8 +2,11 @@ package execution_test
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 
+	commonapi "github.com/addp/common/api"
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/execution/executiontest"
 	"github.com/addp/common/models"
@@ -63,6 +66,38 @@ func TestInheritOrchestratorActor(t *testing.T) {
 		child.TriggeredBy == nil || *child.TriggeredBy != int(principalID) {
 		t.Fatalf("child actor facts were not inherited: %#v", child)
 	}
+	t.Run("Transfer lease is checked after the lock without projecting the token", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		tx := db.Begin()
+		defer tx.Rollback()
+		if err := tx.Model(&commonExecution.TaskExecution{}).Where("id=?", parent.ID).Updates(map[string]any{"attempt": 1, "lease_owner": "worker", "lease_expires_at": now.Add(time.Minute)}).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name string
+			at   time.Time
+			want bool
+		}{
+			{"active", now, true},
+			{"exact expiry", now.Add(time.Minute), false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				observed = false
+				claim := &commonExecution.TaskExecution{TenantID: 7, Module: commonExecution.ModuleTransfer, TaskType: commonExecution.TaskTypeSync, TriggerType: commonExecution.TriggerTypeManual, Source: commonExecution.ModuleOrchestrator, ParentExecutionID: &parentID}
+				err := commonExecution.InheritOrchestratorActor(tx.Session(&gorm.Session{NowFunc: func() time.Time { return tc.at }}), claim)
+				if !observed {
+					t.Fatal("parent projection missing")
+				}
+				if tc.want {
+					if err != nil || claim.ActorPrincipalID == nil || *claim.ActorPrincipalID != principalID {
+						t.Fatal("valid lease rejected", err)
+					}
+				} else if !errors.Is(err, commonapi.ErrForbidden) || claim.ActorPrincipalID != nil {
+					t.Fatal("expired lease copied actor", err)
+				}
+			})
+		}
+	})
 	for _, field := range []map[string]interface{}{{"triggered_by": nil}, {"triggered_by": 42}, {"task_type": "workflow"}, {"module": "transfer"}, {"status": "failed"}} {
 		if err := db.Model(&commonExecution.TaskExecution{}).Where("id = ?", parent.ID).Updates(field).Error; err != nil {
 			t.Fatal(err)

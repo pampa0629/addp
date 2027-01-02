@@ -45,6 +45,7 @@ func TestExecutionAuthorizationServiceAgainstPostgres(t *testing.T) {
 			tenant_id bigint NOT NULL,
 			module text NOT NULL,
 			task_type text NOT NULL DEFAULT 'query',
+			trigger_type text NOT NULL DEFAULT 'manual',
             source text NOT NULL DEFAULT 'develop',
             execution_boundary text NOT NULL DEFAULT 'bounded',
             execution_config jsonb,
@@ -295,6 +296,23 @@ func TestExecutionAuthorizationServiceAgainstPostgres(t *testing.T) {
 		roles, err = service.ResolveSubjectRoles(ctx, rolesTransfer)
 		if err != nil || roles == nil || !roles.ExpiresAt.Equal(renewed) {
 			t.Fatal("parent renewal lost", err)
+		}
+	})
+	t.Run("parent and child must agree on the trigger", func(t *testing.T) {
+		tx := db.Begin()
+		defer tx.Rollback()
+		repo := NewRepository(tx)
+		if err := tx.Exec("UPDATE common.task_executions SET trigger_type='scheduled' WHERE execution_id=?", parentExecutionID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if got, err := repo.GetExecutionAuthorizationProvenance(ctx, parentExecutionID, transferExecutionID, commonExecution.AudienceTransfer, 2, transferLeaseToken); got != nil || !errors.Is(err, commonapi.ErrNotFound) {
+			t.Fatal("trigger mismatch accepted", err)
+		}
+		if err := tx.Exec("UPDATE common.task_executions SET trigger_type='scheduled' WHERE execution_id=?", transferExecutionID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.GetExecutionAuthorizationProvenance(ctx, parentExecutionID, transferExecutionID, commonExecution.AudienceTransfer, 2, transferLeaseToken); err != nil {
+			t.Fatal("matching scheduled triggers rejected", err)
 		}
 	})
 	t.Run("missing parent token blocks a live child", func(t *testing.T) {

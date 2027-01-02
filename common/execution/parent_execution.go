@@ -1,9 +1,11 @@
 package execution
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
+	commonapi "github.com/addp/common/api"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -25,15 +27,36 @@ func InheritOrchestratorActor(tx *gorm.DB, execution *TaskExecution) error {
 		return err
 	}
 
-	// A child owner only needs the parent type and actor facts. The unique
-	// execution_id lookup needs no ordering by the private row ID.
-	var parent TaskExecution
-	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
-		Select("tenant_id", "task_type", "triggered_by", "actor_principal_id", "actor_tenant_membership_id", "issued_authorization_version").
+	// Filter on parent lease facts without copying the token, plan or metadata.
+	fields := []string{"tenant_id", "task_type", "triggered_by", "actor_principal_id", "actor_tenant_membership_id", "issued_authorization_version"}
+	query := tx.Clauses(clause.Locking{Strength: "SHARE"}).
 		Where("tenant_id = ? AND execution_id = ? AND module = ? AND status = ?",
-			execution.TenantID, parentExecutionID, ModuleOrchestrator, ExecutionStatusRunning).
-		Take(&parent).Error; err != nil {
+			execution.TenantID, parentExecutionID, ModuleOrchestrator, ExecutionStatusRunning)
+	transfer := execution.Module == ModuleTransfer && execution.TaskType == TaskTypeSync
+	if transfer {
+		if execution.TriggerType != TriggerTypeManual && execution.TriggerType != TriggerTypeScheduled {
+			return commonapi.ErrForbidden
+		}
+		fields = append(fields, "lease_expires_at")
+		query = query.Where("trigger_type = ? AND execution_boundary = ? AND attempt > 0 AND lease_owner <> '' AND lease_token IS NOT NULL",
+			execution.TriggerType, ExecutionBoundaryBounded)
+	}
+	var parent TaskExecution
+	if err := query.Select(fields).Take(&parent).Error; err != nil {
+		if transfer && errors.Is(err, gorm.ErrRecordNotFound) {
+			return commonapi.ErrForbidden
+		}
 		return fmt.Errorf("orchestration parent execution is unavailable: %w", err)
+	}
+	if transfer {
+		// A blocking lock can outlast the lease. Sample time after acquiring it.
+		now, err := DatabaseNow(tx)
+		if err != nil {
+			return err
+		}
+		if parent.LeaseExpiresAt == nil || !parent.LeaseExpiresAt.After(now) {
+			return commonapi.ErrForbidden
+		}
 	}
 	if parent.TaskType != TaskTypeOrchestration {
 		return fmt.Errorf("orchestration parent has an invalid task type")
