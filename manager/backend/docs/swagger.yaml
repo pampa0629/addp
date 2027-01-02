@@ -4908,6 +4908,10 @@ paths:
       summary: Git 文件历史 | Git file history
       tags:
       - 数据探查 | Data Explorer
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - manager.content.read
+      - manager.data_item.read
   /git-history/content:
     get:
       description: 在指定历史页复核完整提交，内嵌图片须同源且单独核权。 | Verify the full commit on this history
@@ -4968,6 +4972,10 @@ paths:
       summary: 预览历史文件 | Preview file revision
       tags:
       - 数据探查 | Data Explorer
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - manager.content.read
+      - manager.data_item.read
   /image-segmentation:
     post:
       consumes:

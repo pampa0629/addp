@@ -2008,7 +2008,12 @@ const docTemplatemanager = `{
                             "additionalProperties": true
                         }
                     }
-                }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "manager.content.read",
+                    "manager.data_item.read"
+                ]
             }
         },
         "/git-history/content": {
@@ -2096,7 +2101,12 @@ const docTemplatemanager = `{
                             "additionalProperties": true
                         }
                     }
-                }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "manager.content.read",
+                    "manager.data_item.read"
+                ]
             }
         },
         "/image-segmentation": {
