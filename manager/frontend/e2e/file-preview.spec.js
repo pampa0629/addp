@@ -123,16 +123,18 @@ test('GIM shows the authorized inventory separately from the project summary', a
   await expect(panel.getByText('—', { exact: true })).toBeVisible()
 })
 
-async function installBackend(page, format, content, preview) {
+async function installBackend(page, format, content, preview, engineType = 'nfs') {
+  const itemType = engineType === 'minio' ? 'object' : 'file'
+  const parentType = engineType === 'minio' ? 'bucket' : 'directory'
   const name = `cache.${format}`
-  const locator = `addp://engine/2/path/example/${name}?type=file&item_id=8`
+  const locator = `addp://engine/2/path/example/${name}?type=${itemType}&item_id=8`
   const plugin = format === 'geojson' ? 'map' : format
   const rootLocator = 'addp://engine/2/path/?type=root&node_id=20'
-  const directoryLocator = 'addp://engine/2/path/example?type=directory&node_id=21'
+  const directoryLocator = `addp://engine/2/path/example?type=${parentType}&node_id=21`
   const root = { id: rootLocator, locator: rootLocator, label: 'File preview fixture', type: 'root', hasChildren: true, loaded: true }
-  const item = { id: locator, locator, label: name, type: 'file', path: `example/${name}`, hasChildren: false,
+  const item = { id: locator, locator, label: name, type: itemType, path: `example/${name}`, hasChildren: false,
     metadata: { item_id: 8, data_type: format === 'gim' ? 'model_3d' : 'document', format } }
-  const directory = { id: directoryLocator, locator: directoryLocator, label: 'example', type: 'directory',
+  const directory = { id: directoryLocator, locator: directoryLocator, label: 'example', type: parentType,
     path: 'example', hasChildren: true, loaded: true, children: [item] }
   await page.route('**/plugins/manifest.json', route => json(route, { scripts: preview ? [] : [`/plugins/${plugin}-preview.js`] }))
   await page.route('**/api/v1/**', route => {
@@ -140,7 +142,7 @@ async function installBackend(page, format, content, preview) {
     if (path.endsWith('/system/refresh')) return json(route, { access_token: 'file-preview-e2e-token', expires_in: 3600 })
     if (path.endsWith('/system/users/me')) return json(route, { id: '1', display_name: 'file-preview-e2e', local_account: { username: 'file-preview-e2e' } })
     if (path.endsWith('/system/auth/context')) return json(route, managerAuthContext)
-    if (path.endsWith('/manager/engines')) return json(route, { data: [{ id: 2, name: root.label, engine_type: 'nfs', lifecycle_state: 'active', connection_status: 'online' }] })
+    if (path.endsWith('/manager/engines')) return json(route, { data: [{ id: 2, name: root.label, engine_type: engineType, lifecycle_state: 'active', connection_status: 'online' }] })
     if (path.endsWith('/ancestors')) return json(route, { target_locator: locator, ancestors: [root, directory, item] })
     if (path.endsWith('/meta/resource-tree/2')) return json(route, { ...root, children: [directory] })
     if (path.endsWith('/meta/resource-tree/2/node')) return json(route, { parent_locator: directoryLocator, children: [item] })
@@ -207,7 +209,13 @@ test('GIM connects project branches, tower parts and conflicting wire evidence',
   expect(errors).toEqual([])
 })
 
-test('GIM line groups cross-tower wires and returns to the selected span', async ({ page }) => {
+for (const engineType of ['nfs', 'minio']) {
+  test(`GIM line groups cross-tower wires and returns to the selected span (${engineType})`, async ({ page }) => {
+    await checkGIMLine(page, engineType)
+  })
+}
+
+async function checkGIMLine(page, engineType) {
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => localStorage.setItem('addp-lang', 'zh-cn'))
@@ -245,7 +253,7 @@ test('GIM line groups cross-tower wires and returns to the selected span', async
   const attributes = [{ key: 'format_info', value: { gim: { node_count: 12, edge_count: 13 } } }]
   const url = await installBackend(page, 'gim', null, {
     preview_type: 'model_3d', data: { mode: 'model_3d', preview_kind: 'gim_inventory', item_meta: { attributes }, rows, gim_strings }
-  })
+  }, engineType)
   await page.goto('/data-explorer?locator=' + encodeURIComponent(url))
   const panel = page.getByRole('region', { name: '输电线路工程' })
   await panel.getByText('线路三维', { exact: true }).click()
@@ -308,4 +316,4 @@ test('GIM line groups cross-tower wires and returns to the selected span', async
   await expect(panel.getByText(/挂串或子线矩阵不完整/)).toBeVisible()
   await expect(panel.locator('.wire')).toHaveCount(0)
   expect(errors).toEqual([])
-})
+}

@@ -78,6 +78,8 @@ func (s *ScanExecutionService) executeRun(ctx context.Context, executionID strin
 	defer reporter.Close()
 	reporter.Message("任务开始执行")
 
+	delivery := &scanIndexDelivery{executionID: executionID}
+	ctx = context.WithValue(ctx, indexDeliveryKey{}, delivery)
 	resp, scanErr := s.scanService.ScanEngineWithOptions(scanflow.Options{
 		Context:      ctx,
 		EngineID:     execConfig.EngineID,
@@ -94,6 +96,7 @@ func (s *ScanExecutionService) executeRun(ctx context.Context, executionID strin
 		Reporter:     reporter,
 	})
 	reporter.Close()
+	scanErr = delivery.result(scanErr)
 	completeTime := time.Now()
 	durationMs := completeTime.Sub(start).Milliseconds()
 

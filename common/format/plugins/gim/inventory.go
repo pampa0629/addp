@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"path"
+	"reflect"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
@@ -61,16 +64,44 @@ func supports(ops []plugin.OperatorDescriptor, name string) bool {
 	return i >= 0 && ops[i].EngineType == "model3d_workflow" && slices.Contains(ops[i].ExecutionModes, "direct") && slices.Equal(ops[i].Effects, []string{"read"})
 }
 
+// MatchesSource binds a single GIM item to the native path used for both
+// authorization and opening the bytes. A bucket prefix is never an object.
+func MatchesSource(engineID uint, engineType, itemType, fullName, configuredBucket string, target plugin.EngineCatalogPath) bool {
+	if engineID == 0 || target.StringPath() != fullName || !strings.EqualFold(path.Ext(fullName), ".gim") {
+		return false
+	}
+	switch engineType {
+	case "nfs":
+		return itemType == plugin.EngineCatalogTermFile && reflect.DeepEqual(target, plugin.FileItemPath(engineID, fullName))
+	case "minio":
+		bucket, key, err := plugin.SplitObjectRefPath(fullName)
+		return err == nil && itemType == plugin.EngineCatalogTermObject && (configuredBucket == "" || bucket == configuredBucket) &&
+			reflect.DeepEqual(target, plugin.ObjectItemPath(engineID, bucket, key))
+	default:
+		return false
+	}
+}
+
 // ValidFacts requires the exact content version and the bounded summary from
 // the same deep scan. A suffix or unversioned summary cannot authorize reads.
 func ValidFacts(attrs map[string]any) bool {
 	version := jsonmap.String(attrs, "storage", "content_hash")
 	size := jsonmap.Int64(attrs, "storage", "total_size")
 	if !authorizationfacts.ValidItemFingerprint(version) || jsonmap.String(attrs, "storage", "content_hash_algorithm") != "sha256" ||
-		size <= 0 || size > MaxBytes || jsonmap.String(attrs, "storage", "engine_type") != "nfs" ||
+		size <= 0 || size > MaxBytes ||
 		jsonmap.String(attrs, "type_info.model_3d", "model_kind") != "bim_model" ||
 		jsonmap.Int64(attrs, "type_info.model_3d", "size_bytes") != size ||
 		jsonmap.String(attrs, "format_info.gim", "source_sha256") != version {
+		return false
+	}
+	switch jsonmap.String(attrs, "storage", "engine_type") {
+	case "nfs":
+	case "minio":
+		bucket, _, err := plugin.SplitObjectRefPath(jsonmap.String(attrs, "storage", "physical_path"))
+		if err != nil || bucket != jsonmap.String(attrs, "storage", "bucket") || jsonmap.Int64(attrs, "storage", "object_count") != 1 {
+			return false
+		}
+	default:
 		return false
 	}
 	encoded, err := json.Marshal(jsonmap.Section(attrs, "format_info.gim"))

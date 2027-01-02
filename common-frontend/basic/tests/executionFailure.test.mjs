@@ -1016,3 +1016,16 @@ test('delimited header diagnostics localize only confirmed column numbers', () =
     assert.equal(present({ ...empty, delimited_header: { column: 2, header: 'private' } }).stage, '')
   }
 })
+
+test('scan delivery failures distinguish saved metadata from incomplete search results', () => {
+  const details = { code: 'meta.scan.index_unconfirmed', message: 'private',
+    diagnostic: { schema_version: 'addp.execution-failure/v3', stage: 'result', reason: 'scan_index_unconfirmed' } }
+  for (const locale of ['zh-cn', 'en']) {
+    const messages = JSON.parse(read(`../src/i18n/${locale}.json`))
+    const result = executionFailurePresentation(details, key => key.split('.').reduce((obj, part) => obj[part], messages))
+    assert.match(result.reason, /已保存元数据.*搜索结果可能不完整|saved metadata.*results may be incomplete/)
+    assert.match(result.action, /Manager/)
+    assert.equal(result.code, details.code)
+    assert.doesNotMatch(JSON.stringify(result), /private/)
+  }
+})

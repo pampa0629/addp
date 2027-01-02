@@ -29,9 +29,10 @@ func exerciseObjectPreviewVisibility(t *testing.T, db *gorm.DB, service *Service
 		if err != nil || !result.Matches(request) || result.Targets[0].Visible != visible || result.Targets[0].ContentReadable != readable {
 			t.Fatalf("object visibility want=%v/%v result=%+v err=%v", visible, readable, result, err)
 		}
-		if target.Segments[len(target.Segments)-1].Term == "file" {
+		gim := facts.Boundary.FileComposition != nil && facts.Boundary.FileComposition.Format == "gim"
+		if target.Segments[len(target.Segments)-1].Term == "file" || gim {
 			req := SourceReadCheckRequest{Targets: request.Targets}
-			if facts.Boundary.FileComposition.ImageFormat() && facts.Boundary.FileComposition.Format == "tiff" {
+			if gim || (facts.Boundary.FileComposition.ImageFormat() && facts.Boundary.FileComposition.Format == "tiff") {
 				engine, err := service.repository.engine(ctx, actor.TenantID, int64(target.EngineID), false)
 				if err != nil {
 					t.Fatal(err)

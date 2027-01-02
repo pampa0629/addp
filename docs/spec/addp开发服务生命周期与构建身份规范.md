@@ -26,7 +26,7 @@
 
 ### 模块迁移与 Worker 顺序
 
-原生开发的批量停止按进程并行等待。Meta、Quality、Security 和 Transfer Bounded Worker 收到 TERM 后停止领取，已领取任务最多有 20 秒排空时间，脚本按 Compose 的 30 秒窗口为排空和注销留出时间。Transfer Continuous Worker 等待 10 秒，其他常规进程等待 5 秒。已退出的进程无需等满时限。超时升级为 KILL 前须再次核验进程启动时间、命令和工作区归属，身份不符时保留 PID 文件并报告失败。System 最后停止。
+原生开发批量停止时，同一阶段的进程并行等待。共同停止 Meta 和 Manager 时，先卸载所选 Meta 扫描 Worker 的托管作业并等待 Worker 退出，保留 Manager 接收在途索引写入，再停止其余业务进程。单独停止 Manager 不扩大到 Meta。Meta、Quality、Security 和 Transfer Bounded Worker 收到 TERM 后停止领取，已领取任务最多有 20 秒排空时间，脚本按 Compose 的 30 秒窗口为排空和注销留出时间。Transfer Continuous Worker 等待 10 秒，其他常规进程等待 5 秒。已退出的进程无需等满时限。超时升级为 KILL 前须再次核验进程启动时间、命令和工作区归属，身份不符时保留 PID 文件并报告失败。System 最后停止。
 
 依赖迁移、Swagger 生成、Go 编译和服务启动分阶段进行。迁移失败时停在已落库阶段并保留恢复入口，不能用代码版本掩盖 schema 状态。Meta、Transfer、Quality Worker 只有在后端和依赖版本确认后才启动；Worker 日志和进程身份必须可回溯。
 

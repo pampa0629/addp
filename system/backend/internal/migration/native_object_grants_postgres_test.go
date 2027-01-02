@@ -13,6 +13,22 @@ func TestExactNativeObjectGrantsForwardMigrationAgainstPostgres(t *testing.T) {
 	t.Run("JPEG single file and object", testJPEGCompositionUpgrade)
 	t.Run("HTML main file preserves JPEG", testHTMLCompositionUpgrade)
 	t.Run("GIM single model file", testGIMCompositionUpgrade)
+	t.Run("GIM single model object", func(t *testing.T) {
+		testAuthorizationFactsMigration(t, "000382_gim_object_grants.up.sql", 382, 0, func(db *sql.DB) func() {
+			obj := plugin.ObjectItemPath(39, "models", "3d/line.GIM")
+			checkSingleFileComposition(t, db, "gim", obj, "model", false, false)
+			return func() {
+				checkSingleFileComposition(t, db, "gim", obj, "model", false, true)
+				checkSingleFileComposition(t, db, "gim", obj, "main", false, false)
+				checkSingleFileComposition(t, db, "gim", obj, "model", true, false)
+				checkSingleFileComposition(t, db, "gim", plugin.ObjectItemPath(39, "models", "line.gim.txt"), "model", false, false)
+				checkSingleFileComposition(t, db, "gim", plugin.FileItemPath(39, "models/line.gim"), "model", false, true)
+				for _, format := range []string{"kml", "kmz"} {
+					checkSingleFileComposition(t, db, format, plugin.ObjectItemPath(39, "models", "line."+format), "container", false, false)
+				}
+			}
+		})
+	})
 	testAuthorizationFactsMigration(t, "000297_exact_native_object_grants.up.sql", 297, 0, func(db *sql.DB) func() {
 		check := func(target plugin.EngineCatalogPath, mode string, want bool) {
 			t.Helper()

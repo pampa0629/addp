@@ -43,3 +43,13 @@ test('failure summary uses safe categories and ignores raw target and error valu
     }])
   }
 })
+
+test('index delivery failures show the saved metadata distinction without private diagnostics', () => {
+  const run = { error_details: {
+    category: 'execution_failed', code: 'meta.scan.index_unconfirmed', message: 'private file',
+    diagnostic: { schema_version: 'addp.execution-failure/v3', stage: 'result', reason: 'scan_index_unconfirmed' }
+  } }
+  assert.deepEqual(scanRunFailureSamples(run, null, key => key), [
+    { target: '', message: 'common.executionFailure.reasons.scan_index_unconfirmed' }
+  ])
+})

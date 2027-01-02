@@ -56,7 +56,7 @@ describe('exact native collection grant capture', () => {
   })
 })
 describe('independent read-grant command capture', () => {
-  it('captures a scanned GIM model only as an exact NFS file read', () => {
+  it('captures a scanned GIM model only as an exact NFS file or MinIO object read', () => {
     const target = { engine_id: '2', version: 'catalog.path/v1', segments: [
       { term: 'root', kind: 'root', name: '' }, { term: 'directory', kind: 'directory', name: '3d' },
       { term: 'file', kind: 'file', name: 'demo-string.gim' }
@@ -72,6 +72,17 @@ describe('independent read-grant command capture', () => {
     for (const engine_type of ['minio', 'hdfs', 'ftp']) {
       expect(() => captureIndependentGrant('2', { ...item, engine_type }, form, candidates)).toThrow()
     }
+    const object = { ...target, segments: [
+      { term: 'service', kind: 'service', name: '' }, { term: 'bucket', kind: 'bucket', name: 'models' },
+      { term: 'object', kind: 'object', name: 'line.GIM' }
+    ] }
+    const source = { ...item, engine_type: 'minio', catalog_path: object, binding: { ...item.binding,
+      file_composition: { ...composition, refs: [{ ...composition.refs[0], target: object }] } } }
+    expect(captureIndependentGrant('2', source, form, candidates).compositionPaths).toEqual(['models / line.GIM'])
+    for (const engine_type of ['nfs', 'rustfs', 's3', 'ftp']) {
+      expect(() => captureIndependentGrant('2', { ...source, engine_type }, form, candidates)).toThrow()
+    }
+    expect(grantReadLimit({ metadata_target: { target: object, format: 'gim', layout: 'single' } }, 'minio')).toBe('checkFile')
     expect(grantReadLimit({ metadata_target: { target, format: 'gim', layout: 'single' } }, 'nfs')).toBeTruthy()
   })
   it('captures one whole file DataItem, lists its constituents and never submits caller composition', () => {

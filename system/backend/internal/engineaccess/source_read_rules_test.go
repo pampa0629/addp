@@ -116,11 +116,14 @@ func TestMySQLNodeGrantMustCoverEveryFile(t *testing.T) {
 	}
 }
 
-func TestMySQLFileRequiresExactNFSRead(t *testing.T) {
-	formats := []struct{ format, suffix string }{{"kml", ".kml"}, {"kmz", ".kmz"}, {"netcdf", ".nc"}, {"html", ".html"}, {"gim", ".gim"}}
+func TestMySQLFileRequiresExactRead(t *testing.T) {
+	formats := []struct{ format, suffix, term string }{
+		{"kml", ".kml", "file"}, {"kmz", ".kmz", "file"}, {"netcdf", ".nc", "file"},
+		{"html", ".html", "file"}, {"gim", ".gim", "file"}, {"gim", ".GIM", "object"},
+	}
 	for _, fixture := range formats {
 		format := fixture.format
-		t.Run(format, func(t *testing.T) {
+		t.Run(format+"/"+fixture.term, func(t *testing.T) {
 			role := "container"
 			if format == "gim" {
 				role = "model"
@@ -129,6 +132,9 @@ func TestMySQLFileRequiresExactNFSRead(t *testing.T) {
 				role = "main"
 			}
 			primary := engineplugin.FileItemPath(9, "maps/sites"+fixture.suffix)
+			if fixture.term == "object" {
+				primary = engineplugin.ObjectItemPath(9, "maps", "sites"+fixture.suffix)
+			}
 			composition, err := authorizationfacts.NewFileCompositionBoundary(format, []authorizationfacts.FileCompositionRef{
 				{Target: primary, Role: role, Primary: true, Required: true},
 			})
@@ -144,13 +150,13 @@ func TestMySQLFileRequiresExactNFSRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			var targets []struct {
-				ExactNFSRead bool `json:"exact_nfs_read"`
-				Nodes        []json.RawMessage
+				ExactFileRead bool `json:"exact_file_read"`
+				Nodes         []json.RawMessage
 			}
 			if err := json.Unmarshal(encoded, &targets); err != nil {
 				t.Fatal(err)
 			}
-			if len(targets) != 2 || !targets[0].ExactNFSRead || len(targets[0].Nodes) != 0 || len(targets[1].Nodes) != 2 {
+			if len(targets) != 2 || !targets[0].ExactFileRead || len(targets[0].Nodes) != 0 || len(targets[1].Nodes) != 2 {
 				t.Fatalf("Content read must require a leaf while navigation can use ancestors: %s", encoded)
 			}
 		})

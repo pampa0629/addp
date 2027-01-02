@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"path"
-	"reflect"
 	"strings"
 	"time"
 
@@ -23,19 +22,21 @@ import (
 )
 
 func gimCandidate(in *input) bool {
-	return in.Resource.EngineType == "nfs" && in.ItemType == plugin.EngineCatalogTermFile &&
+	supported := (in.Resource.EngineType == "nfs" && in.ItemType == plugin.EngineCatalogTermFile) ||
+		(in.Resource.EngineType == "minio" && in.ItemType == plugin.EngineCatalogTermObject)
+	return supported &&
 		strings.EqualFold(path.Ext(in.FullName), ".gim") && in.Detected.Layout == format.LayoutSingle
 }
 
 // Inspect exactly one authorized snapshot. The digest, identity and summary
-// must never come from separate opens of a mutable NFS file.
+// must never come from separate opens of a mutable file or object.
 func (p Processor) inspectGIM(ctx context.Context, in *input, attrs models.JSONMap) error {
 	target := in.EngineCatalogPathFor(in.PhysicalPath)
 	if in.Resource.ID != in.EngineID || in.Resource.TenantID == nil || *in.Resource.TenantID != in.TenantID || in.TenantID == 0 ||
-		in.PhysicalPath != in.FullName || in.ItemName != path.Base(in.FullName) || target.StringPath() != in.FullName ||
-		!reflect.DeepEqual(target, plugin.FileItemPath(in.EngineID, in.FullName)) || !scanresource.HasDelegatedContentScope(ctx) ||
+		in.PhysicalPath != in.FullName || in.ItemName != path.Base(in.FullName) ||
+		!gim.MatchesSource(in.EngineID, in.Resource.EngineType, in.ItemType, in.FullName, plugin.GetString(in.ConnInfo, "bucket"), target) || !scanresource.HasDelegatedContentScope(ctx) ||
 		in.ContentReader == nil || p.formatSystem == nil || in.Encoding != "" || in.HasHeader != nil {
-		return errors.New("GIM inspection requires a scoped NFS file")
+		return errors.New("GIM inspection requires a scoped NFS file or MinIO object")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
@@ -82,7 +83,7 @@ func (p Processor) inspectGIM(ctx context.Context, in *input, attrs models.JSONM
 		return err
 	}
 	metaattr.ClearContentDerivedAttributes(attrs)
-	metaattr.SetStorage(attrs, "engine_type", "nfs")
+	metaattr.SetStorage(attrs, "engine_type", in.Resource.EngineType)
 	in.SizeBytes = int64(len(data))
 	metaattr.SetStorage(attrs, "total_size", in.SizeBytes)
 	digest := sha256.Sum256(data)

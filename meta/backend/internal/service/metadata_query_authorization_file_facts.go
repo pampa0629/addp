@@ -144,7 +144,7 @@ func projectFileAuthorizationFacts(lookup metadataNodeLookup, item models.MetaIt
 		engineType = resolvedEngineType[0]
 	}
 	if format == "gim" {
-		if engineType != "nfs" || commonjson.Section(item.Attributes, "item.format_plugin") != nil {
+		if engineType == "" || engineType != identity.ExactReadEngine(item.ItemType) || commonjson.Section(item.Attributes, "item.format_plugin") != nil {
 			return finish(authorizationfacts.AuthorizationBasisUnsupported)
 		}
 		if item.ScannedDepth != models.ScannedDepthDeep || !gim.ValidFacts(item.Attributes) {
@@ -158,7 +158,7 @@ func projectFileAuthorizationFacts(lookup metadataNodeLookup, item models.MetaIt
 		(engineType != "hdfs" && engineType != "ftp" && !(externalTable && engineType == "nfs"))) {
 		return finish(authorizationfacts.AuthorizationBasisUnsupported)
 	}
-	if (format == "geopackage" || identity.RequiresExactNFSRead()) && item.ItemType != plugin.EngineCatalogTermFile {
+	if (format == "geopackage" || (identity.RequiresExactFileRead() && format != "gim")) && item.ItemType != plugin.EngineCatalogTermFile {
 		return finish(authorizationfacts.AuthorizationBasisUnsupported)
 	}
 	if format == "tiff" {
@@ -236,11 +236,11 @@ func projectFileAuthorizationFacts(lookup metadataNodeLookup, item models.MetaIt
 			return finish(authorizationfacts.AuthorizationBasisNeedsRefresh)
 		}
 	}
-	if !hasRefs && layout == "single" && (identity.SingleTableFile() || format == "smwu" || format == "ifc" || format == "geojson" || format == "grib" || identity.RequiresExactNFSRead() || identity.ImageFormat()) {
+	if !hasRefs && layout == "single" && (identity.SingleTableFile() || format == "smwu" || format == "ifc" || format == "geojson" || format == "grib" || identity.RequiresExactFileRead() || identity.ImageFormat()) {
 		required := true
 		refs = []fileAuthorizationRef{{Path: item.FullName, Role: identity.PrimaryRole(), Required: &required, Primary: true}}
 	}
-	if (identity.ImageFormat() || format == "geojson" || format == "grib" || identity.RequiresExactNFSRead()) && hasRefs {
+	if (identity.ImageFormat() || format == "geojson" || format == "grib" || identity.RequiresExactFileRead()) && hasRefs {
 		for i := range refs {
 			if refs[i].Primary && refs[i].Role == "main" {
 				refs[i].Role = identity.PrimaryRole()

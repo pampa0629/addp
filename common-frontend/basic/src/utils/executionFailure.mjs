@@ -8,7 +8,7 @@ export const failureReasons = Object.freeze([
   'engine_unavailable', 'engine_mismatch', 'query_syntax_invalid', 'column_not_found',
   'table_not_found', 'ambiguous_column', 'function_or_operator_not_found', 'division_by_zero',
   'type_mismatch', 'permission_denied', 'connection_failed', 'connection_acquisition_timeout', 'sql_execution_timeout', 'execution_budget_invalid',
-  'json_invalid', 'array_invalid', 'bytes_invalid', 'table_write_failed', 'execution_failed',
+  'json_invalid', 'array_invalid', 'bytes_invalid', 'table_write_failed', 'execution_failed', 'scan_index_unconfirmed',
   'target_exists',
   'operator_match_fields_invalid', 'operator_output_fields_invalid', 'operator_group_fields_invalid', 'operator_dissolve_fields_conflict', 'operator_wkt_properties_invalid',
   'operator_input_overlap', 'operator_reference_overlap',
