@@ -144,7 +144,7 @@ func TestProjectDetailsBoundToThisInventory(t *testing.T) {
 	const b = "0000000000000002"
 	rows := []map[string]any{{"kind": "tower", "id": a}, {"kind": "wire", "id": b}}
 	segment := []int{0, 0, 0, 5, 6, 7}
-	tower := ObjectDetail{Paths: [][]int{{0, 0}, {0, 1}}, Parts: &TowerParts{Body: segment, Legs: segment, Feet: segment}}
+	tower := ObjectDetail{OffsetDM: &LocalOffset{-10, 0, 31}, Paths: [][]int{{0, 0}, {0, 1}}, Parts: &TowerParts{Body: segment, Legs: segment, Feet: segment}}
 	wire := ObjectDetail{Paths: [][]int{}, Ends: []string{a, a}, Declared: []string{"T1", "T2"}, Type: "jumper"}
 	if err := attachDetails(rows, map[string]ObjectDetail{a: tower, b: wire}); err != nil {
 		t.Fatal(err)
@@ -153,6 +153,12 @@ func TestProjectDetailsBoundToThisInventory(t *testing.T) {
 		map[string]any{a: tower},
 		map[string]any{a: tower, b: map[string]any{"paths": [][]int{}, "owner": "private"}},
 		map[string]any{a: wire, b: tower},
+		map[string]any{a: tower, b: ObjectDetail{Paths: wire.Paths, OffsetDM: &LocalOffset{0, 1, 2}}},
+		map[string]any{a: map[string]any{"paths": tower.Paths, "offset_dm": []int{1, 2}}, b: wire},
+		map[string]any{a: map[string]any{"paths": tower.Paths, "offset_dm": []any{0, nil, 1}}, b: wire},
+		map[string]any{a: map[string]any{"paths": tower.Paths, "offset_dm": []int{0, 1, 2, 3}}, b: wire},
+		map[string]any{a: ObjectDetail{Paths: tower.Paths, OffsetDM: &LocalOffset{0, 1000001, 0}}, b: wire},
+		map[string]any{a: ObjectDetail{Paths: tower.Paths, OffsetDM: &LocalOffset{0, 0, -400001}}, b: wire},
 		map[string]any{a: tower, b: ObjectDetail{Paths: wire.Paths, Ends: []string{a, b}}},
 		map[string]any{a: tower, b: ObjectDetail{Paths: [][]int{{0, -1}}}},
 		map[string]any{a: ObjectDetail{Paths: tower.Paths, Parts: &TowerParts{Body: segment, Legs: segment, Feet: []int{1, 2, 3}}}, b: wire},
@@ -160,5 +166,14 @@ func TestProjectDetailsBoundToThisInventory(t *testing.T) {
 		if attachDetails(rows, bad) == nil {
 			t.Errorf("accepted invalid details: %v", bad)
 		}
+	}
+}
+
+func TestCoincidentTowerOffsetsAreRejected(t *testing.T) {
+	const a, b = "0000000000000001", "0000000000000002"
+	rows := []map[string]any{{"kind": "tower", "id": a}, {"kind": "tower", "id": b}}
+	tower := ObjectDetail{Paths: [][]int{}, OffsetDM: &LocalOffset{0, 0, 0}}
+	if attachDetails(rows, map[string]ObjectDetail{a: tower, b: tower}) == nil {
+		t.Fatal("coincident towers must not be positioned")
 	}
 }
