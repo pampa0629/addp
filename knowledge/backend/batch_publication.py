@@ -28,22 +28,7 @@ class Publication:
     async def resolve(self, db, claim: BatchClaim, item: int):
         record = claim.record
         plan = record.plan
-        paths = plan.directory_paths
-        directories = {}
-        if paths:
-            rows = await (await db.execute(
-                "SELECT id,parent,name FROM library_directory WHERE tenant=%s AND library=%s AND name=ANY(%s)",
-                (record.tenant, record.library, sorted({path[-1] for path in paths})),
-            )).fetchall()
-            by_name = {}
-            for ident, parent, name in rows:
-                by_name.setdefault((parent, name), []).append(ident)
-            for path in paths:
-                ids = by_name.get((directories.get(path[:-1]), path[-1]), [])
-                if len(ids) != 1:
-                    raise BatchWorkerConflict("batch directory missing or ambiguous")
-                directories[path] = ids[0]
-        plan.resolve_directory_bindings(directories)
+        directories = await BatchStore(db, record.tenant, record.library).resolve_directories(plan)
         parts = next(entry.path_parts for entry in plan.entries if entry.item == item)
         self.directory = [directories[parts[:n]] for n in range(1, len(parts))]
 
