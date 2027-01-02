@@ -7,9 +7,9 @@ on:
       - '**/go.mod'
       - '**/go.sum'
       - '**/package-lock.json'
+      - .node-version
       - scripts/test/dependency-security-scan.py
       - scripts/test/dependency-security-scan_test.py
-      - Makefile
       - .github/workflows/dependency-security-report.yml
   push:
     branches: [main]
@@ -17,9 +17,9 @@ on:
       - '**/go.mod'
       - '**/go.sum'
       - '**/package-lock.json'
+      - .node-version
       - scripts/test/dependency-security-scan.py
       - scripts/test/dependency-security-scan_test.py
-      - Makefile
       - .github/workflows/dependency-security-report.yml
   schedule:
     - cron: '23 3 * * 1'
