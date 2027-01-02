@@ -129,7 +129,12 @@ func gitScopePeer(t *testing.T, module, name string, setup any) string {
 	}
 	defer rd.Close()
 	defer wr.Close()
-	cmd := exec.Command(filepath.Join(os.Getenv("ADDP_GIT_SCOPE_TEST_DIR"), module), "-test.run=^TestGitScope"+name+"$", "-test.timeout=2m")
+	// Long-running acceptance can include a full five-minute scheduled sweep.
+	timeout := 2 * time.Minute
+	if deadline, ok := t.Deadline(); ok && (name == "Knowledge" || name == "System") {
+		timeout = time.Until(deadline)
+	}
+	cmd := exec.Command(filepath.Join(os.Getenv("ADDP_GIT_SCOPE_TEST_DIR"), module), "-test.run=^TestGitScope"+name+"$", "-test.timeout="+timeout.String())
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
 	cmd.Dir = "../../../../" + module + "/backend/internal/" + map[string]string{"manager": "api", "meta": "service", "system": "api"}[module]
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
@@ -398,12 +403,12 @@ func exerciseGitScopeScan(t *testing.T, db *gorm.DB, svc *Service, command Creat
 		issue(in, ErrIndependentGrantConflict)
 		in.Revision = uuid.NewString()
 		in.LibraryID++
-		expiry := time.Now().UTC().Add(time.Second)
+		expiry := testDatabaseClock(t, db)().Add(time.Second)
 		in.ExpiryMode = shared.SharingExpiryAtTime
 		in.ExpiresAt = &expiry
 		issue(in, nil)
 		check(in, nil)
-		time.Sleep(time.Until(expiry))
+		waitForSourceGrantExpiry(t, ctx, db, expiry)
 		check(in, commonapi.ErrForbidden)
 		if err := svc.RevokeKnowledgeGitSource(ctx, a, id, in.Revision, "late"); !errors.Is(err, ErrIndependentGrantExpiry) {
 			t.Fatalf("expired source %v", err)

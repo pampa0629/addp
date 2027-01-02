@@ -43,5 +43,5 @@ done
 cd system/backend/internal/engineaccess
 env -i PATH="$PATH" HOME="$work" POSTGRES_PASSWORD="$POSTGRES_PASSWORD" MEILI_MASTER_KEY="$MEILI_MASTER_KEY" \
   ADDP_GIT_SCOPE_TEST_DIR="$work" CHAIN_PG_PORT="$pg" CHAIN_SEARCH_PORT="$search" \
-  "$work/chain" -test.run '^TestKnowledgeGitChain$' -test.v -test.timeout=150s | tee "$work/result"
+  "$work/chain" -test.run '^TestKnowledgeGitChain$' -test.v -test.timeout=10m | tee "$work/result"
 grep -q '^--- PASS: TestKnowledgeGitChain ' "$work/result"

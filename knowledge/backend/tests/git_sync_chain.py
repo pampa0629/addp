@@ -2,13 +2,14 @@
 
 import asyncio
 import json
+import os
 import secrets
 import sys
 from contextlib import AsyncExitStack
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
@@ -26,6 +27,31 @@ class ServiceToken:
         return "isolated-test-service"
 
 
+def runtime(dsn, system, tenant, index):
+    settings = SimpleNamespace(dsn=dsn, profile="", security_url="", security_enabled=False, system_url=system)
+    tokens = ServiceToken()
+    tokens.tenant = tenant
+    return SimpleNamespace(settings=settings, runtime_tokens=tokens, index=index, parser=None, inference=None,
+                           security_tokens=None)
+
+
+async def crash_after_write(config):
+    # The subprocess has only runtime credentials. Exit without finally blocks
+    # after the real search task completed, before the generation was activated.
+    index = SearchIndex(config["endpoint"], config["key"], 0)
+    state = runtime(config["dsn"], config["system"], config["tenant"], index)
+    write = index.write
+
+    async def crash(*args, **kwargs):
+        await write(*args, **kwargs)
+        os._exit(73)
+
+    async with index.client:
+        with patch.object(index, "write", crash):
+            await git_sync.sweep(state, uuid4())
+    raise AssertionError("worker did not reach the crash point")
+
+
 async def run(config):
     owner = conninfo_to_dict(config["dsn"])
     assert owner["host"] == "127.0.0.1" and owner["dbname"] == "addp_test"
@@ -41,12 +67,9 @@ async def run(config):
     endpoint = f"http://127.0.0.1:{int(config['search_port'])}"
     admin = SearchIndex(endpoint, config["search_key"], 0)
     async with admin.client:
-        index = SearchIndex(endpoint, await install_search(admin), 0)
-    settings = SimpleNamespace(dsn=dsn, profile="", security_url="", security_enabled=False, system_url=config["system"])
-    tokens = ServiceToken()
-    tokens.tenant = tenant
-    state = SimpleNamespace(settings=settings, runtime_tokens=tokens, index=index, parser=None, inference=None,
-                            security_tokens=None)
+        key = await install_search(admin)
+        index = SearchIndex(endpoint, key, 0)
+    state = runtime(dsn, config["system"], tenant, index)
     async with index.client, await psycopg.AsyncConnection.connect(dsn, autocommit=True) as db:
         async def rows(query, args=()):
             return await (await db.execute(query, args)).fetchall()
@@ -91,8 +114,26 @@ async def run(config):
             assert request["stage"] == expected
             return request["blob"]
 
-        async def events(expected):
-            assert await asyncio.wait_for(done.get(), 15) == expected
+        async def events(expected, timeout=30):
+            assert await asyncio.wait_for(done.get(), timeout) == expected
+
+        target = {(tenant, engine)}
+        written = asyncio.Queue()
+        resume = asyncio.Event()
+        write = index.write
+
+        async def pause_write(doc, generation, *args, **kwargs):
+            await write(doc, generation, *args, **kwargs)
+            await written.put(generation)
+            await asyncio.wait_for(resume.wait(), 30)
+
+        async def candidate(stage, term):
+            blob = await next_stage(stage)
+            job = await asyncio.wait_for(written.get(), 30)
+            assert await rows("SELECT state,git_blob FROM pdf_generation WHERE generation=%s",
+                              (job,)) == [("building", blob)]
+            assert await index.search_library(tenant, a, term) == [job.hex + "_0"]
+            return blob
 
         async def check(left, right, results):
             active = await rows("SELECT library,git_blob FROM pdf_generation WHERE state='active' ORDER BY library")
@@ -134,23 +175,126 @@ async def run(config):
             assert not await index.search_tenant(tenant, "orchidplum")
             assert len(await index.search_library(tenant, a, "jadehorizon")) == 1
             assert not await index.search_library(tenant, b, "jadehorizon")
-            print(json.dumps("a-replaced"))
+            with patch.object(index, "write", pause_write):
+                print(json.dumps("a-replaced"))
+                winner = await candidate("competing-workers", "coppervalley")
+                # Independent connections race the live writer, which cannot
+                # finish until every competitor has returned.
+                await asyncio.gather(*(sweep(state, uuid4(), target) for _ in range(6)))
+                resume.set()
+                await events(target)
+                history.append((a, "event", "success", "published"))
+                await check(winner, initial, history)
+                assert written.empty()
+                resume.clear()
+                print(json.dumps("competing-workers"))
+
+                await candidate("burst-writing", "pineharbor")
+                print(json.dumps("burst-writing"))
+                latest = await next_stage("burst-finished")
+                resume.set()
+                await events(target)
+                await events(target)
+                history.extend([(a, "event", "failed", "failed"), (a, "event", "success", "published")])
+                await check(latest, initial, history)
+                assert written.qsize() == 1
+                published = written.get_nowait()
+                assert await index.search_library(tenant, a, "indigofjord") == [published.hex + "_0"]
+                for term in ("coppervalley", "pineharbor", "lilacmeadow"):
+                    assert not await index.search_tenant(tenant, term), term
+                resume.clear()
+                print(json.dumps("burst-finished"))
+
+                await candidate("revoke-writing", "saffronhill")
+                print(json.dumps("revoke-writing"))
+                await next_stage("revoked-in-flight")
+                resume.set()
+                await events(target)
+                history.append((a, "event", "failed", "failed"))
+                await check(latest, initial, history)
+                assert await index.search_library(tenant, a, "indigofjord") == [published.hex + "_0"]
+                assert not await index.search_tenant(tenant, "saffronhill"), "revoked candidate left in search"
+            print(json.dumps("revoked-in-flight"))
             second = await next_stage("only-b")
             await events({(tenant, engine)})
             history.append((b, "event", "success", "published"))
-            await check(replacement, second, history)
+            await check(latest, second, history)
             assert len(await index.search_library(tenant, b, "silvercedar")) == 1
             assert not await index.search_library(tenant, a, "silvercedar")
-            print(json.dumps("only-b"))
+
+        # Only the test coordinator remains alive. The new Worker will start
+        # with a changed source, so the interrupted attempt has a real receipt.
+        print(json.dumps("only-b"))
+        interrupted = await next_stage("worker-crashed")
+        child = await asyncio.create_subprocess_exec(
+            sys.executable, __file__, "--crash", stdin=asyncio.subprocess.PIPE
+        )
+        try:
+            fixture = dict(endpoint=endpoint, key=key, dsn=dsn, system=config["system"], tenant=tenant)
+            await asyncio.wait_for(child.communicate(json.dumps(fixture).encode()), 30)
+            assert child.returncode == 73
+        finally:
+            if child.returncode is None:
+                child.kill()
+                await child.wait()
+        with psycopg.connect(**owner) as audit:
+            (job, token, remaining), = audit.execute("""SELECT execution_id,lease_token,
+                extract(epoch FROM lease_expires_at-clock_timestamp()) FROM common.task_executions
+                WHERE task_type='knowledge_git_sync' AND status='running'""").fetchall()
+        assert 0 < remaining <= 60
+        assert await index.search_library(tenant, b, "crimsonridge") == [UUID(job).hex + "_0"]
+        assert await rows("SELECT claim_git_sync(%s,%s,'scheduled')", (scopes[1]["revision"], uuid4())) == [(None,)]
+        print(json.dumps("worker-crashed"))
+        await asyncio.sleep(float(remaining))
+        await next_stage("recovered")
+
+        dropped = asyncio.Event()
+        hints = git_sync.scan_hints
+
+        async def lose_once(db, timeout):
+            batch = await hints(db, timeout)
+            if batch and not dropped.is_set():
+                assert batch == target
+                dropped.set()
+                return set()
+            return batch
+
+        async with AsyncExitStack() as stack:
+            stack.enter_context(patch.object(git_sync, "sweep", observed))
+            stack.enter_context(patch.object(git_sync, "scan_hints", lose_once))
+            await stack.enter_async_context(git_sync.git_sync_worker(state))
+            await events(None)
+            history.extend([(b, "scheduled", "timeout", None), (b, "scheduled", "success", "published")])
+            await check(latest, interrupted, history)
+            assert await rows("SELECT step_git_sync(%s,%s,'renew')", (job, token)) == [(False,)]
+            assert await rows("SELECT state,writer_open,failure_code FROM pdf_generation WHERE generation=%s",
+                              (job,)) == [("failed", False, "index_write_reconciled")]
+            (active,), = await rows("SELECT generation FROM pdf_generation WHERE library=%s AND state='active'", (b,))
+            assert active != UUID(job)
+            assert await index.search_library(tenant, b, "crimsonridge") == [active.hex + "_0"]
+            print(json.dumps("recovered"))
+
+            missed = await next_stage("notification-dropped")
+            await asyncio.wait_for(dropped.wait(), 30)
+            await check(latest, interrupted, history)
+            print(json.dumps("notification-dropped"))
+            await next_stage("scheduled-recovery")
+            await events(None, timeout=330)
+            history.append((b, "scheduled", "success", "published"))
+            await check(latest, missed, history)
+            assert len(await index.search_library(tenant, b, "azureglacier")) == 1
+            assert not await index.search_tenant(tenant, "crimsonridge")
+            print(json.dumps("scheduled-recovery"))
             await next_stage("both-revoked")
             await events({(tenant, engine)})
-            await check(replacement, second, history)
+            await check(latest, missed, history)
             # Exercise the fallback directly instead of waiting for its five-minute timer.
             await sweep(state, uuid4())
-            await check(replacement, second, history)
+            await check(latest, missed, history)
             assert not await index.search_tenant(tenant, "quartzforest")
             print(json.dumps("both-revoked"))
 
 
 if __name__ == "__main__":
-    asyncio.run(run(json.loads(sys.stdin.readline())))
+    entry = crash_after_write if sys.argv[1:] == ["--crash"] else run
+    asyncio.run(entry(json.loads(sys.stdin.readline())))

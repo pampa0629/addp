@@ -122,7 +122,7 @@ func TestKnowledgeGitChain(t *testing.T) {
 		PrincipalID:          approver,
 		MembershipID:         sourceOwner.Membership.ID,
 		AuthorizationVersion: principal.AuthorizationVersion,
-		TokenExpiresAt:       time.Now().Add(3 * time.Minute),
+		TokenExpiresAt:       time.Now().Add(10 * time.Minute),
 	}
 	source, git, write := gitScopeRepo(t)
 	key := make([]byte, 32)
@@ -264,10 +264,27 @@ func TestKnowledgeGitChain(t *testing.T) {
 	signal("only-a")
 	change("jadehorizon")
 	signal("a-replaced")
-	approve(scopes[1])
+	// Wait for a real candidate write before racing the next change or revocation.
+	change("coppervalley")
+	signal("competing-workers")
+	change("pineharbor")
+	signal("burst-writing")
+	change("lilacmeadow")
+	change("indigofjord")
+	signal("burst-finished")
+	change("saffronhill")
+	signal("revoke-writing")
 	must(svc.RevokeKnowledgeGitSource(ctx, actor, int64(engine.ID), scopes[0].Revision, "isolated revoke"))
+	signal("revoked-in-flight")
+	approve(scopes[1])
 	change("silvercedar")
 	signal("only-b")
+	change("crimsonridge")
+	signal("worker-crashed")
+	signal("recovered")
+	change("azureglacier")
+	signal("notification-dropped")
+	signal("scheduled-recovery")
 	must(svc.RevokeKnowledgeGitSource(ctx, actor, int64(engine.ID), scopes[1].Revision, "isolated revoke"))
 	change("quartzforest")
 	signal("both-revoked")
