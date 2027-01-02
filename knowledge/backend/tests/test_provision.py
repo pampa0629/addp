@@ -12,7 +12,7 @@ import httpx
 import psycopg
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict
-from migrations import migrate_database
+from migrations import MIGRATION_ROOT, migrate_database
 from provision import install_database, install_search, provision
 from search import SearchIndex
 
@@ -113,7 +113,7 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                     INSERT INTO pdf_generation(tenant,library,engine,item,generation,digest,state,profile)
                     VALUES (1,1,49,1,gen_random_uuid(),repeat('a',64),'active','');
                 """)
-                self.assertEqual(migrate_database(db, schema=schema), 10)
+                self.assertEqual(migrate_database(db, schema=schema), 11)
                 self.assertEqual(db.execute(
                     "SELECT is_nullable FROM information_schema.columns WHERE table_schema=current_schema() "
                     "AND table_name='pdf_generation' AND column_name='git_blob'"
@@ -122,7 +122,7 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                 first_history = db.execute(
                     "SELECT version,filename,sha256 FROM schema_migrations ORDER BY version"
                 ).fetchall()
-                self.assertEqual([row[0] for row in first_history], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+                self.assertEqual([row[0] for row in first_history], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
                 self.assertEqual(db.execute("SELECT role FROM library_member").fetchone(), ("viewer",))
                 self.assertEqual(db.execute(
                     "SELECT column_default,is_nullable FROM information_schema.columns "
@@ -153,19 +153,58 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                     db.execute(receipt, (generation, "a" * 64, None, None))
                 predicate = db.execute(
                     "SELECT pg_get_expr(i.indpred, i.indrelid) FROM pg_index i "
-                    "JOIN pg_class c ON c.oid=i.indexrelid WHERE c.relname='one_current'"
+                    "JOIN pg_class c ON c.oid=i.indexrelid WHERE c.oid='one_current'::regclass"
                 ).fetchone()[0]
+                self.assertIn("git_predecessor IS NULL", predicate)
                 self.assertIn("building", predicate)
                 self.assertIn("active", predicate)
                 self.assertNotIn("failed", predicate)
                 self.assertNotIn("retired", predicate)
-                self.assertEqual(migrate_database(db, schema=schema), 10)
+                self.assertEqual(migrate_database(db, schema=schema), 11)
                 self.assertEqual(db.execute(
                     "SELECT task_uid,enqueued_at FROM knowledge_index_delivery"
                 ).fetchall(), [(0, "2027-01-01T01:00:00.123456789Z")])
                 self.assertEqual(db.execute(
                     "SELECT version,filename,sha256 FROM schema_migrations ORDER BY version"
                 ).fetchall(), first_history)
+
+    @unittest.skipUnless(os.getenv("KNOWLEDGE_POSTGRES_TEST_DSN"), "requires disposable PostgreSQL")
+    def test_git_refresh_migration_preserves_published_link_and_single_current_index(self):
+        schema = "knowledge_upgrade_" + uuid.uuid4().hex[:12]
+        with psycopg.connect(os.environ["KNOWLEDGE_POSTGRES_TEST_DSN"], autocommit=True) as db:
+            with db.transaction(force_rollback=True), tempfile.TemporaryDirectory() as previous:
+                db.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+                db.execute(sql.SQL("SET LOCAL search_path = {}, pg_temp").format(sql.Identifier(schema)))
+                db.execute(Path("schema.sql").read_text())
+                for migration in MIGRATION_ROOT.glob("*.sql"):
+                    if int(migration.name[:6]) <= 10:
+                        (Path(previous) / migration.name).write_bytes(migration.read_bytes())
+                self.assertEqual(migrate_database(db, Path(previous), schema), 10)
+                db.execute("INSERT INTO library(tenant,name,owner_membership) VALUES(1,'docs',7)")
+                link, old, candidate = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+                db.execute(
+                    """INSERT INTO pdf_generation(tenant,library,engine,item,generation,digest,state,profile,
+                           source_format,git_link,git_blob,writer_open)
+                       VALUES(1,1,4,7,%s,'old','active','','markdown',%s,repeat('a',40),false)""", (old, link))
+                revision = db.execute(
+                    """INSERT INTO knowledge_git_publication(tenant,library,engine,item,git_link,initial_generation,
+                           item_fingerprint,source_format,configured_by,configured_membership)
+                       VALUES(1,1,4,7,%s,%s,repeat('b',64),'markdown',1,7) RETURNING revision""", (link, old)
+                ).fetchone()[0]
+                self.assertEqual(migrate_database(db, schema=schema), 11)
+                insert = """INSERT INTO pdf_generation(tenant,library,engine,item,generation,digest,state,profile,
+                                source_format,git_link,git_blob,git_predecessor)
+                            VALUES(1,1,4,7,%s,'new','building','','markdown',%s,repeat('c',40),%s)"""
+                with self.assertRaises(psycopg.errors.UniqueViolation), db.transaction():
+                    db.execute(insert, (candidate, link, None))
+                db.execute(insert, (candidate, link, old))
+                with self.assertRaises(psycopg.errors.UniqueViolation), db.transaction():
+                    db.execute("UPDATE pdf_generation SET state='active',git_predecessor=NULL WHERE generation=%s",
+                               (candidate,))
+                self.assertEqual(db.execute(
+                    """SELECT revision,generation,git_predecessor FROM pdf_generation JOIN knowledge_git_publication
+                       USING (tenant,library,engine,item,git_link) WHERE state='active'"""
+                ).fetchall(), [(revision, old, None)])
 
     async def test_config_collision_before_connect(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {

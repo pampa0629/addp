@@ -384,24 +384,37 @@ class Knowledge:
         await recover_writes(self.db, self.index, doc)
         digest = sha256(source_data).hexdigest()
         generation = uuid4()
+        predecessor = None
         git_link = generation if git_blob else None
         async with self.db.transaction():
-            if replacing is not None:
+            if replacing is not None and git_blob:
+                # Only a known Git link can survive a failed refresh. Legacy
+                # imports without a link still use the initial replacement path.
+                row = await (await self.db.execute(
+                    f"SELECT git_link FROM pdf_generation WHERE {MATCH} AND generation=%s "
+                    "AND state='active' AND source_format=%s FOR UPDATE",
+                    (*doc.key, replacing, source_format),
+                )).fetchone()
+                if not row:
+                    raise SourceVersionChanged
+                if row[0] is not None:
+                    predecessor, git_link = replacing, row[0]
+            if replacing is not None and predecessor is None:
                 old = await self.db.execute(
                     f"UPDATE pdf_generation SET state='retired',parts=NULL "
-                    f"WHERE {MATCH} AND generation=%s AND state='active' RETURNING git_link",
+                    f"WHERE {MATCH} AND generation=%s AND state='active'",
                     (*doc.key, replacing),
                 )
                 if old.rowcount != 1:
                     if expected_blob is not None:
                         raise SourceVersionChanged
                     raise PermissionError("stale replacement")
-                if git_blob:
-                    git_link = (await old.fetchone())[0] or generation
             await self.db.execute(
-                "INSERT INTO pdf_generation (tenant,library,engine,item,generation,digest,source_format,state,profile,git_blob,git_link) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,'building',%s,%s,%s)",
-                (*doc.key, generation, digest, source_format, self.profile if source_format == "pdf" else "", git_blob, git_link),
+                "INSERT INTO pdf_generation (tenant,library,engine,item,generation,digest,source_format,"
+                "state,profile,git_blob,git_link,git_predecessor) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,'building',%s,%s,%s,%s)",
+                (*doc.key, generation, digest, source_format, self.profile if source_format == "pdf" else "",
+                 git_blob, git_link, predecessor),
             )
 
         async def check():
@@ -452,8 +465,18 @@ class Knowledge:
                             protection_metadata["protection_revision"],
                         ),
                     )
+                if predecessor is not None:
+                    # CAS after all remote work. Roll back retirement on any
+                    # failure, including the final membership/protection check.
+                    old = await self.db.execute(
+                        f"UPDATE pdf_generation SET state='retired',parts=NULL "
+                        f"WHERE {MATCH} AND generation=%s AND state='active' AND git_link=%s",
+                        (*doc.key, predecessor, git_link),
+                    )
+                    if old.rowcount != 1:
+                        raise SourceVersionChanged
                 result = await self.db.execute(
-                    "UPDATE pdf_generation SET state='active',model_version=%s,deployment=%s,parts=%s "
+                    "UPDATE pdf_generation SET state='active',git_predecessor=NULL,model_version=%s,deployment=%s,parts=%s "
                     "WHERE generation=%s AND state='building'",
                     (
                         model.profile_version if model else None,
