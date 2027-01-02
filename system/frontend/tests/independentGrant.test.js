@@ -56,6 +56,24 @@ describe('exact native collection grant capture', () => {
   })
 })
 describe('independent read-grant command capture', () => {
+  it('captures a scanned GIM model only as an exact NFS file read', () => {
+    const target = { engine_id: '2', version: 'catalog.path/v1', segments: [
+      { term: 'root', kind: 'root', name: '' }, { term: 'directory', kind: 'directory', name: '3d' },
+      { term: 'file', kind: 'file', name: 'demo-string.gim' }
+    ] }
+    const composition = { format: 'gim', refs: [{ target, role: 'model', required: true, primary: true }] }
+    const item = { engine_id: '2', engine_type: 'nfs', catalog_path: target, binding: {
+      item_fingerprint: binding.item_fingerprint, boundary_hash: binding.boundary_hash, file_composition: composition
+    } }
+    const captured = captureIndependentGrant('2', item, form, candidates)
+    expect(captured.compositionPaths).toEqual(['3d / demo-string.gim'])
+    expect(JSON.parse(captured.payload)).toMatchObject({ action: 'read', expected_boundary_hash: binding.boundary_hash })
+    expect(captured.payload).not.toContain('file_composition')
+    for (const engine_type of ['minio', 'hdfs', 'ftp']) {
+      expect(() => captureIndependentGrant('2', { ...item, engine_type }, form, candidates)).toThrow()
+    }
+    expect(grantReadLimit({ metadata_target: { target, format: 'gim', layout: 'single' } }, 'nfs')).toBeTruthy()
+  })
   it('captures one whole file DataItem, lists its constituents and never submits caller composition', () => {
     const file = name => ({ engine_id: '33', version: 'catalog.path/v1', segments: [{ term: 'root', kind: 'root', name: '' }, { term: 'directory', kind: 'directory', name: 'Models' }, { term: 'file', kind: 'file', name }] })
     const primary = file('Model.3DS'), texture = file('TEST.PNG')
