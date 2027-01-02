@@ -190,7 +190,7 @@ System 连接测试只验证发起方在当时配置下的连接结果；其他 
 
 ## 端口分配规则
 
-[标准开发端口解析](../../scripts/dev/ports.sh)按[端口分配](#端口分配)和根 `.env` 取首选。Infra 就绪后 `scripts/dev/start.sh` 检查监听，本工作区在运行服务沿用原端口，其他占用则避让。结果注入进程、Gateway URL、Console 代理、iframe、CORS 和 Vite HMR，以启动输出和未纳管的 `.dev-state/ports.env` 为准，不回写根配置。Infra 容器的实际映射同样写入该状态文件，避免已有容器仍使用动态宿主端口时回退到根 `.env` 的首选值。
+[标准开发端口解析](../../scripts/dev/ports.sh)按[端口分配](#端口分配)和根 `.env` 取首选。Infra 就绪后 `scripts/dev/start.sh` 检查监听，本工作区在运行服务沿用原端口，其他占用则避让。结果注入进程、Gateway URL、Console 代理、iframe、CORS 和 Vite HMR，以启动输出和未纳管的 `.dev-state/ports.env` 为准，不回写根配置。Infra 容器的实际映射同样写入该状态文件，避免已有容器仍使用动态宿主端口时回退到根 `.env` 的首选值。全量启动或局部换载时，开发端口解析只替换开发清单内的键，保留 Infra 已写入的核心及可选观测端口，整份文件原子更新。
 
 ### 后端端口规则
 

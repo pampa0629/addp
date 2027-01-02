@@ -190,7 +190,7 @@ addp_dev_remove_owned_container() {
 
 addp_dev_resolve_ports() {
   local name variable preferred desired saved selected candidate state_tmp
-  local allocated=' '
+  local allocated=' ' dev_keys=' ' state="${ROOT_DIR}/.dev-state/ports.env"
   mkdir -p "${ROOT_DIR}/.dev-state"
   state_tmp=$(mktemp "${ROOT_DIR}/.dev-state/ports.env.XXXXXX") || return 1
   while read -r name variable preferred; do
@@ -233,10 +233,18 @@ addp_dev_resolve_ports() {
     allocated+="${selected} "
     printf -v "$variable" '%s' "$selected"
     export "$variable"
-    printf '%s=%s\n' "$variable" "$selected" >> "$state_tmp"
+    dev_keys+="${variable} "
+    printf '%s=%s\n' "$variable" "$selected" >> "$state_tmp" || { rm -f "$state_tmp"; return 1; }
     [ "$selected" = "$desired" ] || echo "  ${name} ${variable}: ${desired} → ${selected}"
   done < <(addp_dev_port_specs)
-  mv "$state_tmp" "${ROOT_DIR}/.dev-state/ports.env"
+  # Infra has already saved its actual mappings, including optional scopes.
+  # Keep them in file order without sourcing state or reusing stale dev values.
+  if [ -f "$state" ]; then
+    awk -F= -v dev="$dev_keys" '
+      /^[A-Z][A-Z0-9_]*_PORT=[0-9]+$/ && $2 > 0 && $2 <= 65535 && !index(dev, " " $1 " ")
+    ' "$state" >> "$state_tmp" || { rm -f "$state_tmp"; return 1; }
+  fi
+  mv "$state_tmp" "$state" || { rm -f "$state_tmp"; return 1; }
   export ADDP_DEV_PORTS_RESOLVED=1
   addp_dev_apply_endpoints
 }
