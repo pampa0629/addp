@@ -93,7 +93,7 @@ var (
 	errInventory = errors.New("invalid GIM inventory")
 )
 
-// Inventory returns only the three allowlisted family fields per object.
+// Inventory returns allowlisted family fields and validated project details.
 // The ID is local to a source version, not an independent item or grant.
 func Inventory(ctx context.Context, host *models.Engine, input io.Reader, towers, wires int64) ([]map[string]any, error) {
 	result, _, err := invoke(ctx, host, input, InventoryOperator)
@@ -136,5 +136,92 @@ func Inventory(ctx context.Context, host *models.Engine, input io.Reader, towers
 	if towers != 0 || wires != 0 {
 		return nil, errInventory
 	}
+	if raw, ok := result["details"]; ok {
+		if err := attachDetails(rows, raw); err != nil {
+			return nil, err
+		}
+	}
 	return rows, nil
+}
+
+// ObjectDetail is transient content bound to one verified source. Paths are
+// source SECTION and STRAINSECTION indices. Ends are independently checked
+// model references, never substitutions for the original declared tower numbers.
+type ObjectDetail struct {
+	Paths    [][]int     `json:"paths"`
+	Strings  *int        `json:"strings,omitempty"`
+	Parts    *TowerParts `json:"parts,omitempty"`
+	Type     string      `json:"type,omitempty"`
+	Declared []string    `json:"declared,omitempty"`
+	Ends     []string    `json:"ends,omitempty"`
+}
+
+// TowerParts carries independent pairs of XYZ endpoints in template millimetres.
+type TowerParts struct {
+	Body []int `json:"body"`
+	Legs []int `json:"legs"`
+	Feet []int `json:"feet"`
+}
+
+func attachDetails(rows []map[string]any, raw any) error {
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return errInventory
+	}
+	var details map[string]ObjectDetail
+	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&details) != nil || details == nil || len(details) != len(rows) {
+		return errInventory
+	}
+	towers := map[string]bool{}
+	for _, row := range rows {
+		if row["kind"] == "tower" {
+			towers[row["id"].(string)] = true
+		}
+	}
+	paths, segments := 0, 0
+	for _, row := range rows {
+		id := row["id"].(string)
+		d, ok := details[id]
+		paths += len(d.Paths)
+		if !ok || d.Paths == nil || paths > 65536 {
+			return errInventory
+		}
+		for i, path := range d.Paths {
+			if len(path) != 2 || path[0] < 0 || path[0] > 99999 || path[1] < 0 || path[1] > 99999 || i > 0 && slices.Compare(d.Paths[i-1], path) >= 0 {
+				return errInventory
+			}
+		}
+		if towers[id] {
+			if d.Ends != nil || d.Type != "" || d.Declared != nil || d.Strings != nil && (*d.Strings < 0 || *d.Strings > 65536) {
+				return errInventory
+			}
+			if d.Parts != nil {
+				for _, part := range [][]int{d.Parts.Body, d.Parts.Legs, d.Parts.Feet} {
+					segments += len(part) / 6
+					if len(part) == 0 || len(part)%6 != 0 || segments > 32768 {
+						return errInventory
+					}
+					for _, n := range part {
+						if n < -500000 || n > 500000 {
+							return errInventory
+						}
+					}
+				}
+			}
+		} else {
+			if d.Parts != nil || d.Strings != nil || !slices.Contains([]string{"", "ground", "jumper", "conductor"}, d.Type) {
+				return errInventory
+			}
+			if d.Ends != nil && (len(d.Ends) != 2 || !towers[d.Ends[0]] || !towers[d.Ends[1]]) {
+				return errInventory
+			}
+			if d.Declared != nil && (len(d.Declared) != 2 || !valuePattern.MatchString(d.Declared[0]) || !valuePattern.MatchString(d.Declared[1])) {
+				return errInventory
+			}
+		}
+		row["detail"] = d
+	}
+	return nil
 }

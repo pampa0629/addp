@@ -155,3 +155,54 @@ async function installBackend(page, format, content, preview) {
 function json(route, body) {
   return route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) })
 }
+
+test('GIM connects project branches, tower parts and conflicting wire evidence', async ({ page }) => {
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.addInitScript(() => localStorage.setItem('addp-lang', 'zh-cn'))
+  const a = '1000000000000001'
+  const b = '1000000000000002'
+  const parts = {
+    body: [0, 0, 36000, 0, 0, 8000, -5000, 0, 30000, 5000, 0, 30000],
+    legs: [0, 0, 8000, 2000, 0, 3000], feet: [2000, 0, 3000, 3000, 0, 0]
+  }
+  const rows = [
+    { id: a, kind: 'tower', label: 'T01', parameter: '24', measure: '33', detail: { paths: [[0, 0], [0, 1]], parts, strings: 1 } },
+    { id: b, kind: 'tower', label: 'T02', detail: { paths: [[0, 1]] } },
+    { id: '1000000000000003', kind: 'wire', label: 'B', detail: { paths: [[0, 0]], type: 'conductor', ends: [a, b], declared: ['T01', 'T01'] } }
+  ]
+  const attributes = [{ key: 'format_info', value: { gim: { node_count: 12, edge_count: 13 } } }]
+  const url = await installBackend(page, 'gim', null, {
+    preview_type: 'model_3d', data: { mode: 'model_3d', preview_kind: 'gim_inventory', item_meta: { attributes }, rows }
+  })
+  await page.goto('/data-explorer?locator=' + encodeURIComponent(url))
+  const panel = page.getByRole('region', { name: '输电线路工程' })
+  await panel.getByRole('button', { name: '工程树' }).click()
+  await page.locator('.project-tree .el-tree-node__content').filter({ hasText: '线路段 1' }).locator('.el-tree-node__expand-icon').click()
+  await page.locator('.project-tree').getByText('耐张段 1').click()
+  await expect(panel.getByText('杆塔 (1)')).toBeVisible()
+  await expect(panel.getByText('T02')).toHaveCount(0)
+  await panel.getByRole('button', { name: '工程树' }).click()
+  const tree = page.locator('.project-tree')
+  for (const label of ['耐张段 1', '杆塔 (1)']) {
+    await tree.locator('.el-tree-node__content').filter({ hasText: label }).locator('.el-tree-node__expand-icon').click()
+  }
+  await tree.getByText('T01', { exact: true }).click()
+  await expect(panel.getByText('与属性塔高不符，待核')).toBeVisible()
+  const body = panel.locator('[data-part=body] path').first()
+  await expect(body).toHaveAttribute('d', /^M/)
+  const initial = await body.getAttribute('d')
+  await panel.locator('.surface').hover()
+  await page.mouse.wheel(0, -100)
+  await expect(body).not.toHaveAttribute('d', initial)
+  await panel.getByRole('button', { name: '塔身' }).click()
+  await expect(panel.getByText('塔身 · 2 根杆件')).toBeVisible()
+  await panel.getByRole('button', { name: /导线 B/ }).click()
+  await expect(panel.getByText('T01 → T01')).toBeVisible()
+  await expect(panel.getByText(/原始塔号与模型端点冲突/)).toBeVisible()
+  await panel.getByRole('button', { name: 'T02' }).click()
+  await expect(panel.getByText(/没有匹配的杆塔模板/)).toBeVisible()
+  await panel.getByRole('button', { name: /返回清册/ }).click()
+  await expect(panel.getByText('杆塔 (1)')).toBeVisible()
+  expect(errors).toEqual([])
+})
