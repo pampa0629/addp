@@ -566,6 +566,31 @@ func testMySQLExecutionAuthorizationLeaseClock(t *testing.T, db *gorm.DB, issued
 		if current, err := repo.ExecutionAuthorizationLeaseCurrent(ctx, authorization); err != nil || current {
 			t.Errorf("expired lease current=%t, error=%v, want false and no error", current, err)
 		}
+		// Transfer has a separate live parent check. Keep the child valid
+		// across both sides of a same-second parent deadline.
+		pid, cid := uuid.New(), uuid.New()
+		if err := conn.Exec(`INSERT INTO common.task_executions
+          (tenant_id,execution_id,module,task_type,source,status,trigger_type,actor_principal_id,actor_tenant_membership_id,issued_authorization_version,
+           parent_execution_id,attempt,lease_owner,lease_token,lease_expires_at,created_at,updated_at)
+          VALUES (?,?,'orchestrator','orchestration','orchestrator','running','manual',?,?,?,NULL,1,'orchestrator',?,TIMESTAMPADD(MICROSECOND,100000,NOW(6)),NOW(6),NOW(6)),
+                 (?,?,'transfer','sync','orchestrator','running','manual',?,?,?,?,1,'transfer',?,TIMESTAMPADD(MINUTE,1,NOW(6)),NOW(6),NOW(6))`,
+			issued.TenantID, pid, issued.ActorPrincipalID, issued.TenantMembershipID, issued.IssuedAuthorizationVersion, uuid.New(),
+			issued.TenantID, cid, issued.ActorPrincipalID, issued.TenantMembershipID, issued.IssuedAuthorizationVersion, pid, leaseToken).Error; err != nil {
+			return err
+		}
+		transfer := *authorization
+		transfer.ExecutionID, transfer.Audience = cid, "transfer"
+		if current, err := repo.ExecutionAuthorizationLeaseCurrent(ctx, &transfer); err != nil || !current {
+			t.Fatalf("live Transfer parent current=%t err=%v", current, err)
+		}
+		if err := conn.Exec("UPDATE common.task_executions SET lease_expires_at=TIMESTAMPADD(MICROSECOND,-250000,NOW(6)) WHERE execution_id=?", pid).Error; err != nil {
+			return err
+		}
+		if current, err := repo.ExecutionAuthorizationLeaseCurrent(ctx, &transfer); err != nil || current {
+			t.Fatalf("expired Transfer parent current=%t err=%v", current, err)
+		}
+		t.Log("Transfer parent expiry rejected with active child")
+
 		return nil
 	}); err != nil {
 		t.Fatal(err)

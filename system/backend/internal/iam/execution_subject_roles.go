@@ -131,6 +131,13 @@ type subjectRoleExecution struct {
 }
 
 func (r *Repository) lockSubjectRoleExecution(ctx context.Context, a *ExecutionAuthorization, owner string, in ResolveExecutionSubjectRolesInput) (*subjectRoleExecution, error) {
+	if owner == execution.AudienceTransfer && a.SourceExecutionAttempt != nil {
+		current, err := r.transferAuthorizationLease(ctx, a)
+		if err != nil || current.ExecutionAuthorizationID == nil || *current.ExecutionAuthorizationID != a.ID {
+			return nil, ErrExecutionAuthorizationUnavailable
+		}
+		return &subjectRoleExecution{ExecutionID: in.ExecutionID, ParentExecutionID: &current.ParentExecutionID, LeaseExpiresAt: current.LeaseExpiresAt}, nil
+	}
 	var row subjectRoleExecution
 	err := r.db.WithContext(ctx).Table("common.task_executions").Clauses(clause.Locking{Strength: "SHARE"}).
 		Select("execution_id, parent_execution_id, lease_expires_at").
@@ -142,6 +149,10 @@ func (r *Repository) lockSubjectRoleExecution(ctx context.Context, a *ExecutionA
 		return nil, ErrExecutionAuthorizationUnavailable
 	}
 	if row.ParentExecutionID != nil {
+		// Transfer children must be authorized for the exact attempt above.
+		if owner == execution.AudienceTransfer {
+			return nil, ErrExecutionAuthorizationUnavailable
+		}
 		var parent subjectRoleExecution
 		err = r.db.WithContext(ctx).Table("common.task_executions").Clauses(clause.Locking{Strength: "SHARE"}).Select("execution_id").
 			Where("execution_id = ? AND tenant_id = ? AND module = 'orchestrator' AND status = 'running' AND actor_principal_id = ? AND actor_tenant_membership_id = ? AND issued_authorization_version = ?", *row.ParentExecutionID, a.TenantID, a.ActorPrincipalID, a.TenantMembershipID, a.IssuedAuthorizationVersion).Take(&parent).Error

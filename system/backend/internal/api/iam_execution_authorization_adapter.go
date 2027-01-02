@@ -463,6 +463,11 @@ func (h *IAMExecutionAuthorizationHandler) AuthorizeEngineAccess(c *gin.Context)
 		respondExecutionAuthorizationError(c, err)
 		return
 	}
+	// Engine resolution can outlast a Transfer child or parent lease.
+	if authorized.Audience == execution.AudienceTransfer && !authorized.ExpiresAt.After(time.Now()) {
+		respondExecutionAuthorizationError(c, iam.ErrExecutionAuthorizationUnavailable)
+		return
+	}
 	requiresWrite := authorized.DevelopSQLWrite && (engine.EngineType == "postgresql" || engine.EngineType == "mysql")
 	if w := response.DevelopWrite; requiresWrite != (w != nil) || w != nil && (engine.Version != w.EngineVersion || !w.ExpiresAt.After(time.Now())) {
 		respondExecutionAuthorizationError(c, commonapi.ErrForbidden)

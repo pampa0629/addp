@@ -52,6 +52,7 @@ func TestExecutionAuthorizationServiceAgainstPostgres(t *testing.T) {
 			parent_execution_id uuid,
 			status text NOT NULL,
 			attempt integer NOT NULL DEFAULT 0,
+			lease_owner text,
 			lease_token uuid,
 			lease_expires_at timestamptz,
 			actor_principal_id bigint,
@@ -178,9 +179,9 @@ func TestExecutionAuthorizationServiceAgainstPostgres(t *testing.T) {
 	childExecutionID := uuid.New()
 	if err := db.Exec(`
 		INSERT INTO common.task_executions (
-			execution_id, tenant_id, module, status, actor_principal_id,
+			execution_id, tenant_id, module, task_type, status, attempt, lease_owner, lease_token, lease_expires_at, actor_principal_id,
 			actor_tenant_membership_id, issued_authorization_version
-		) VALUES (?, ?, 'orchestrator', 'running', ?, ?, ?)
+		) VALUES (?, ?, 'orchestrator', 'orchestration', 'running', 1, 'orch-worker', gen_random_uuid(), statement_timestamp() + interval '1 minute', ?, ?, ?)
 	`, parentExecutionID, tenant.ID, issued.ActorPrincipalID, issued.TenantMembershipID,
 		issued.IssuedAuthorizationVersion).Error; err != nil {
 		t.Fatalf("create parent execution provenance: %v", err)
@@ -218,16 +219,16 @@ func TestExecutionAuthorizationServiceAgainstPostgres(t *testing.T) {
 	transferLeaseToken := uuid.New()
 	if err := db.Exec(`
 		INSERT INTO common.task_executions (
-			execution_id, tenant_id, module, parent_execution_id, status, attempt, lease_token, lease_expires_at,
+			execution_id, tenant_id, module, task_type, source, parent_execution_id, status, attempt, lease_token, lease_expires_at,
 			actor_principal_id, actor_tenant_membership_id, issued_authorization_version
-		) VALUES (?, ?, 'transfer', ?, 'running', 2, ?, NOW() + INTERVAL '5 minutes', ?, ?, ?)
+		) VALUES (?, ?, 'transfer', 'sync', 'orchestrator', ?, 'running', 2, ?, NOW() + INTERVAL '5 minutes', ?, ?, ?)
 	`, transferExecutionID, tenant.ID, parentExecutionID, transferLeaseToken,
 		issued.ActorPrincipalID, issued.TenantMembershipID, issued.IssuedAuthorizationVersion).Error; err != nil {
 		t.Fatalf("create leased Transfer execution provenance: %v", err)
 	}
 	transferAudit := consumeAudit
 	transferAudit.PrincipalID = &transferPrincipalID
-	issuedFromLease, err := service.IssueFromExecution(ctx, IssueExecutionAuthorizationFromExecutionInput{
+	issueTransfer := IssueExecutionAuthorizationFromExecutionInput{
 		ParentExecutionID: parentExecutionID, Audience: commonExecution.AudienceTransfer,
 		ExecutionID: transferExecutionID, Attempt: 2, LeaseToken: transferLeaseToken,
 		Accesses: []ExecutionEngineAccessScope{
@@ -236,17 +237,129 @@ func TestExecutionAuthorizationServiceAgainstPostgres(t *testing.T) {
 		}, ExpiresIn: 10 * time.Minute,
 		ServicePrincipalID: transferPrincipalID, ServiceClientID: "addp-transfer",
 		TenantID: tenant.ID, Audit: transferAudit,
+	}
+	setParentDeadline := func(t *testing.T, deadline time.Time) {
+		t.Helper()
+		if err := db.Exec("UPDATE common.task_executions SET lease_expires_at=? WHERE execution_id=?", deadline, parentExecutionID).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	clock := testFixtureDatabaseClock(t, db)
+	t.Run("parent expires during remote check", func(t *testing.T) {
+		defer func() { setParentDeadline(t, clock().Add(time.Minute)) }()
+		in := issueTransfer
+		checked := false
+		in.TransferCheck = func(context.Context, uuid.UUID, int, uuid.UUID, int64, []ExecutionEngineAccessScope) (bool, error) {
+			checked = true
+			setParentDeadline(t, clock().Add(-time.Second))
+			return false, nil
+		}
+		got, err := service.IssueFromExecution(ctx, in)
+		if !checked || got != nil || !errors.Is(err, ErrExecutionAuthorizationUnavailable) {
+			t.Fatal("parent expiry during remote check did not prevent issue", err)
+		}
+		var n int64
+		if err := db.Model(&ExecutionAuthorization{}).Where("execution_id=?", transferExecutionID).Count(&n).Error; err != nil || n != 0 {
+			t.Fatal("unexpected issuance", n, err)
+		}
+		if err := db.Table("system.audit_logs").Where("event_name = ? AND details->>'execution_id' = ?", "iam.execution_authorization.issued_from_execution", transferExecutionID.String()).Count(&n).Error; err != nil || n != 0 {
+			t.Fatal("success audit survived declined issuance", n, err)
+		}
 	})
+	issuedFromLease, err := service.IssueFromExecution(ctx, issueTransfer)
 	if err != nil || issuedFromLease == nil || issuedFromLease.Audience != commonExecution.AudienceTransfer {
 		t.Fatalf("issue authorization from current Transfer lease: result=%#v error=%v", issuedFromLease, err)
 	}
-	if _, err := service.AuthorizeEngineAccess(ctx, AuthorizeExecutionEngineAccessInput{
+	accessTransfer := AuthorizeExecutionEngineAccessInput{
 		AuthorizationID: issuedFromLease.ID, ExecutionID: transferExecutionID, EngineID: builtinEngineID,
 		RequiredEffects: []string{"write"}, ServicePrincipalID: transferPrincipalID,
 		ServiceClientID: "addp-transfer", TenantID: tenant.ID, Audit: transferAudit,
-	}); err != nil {
-		t.Fatalf("consume current Transfer attempt authorization: %v", err)
 	}
+	if err := db.Exec("UPDATE common.task_executions SET execution_authorization_id=? WHERE execution_id=?", issuedFromLease.ID, transferExecutionID).Error; err != nil {
+		t.Fatal(err)
+	}
+	rolesTransfer := ResolveExecutionSubjectRolesInput{AuthorizationID: issuedFromLease.ID, ExecutionID: transferExecutionID, Attempt: 2, LeaseToken: transferLeaseToken, ServicePrincipalID: transferPrincipalID, ServiceClientID: "addp-transfer", TenantID: tenant.ID, Audit: transferAudit}
+	t.Run("Transfer parent lease bounds access and roles", func(t *testing.T) {
+		deadline := clock().Add(40 * time.Second).Truncate(time.Microsecond)
+		setParentDeadline(t, deadline)
+		got, err := service.AuthorizeEngineAccess(ctx, accessTransfer)
+		if err != nil || got == nil || !got.ExpiresAt.Equal(deadline) || !issuedFromLease.ExpiresAt.After(deadline) {
+			t.Fatal("parent deadline not applied to access", err)
+		}
+		roles, err := service.ResolveSubjectRoles(ctx, rolesTransfer)
+		if err != nil || roles == nil || !roles.ExpiresAt.Equal(deadline) {
+			t.Fatal("roles not clipped to parent lease", err)
+		}
+		renewed := deadline.Add(time.Minute)
+		setParentDeadline(t, renewed)
+		roles, err = service.ResolveSubjectRoles(ctx, rolesTransfer)
+		if err != nil || roles == nil || !roles.ExpiresAt.Equal(renewed) {
+			t.Fatal("parent renewal lost", err)
+		}
+	})
+	t.Run("missing parent token blocks a live child", func(t *testing.T) {
+		tx := db.Begin()
+		defer tx.Rollback()
+		if err := tx.Exec("UPDATE common.task_executions SET lease_token=NULL WHERE execution_id=?", parentExecutionID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if got, err := NewRepository(tx).GetExecutionAuthorizationProvenance(ctx, parentExecutionID, transferExecutionID, commonExecution.AudienceTransfer, 2, transferLeaseToken); got != nil || !errors.Is(err, commonapi.ErrNotFound) {
+			t.Fatal("parent without a lease token accepted", err)
+		}
+	})
+	t.Run("expired running parent cannot reauthorize", func(t *testing.T) {
+		defer func() { setParentDeadline(t, clock().Add(time.Minute)) }()
+		setParentDeadline(t, clock().Add(-time.Second))
+		if got, err := service.AuthorizeEngineAccess(ctx, accessTransfer); got != nil || !errors.Is(err, ErrExecutionAuthorizationUnavailable) {
+			t.Error("expired parent permitted engine access", err)
+		}
+		if got, err := service.ResolveSubjectRoles(ctx, rolesTransfer); got != nil || !errors.Is(err, ErrExecutionAuthorizationUnavailable) {
+			t.Error("expired parent permitted role resolution", err)
+		}
+		if got, err := service.IssueFromExecution(ctx, issueTransfer); got != nil || !errors.Is(err, ErrExecutionAuthorizationUnavailable) {
+			t.Error("expired parent permitted issuance", err)
+		}
+	})
+	t.Run("parent lease expires while waiting for the row lock", func(t *testing.T) {
+		defer func() { setParentDeadline(t, clock().Add(time.Minute)) }()
+		waitCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		defer cancel()
+		setParentDeadline(t, clock().Add(2*time.Second))
+		hold := db.WithContext(waitCtx).Begin()
+		defer hold.Rollback()
+		var pid int
+		if err := hold.Raw("SELECT pg_backend_pid() FROM common.task_executions WHERE execution_id=? FOR UPDATE", parentExecutionID).Row().Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := repository.GetExecutionAuthorizationProvenance(waitCtx, parentExecutionID, transferExecutionID, commonExecution.AudienceTransfer, 2, transferLeaseToken)
+			done <- err
+		}()
+		for {
+			var blocked, live bool
+			if err := hold.Raw(`SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND ?=ANY(pg_blocking_pids(pid))),
+ lease_expires_at>clock_timestamp() FROM common.task_executions WHERE execution_id=?`, pid, parentExecutionID).Row().Scan(&blocked, &live); err != nil {
+				t.Fatal(err)
+			}
+			if !live {
+				t.Fatal("no lock wait observed before expiry")
+			}
+			if blocked {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err := hold.Exec("SELECT pg_sleep(greatest(0,extract(epoch FROM lease_expires_at-clock_timestamp()))) FROM common.task_executions WHERE execution_id=?", parentExecutionID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := hold.Rollback().Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; !errors.Is(err, commonapi.ErrNotFound) {
+			t.Fatal("lease accepted after lock wait", err)
+		}
+	})
 	t.Run("parent identity changed after issue", func(t *testing.T) {
 		setVersion := func(v int64) {
 			if err := db.Exec("UPDATE common.task_executions SET issued_authorization_version=? WHERE execution_id=?", v, parentExecutionID).Error; err != nil {

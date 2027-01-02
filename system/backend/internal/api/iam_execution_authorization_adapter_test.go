@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 )
 
 type fakeExecutionAuthorizationService struct {
+	transferExpiry             time.Time
 	cleanupInput               iam.AuthorizeCleanupInput
 	rolesInput                 iam.ResolveExecutionSubjectRolesInput
 	internalInput              iam.AuthorizeInternalTaskInput
@@ -79,11 +81,18 @@ func (service *fakeExecutionAuthorizationService) AuthorizeEngineAccess(
 	input iam.AuthorizeExecutionEngineAccessInput,
 ) (*iam.AuthorizedExecutionEngineAccess, error) {
 	service.consumeInput = input
+	audience, expiry := "develop", time.Now().UTC().Add(time.Minute)
+	if input.ServiceClientID == "addp-transfer" {
+		audience = "transfer"
+		if !service.transferExpiry.IsZero() {
+			expiry = service.transferExpiry
+		}
+	}
 	return &iam.AuthorizedExecutionEngineAccess{
 		AuthorizationID: input.AuthorizationID, ExecutionID: input.ExecutionID,
-		Audience: "develop", EngineID: input.EngineID, Effects: input.RequiredEffects,
+		Audience: audience, EngineID: input.EngineID, Effects: input.RequiredEffects,
 		DevelopSQLWrite: len(input.RequiredEffects) == 1 && input.RequiredEffects[0] == "write",
-		TenantID:        input.TenantID, ExpiresAt: time.Now().UTC().Add(time.Minute),
+		TenantID:        input.TenantID, ExpiresAt: expiry,
 	}, nil
 }
 
@@ -176,6 +185,13 @@ func TestIAMExecutionAuthorizationHandlerParsesCurrentLeaseBoundary(t *testing.T
 		t.Fatal("missing Transfer check during connection redemption", consume.Code)
 	}
 
+	fakeService.transferExpiry = time.Now().Add(-time.Second)
+	late := performIAMJSONRequest(t, router, http.MethodPost, "/api/v1/system/execution-authorizations/92/engine-accesses", map[string]any{
+		"execution_id": executionID, "engine_id": "12", "required_effects": []string{"read"},
+	}, nil)
+	if late.Code != http.StatusForbidden || strings.Contains(late.Body.String(), "plain") {
+		t.Fatal("expired Transfer response returned engine credentials", late.Code)
+	}
 	invalid := performIAMJSONRequest(t, router, http.MethodPost, "/api/v1/system/runtime/execution-authorizations", map[string]any{
 		"parent_execution_id": parentExecutionID, "audience": "transfer", "execution_id": uuid.NewString(),
 		"attempt": 3, "accesses": []map[string]any{{"engine_id": "12", "effects": []string{"read"}}}, "expires_in": 60,

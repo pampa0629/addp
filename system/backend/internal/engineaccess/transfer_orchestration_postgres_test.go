@@ -75,7 +75,9 @@ func exerciseTransferDestinations(t *testing.T, db *gorm.DB, s *Service, actor A
 	}()
 	u := receipt.UserOrigin
 	by := int(u.PrincipalID)
+	parentOwner, parentToken, parentUntil := "orch-worker", uuid.NewString(), time.Now().UTC().Add(2*time.Minute)
 	parent := execution.TaskExecution{
+		Attempt: 1, LeaseOwner: &parentOwner, LeaseToken: &parentToken, LeaseExpiresAt: &parentUntil,
 		ExecutionID: uuid.NewString(), TenantID: int(actor.TenantID), Module: "orchestrator", TaskType: "orchestration", Status: "running", TriggerType: "manual", TriggeredBy: &by,
 		ActorPrincipalID: &u.PrincipalID, ActorTenantMembershipID: &u.TenantMembershipID, IssuedAuthorizationVersion: &u.AuthorizationVersion,
 	}
@@ -197,6 +199,28 @@ func exerciseTransferDestinations(t *testing.T, db *gorm.DB, s *Service, actor A
 				t.Fatal("renew", err)
 			}
 			if tc.name == "explicit_default" {
+				t.Run("expired parent lease rolls back insert", func(t *testing.T) {
+					setUntil := func(at time.Time) {
+						if err := db.Model(&execution.TaskExecution{}).Where("execution_id=?", parent.ExecutionID).Update("lease_expires_at", at).Error; err != nil {
+							t.Fatal(err)
+						}
+					}
+					defer setUntil(parentUntil)
+					deadline := time.Now().UTC().Add(10 * time.Second).Truncate(time.Microsecond)
+					setUntil(deadline)
+					renewed, err := s.CheckTransferTableWrite(ctx, actor, req)
+					if err != nil || renewed == nil || !renewed.ExpiresAt.Equal(deadline) {
+						t.Fatal("renewal exceeds parent deadline", err)
+					}
+					name := pgx.Identifier{dst.Segments[1].Name, dst.Segments[2].Name}.Sanitize()
+					rollback := openRevocableInsert(t, db, s, actor, req, renewed, name, 4)
+					setUntil(time.Now().UTC().Add(-time.Second))
+					if got, err := ea.AuthorizeEngineAccess(ctx, access); got != nil || !errors.Is(err, commonapi.ErrForbidden) {
+						t.Fatal("connection after parent expiry", err)
+					}
+					rollback()
+				})
+
 				// The real PostgreSQL target is empty. A stopped parent must
 				// reject further credentials and abort the in-flight insert.
 				name := pgx.Identifier{dst.Segments[1].Name, dst.Segments[2].Name}.Sanitize()
