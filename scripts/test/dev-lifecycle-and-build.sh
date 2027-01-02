@@ -1499,9 +1499,40 @@ test_dev_port_resolution() {
     [[ "$VITE_ADDP_FRONTEND_PORTS" == *"console:15170"* ]]
     [[ "$ALLOWED_ORIGINS" == *"http://localhost:15170"* ]]
     grep -qx "GATEWAY_PORT=18000" "$ROOT_DIR/.dev-state/ports.env"
+    # Core and optional Infra mappings are already persisted by start.sh.
+    state="$ROOT_DIR/.dev-state/ports.env"
+    cat > "$ROOT_DIR/infra.env" <<EOF
+POSTGRES_PORT=25432
+MEILISEARCH_PORT=17700
+MINIO_API_PORT=19000
+MINIO_CONSOLE_PORT=19001
+INFRA_KAFKA_PORT=19092
+REDIS_PORT=26379
+FALKORDB_PORT=16479
+KAFKA_CONNECT_PORT=18083
+KAFKA_CONNECT_JOLOKIA_PORT=18778
+PROMETHEUS_PORT=19090
+ALLOY_PORT=12345
+TRACE_OTLP_PORT=14318
+TRACE_QUERY_PORT=14320
+EOF
+    cat "$ROOT_DIR/infra.env" >> "$state"
+    echo "SYSTEM_BACKEND_PORT=28180" >> "$state"
     addp_dev_owned_listener() { [ "$1:$2" = gateway:18000 ]; }
-    addp_dev_resolve_ports >/dev/null
-    [ "$GATEWAY_PORT" = 18000 ]
+    for pass in 1 2; do
+      SYSTEM_BACKEND_PORT=18180 POSTGRES_PORT=15432
+      addp_dev_resolve_ports >/dev/null
+      [ "$GATEWAY_PORT" = 18000 ]
+      [ "$(grep -c "^SYSTEM_BACKEND_PORT=" "$state")" = 1 ]
+      grep -qx "SYSTEM_BACKEND_PORT=18180" "$state"
+      grep -Fxf "$ROOT_DIR/infra.env" "$state" > "$ROOT_DIR/preserved"
+      cmp "$ROOT_DIR/infra.env" "$ROOT_DIR/preserved"
+      ( unset POSTGRES_PORT; source "$state"; [ "${POSTGRES_PORT:?}" = 25432 ] )
+    done
+    cp "$state" "$ROOT_DIR/before-error"
+    SYSTEM_BACKEND_PORT=invalid
+    if addp_dev_resolve_ports >/dev/null 2>&1; then exit 1; fi
+    cmp "$ROOT_DIR/before-error" "$state"
     docker() {
       if [ "$1" = inspect ] && [ "$2" = --format ]; then
         printf "%s\n" "$container_labels"

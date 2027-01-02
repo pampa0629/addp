@@ -361,11 +361,27 @@ func (r *TaskRepository) UpdateFields(id uint, fields map[string]interface{}) er
 		Updates(fields).Error
 }
 
-// UpdateProgress 更新任务进度
-func (r *TaskRepository) UpdateProgress(id uint, progress float64) error {
-	return r.db.Model(&models.TransferTask{}).
-		Where("id = ?", id).
-		Update("progress", progress).Error
+// UpdateProgress projects a recorded batch onto its still-running task.
+// Lock the summary before sampling the lease: waiting for this row can outlive
+// the attempt. The execution subquery is a read, not a second ownership lock.
+func (r *TaskRepository) UpdateProgress(ctx context.Context, id uint, progress float64) error {
+	lease, ok := commonExecution.LeaseFromContext(ctx)
+	if !ok || id == 0 {
+		return commonapi.ErrConflict
+	}
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var task models.TransferTask
+		locked := tx.Select("id").Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND tenant_id = ? AND last_execution_id = ? AND last_execution_status = ? AND status = ?",
+				id, lease.TenantID, lease.ExecutionID, commonExecution.ExecutionStatusRunning, models.TaskStatusRunning).
+			Find(&task)
+		if locked.Error != nil || locked.RowsAffected == 0 {
+			return locked.Error
+		}
+		active := commonExecution.WithActiveLease(tx, lease).Select("1").
+			Where("module = ? AND task_type = ? AND source_task_id = ?", commonExecution.ModuleTransfer, commonExecution.TaskTypeSync, commonExecution.NewSourceTaskIDFromUint(id))
+		return tx.Model(&task).Where("EXISTS (?)", commonExecution.ApplyReadScopes(ctx, active)).Update("progress", progress).Error
+	})
 }
 
 // List 列出任务

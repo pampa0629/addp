@@ -143,6 +143,70 @@ func TestIntegrationPostgresScheduledAuthorizationClaim(t *testing.T) {
 			if len(records) != 1 || records[0].ActorPrincipalID == nil || *records[0].ActorPrincipalID != 9 || *records[0].ActorTenantMembershipID != 19 || *records[0].IssuedAuthorizationVersion != 1 || records[0].TriggerType != "scheduled" || !stored.NextRunAt.After(due) {
 				t.Fatal("scheduled transaction failed to freeze source and advance exactly once")
 			}
+			t.Run("progress rechecks lease after waiting for task lock", func(t *testing.T) {
+				checkDelayedScheduledProgress(t, db, stored, records[0])
+			})
 		})
+	}
+}
+
+func checkDelayedScheduledProgress(t *testing.T, db *gorm.DB, task models.TransferTask, item commonExecution.TaskExecution) {
+	t.Helper()
+	// Claim only the execution produced by the concurrent scheduler above.
+	_, lease, err := commonExecution.ClaimPending(t.Context(), db, commonExecution.PendingIdentity{
+		TenantID: item.TenantID, ExecutionID: item.ExecutionID, Module: item.Module, TaskType: item.TaskType, Source: item.Source,
+	}, commonExecution.ClaimOptions{Module: item.Module, TaskType: item.TaskType, WorkerID: "progress", LeaseDuration: time.Minute}, nil)
+	if err != nil || lease == nil {
+		t.Fatalf("claim scheduled execution: %v", err)
+	}
+	if err := db.Model(&task).Updates(map[string]any{
+		"status": models.TaskStatusRunning, "last_execution_status": commonExecution.ExecutionStatusRunning,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(commonExecution.ContextWithLease(t.Context(), *lease), 5*time.Second)
+	defer cancel()
+	repo := NewTaskRepository(db)
+	if err := repo.UpdateProgress(ctx, task.ID, 17); err != nil {
+		t.Fatal(err)
+	}
+	blocker := db.WithContext(ctx).Begin()
+	if blocker.Error != nil {
+		t.Fatal(blocker.Error)
+	}
+	defer blocker.Rollback()
+	var pid int
+	if err := blocker.Raw("SELECT pg_backend_pid() FROM transfer.transfer_tasks WHERE id=? FOR UPDATE", task.ID).Row().Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- repo.UpdateProgress(ctx, task.ID, 71) }()
+	// Keep the summary unchanged. Only the execution token changes while the
+	// callback waits, so an EXISTS evaluated before acquiring the lock is stale.
+	for {
+		var waiting bool
+		if err := blocker.Raw("SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND ? = ANY(pg_blocking_pids(pid)))", pid).Row().Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("progress returned before task lock released: %v", err)
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	if err := blocker.Model(&item).Update("lease_token", uuid.NewString()).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := blocker.Commit().Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&task, task.ID).Error; err != nil || task.Progress != 17 {
+		t.Fatalf("progress after lease change = %v, err=%v", task.Progress, err)
 	}
 }
