@@ -38,7 +38,7 @@ GOTOOLCHAIN ?= local
 # 一次性 IAM CLI 使用 release 精简符号
 GOFLAGS_RELEASE := -ldflags "-s -w"
 
-# 内部函数用于独立运维 CLI（IAM 与审计归档）；平台服务统一由 scripts/build/compile.sh 编译。
+# 内部函数用于独立 CLI（IAM、审计归档和 Knowledge）；平台服务统一由 scripts/build/compile.sh 编译。
 define build_one_service
   @if [ -d $(1)/cmd ]; then \
     name=$(2); \
@@ -52,6 +52,13 @@ define build_one_service
     true; \
   fi
 endef
+
+.PHONY: build-knowledge-executor
+build-knowledge-executor: export GOWORK := off
+build-knowledge-executor: ## 从同一工作树构建 Knowledge 批次准入与单次执行命令
+	@test -d knowledge/backend/executor/cmd
+	$(call build_one_service,knowledge/backend/executor,knowledge-admit,./cmd/knowledge-admit)
+	$(call build_one_service,knowledge/backend/executor,knowledge-run-once,./cmd/knowledge-run-once)
 
 build-iam-bootstrap: ## 构建一次性离线 IAM Bootstrap CLI
 	$(call build_one_service,system/backend,addp-iam-bootstrap,cmd/iam-bootstrap/main.go)

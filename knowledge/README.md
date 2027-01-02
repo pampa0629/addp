@@ -111,7 +111,14 @@ Meilisearch 写入和按版本删除都通过 `customMetadata` 携带已落库�
 
 ### 可选的后台索引
 
-默认关闭。先按[执行隔离要求](../docs/spec/configuration/部署环境与密钥.md#postgresql-的-knowledge-执行隔离)完成同库受限登录部署和验证，并按下文标准迁移入口升级 Knowledge。使用支持批次授权的 System、Meta 和同版 Knowledge，配置受控取件通道、专用服务凭据、索引、保护及 Reader。将同版 `knowledge-admit` 和 `knowledge-run-once` 部署到受信、运行账号不可写的目录，仅给 Knowledge 设置该目录的绝对路径 `KNOWLEDGE_BATCH_EXECUTOR_DIR`。不要把密钥或用户令牌写入命令行。
+默认关闭。先按[执行隔离要求](../docs/spec/configuration/部署环境与密钥.md#postgresql-的-knowledge-执行隔离)完成同库受限登录部署和验证，并按下文标准迁移入口升级 Knowledge。使用支持批次授权的 System、Meta 和同版 Knowledge，配置受控取件通道、专用服务凭据、索引、保护及 Reader。从与 Knowledge 后端同一提交的干净工作树构建两个命令。
+
+```bash
+out="dist/knowledge-$(git rev-parse HEAD)"
+make build-knowledge-executor OUT_DIR="$out"
+```
+
+原生构建产物在 `$out/release-$(go env GOOS)-$(go env GOARCH)/`。只在构建完整成功并核实版本、架构和两份文件摘要后，将 `knowledge-admit` 和 `knowledge-run-once` 一起部署到新的受信目录。运行账号需要执行权限，不能写入该目录。不要直接覆盖在用命令。仅给 Knowledge 设置该目录的绝对路径 `KNOWLEDGE_BATCH_EXECUTOR_DIR`。构建不会安装角色、连接数据库或启动执行器。不要把密钥或用户令牌写入命令行。
 
 部署检查和精确任务领取见[单次执行命令](docs/文件夹批量导入内部规划.md#单次执行命令)。未配置目录或预检失败时仍可在线关联。移除配置并换载可关闭新提交，已有批次仍需核对状态。此功能不打开常驻调度、Git 同步或模型推理。
 
