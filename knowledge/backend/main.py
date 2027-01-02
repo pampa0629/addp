@@ -346,7 +346,9 @@ class DocumentSummary(BaseModel):
     locator: str
     format: str = "pdf"
     status: str
-    generation: UUID | None = None
+    generation: UUID | None = Field(
+        None, description="仅具备更新权限的库所有者或编辑者可见 | Visible to library owners and editors with update permission",
+    )
     git_source: bool = Field(False, description="来自 Git 文件 | Source is a Git file")
     directory: str | None = None
     directory_name: str | None = None
@@ -949,22 +951,9 @@ async def documents(
     format: Annotated[Literal["pdf", "text", "markdown"] | None, QueryParam()] = None,
 ) -> DocumentPage:
     access = ctx.access
-    await access.library(library, False)
-    await access.require_permission("meta.catalog.read")
+    editable = await access.library(library, False, "meta.catalog.read")
     position = _decode_document_cursor(access.settings, cursor, user=access.user, library=library, limit=limit, status=status, format=format) if cursor else (0, 0)
-    owner = (
-        await (
-            await access.db.execute(
-                "SELECT owner_membership FROM library WHERE tenant=%s AND id=%s",
-                (access.user.tenant_id, library),
-            )
-        ).fetchone()
-    )[0]
     output: list[DocumentSummary] = []
-    # Keep the internal generation binding separate from the public response.
-    # Non-owner members intentionally receive no generation identifier, but
-    # Security still needs the binding for the final delivery check.
-    generation_by_document: dict[tuple[int, int], UUID] = {}
     last_engine, last_item = position
     examined = 0
     exhausted = False
@@ -1029,13 +1018,12 @@ async def documents(
                         locator=target["locator"],
                         format=target["format"],
                         status=state,
-                        generation=generation if owner == access.user.tenant_membership_id else None,
+                        generation=generation,
                         git_source=bool(target.get("git")),
                         directory=str(directory) if directory is not None else None,
                         directory_name=directory_name,
                     )
                 )
-                generation_by_document[(engine, item)] = generation
                 if len(output) == limit:
                     break
             if len(rows) < min(limit, 100):
@@ -1058,10 +1046,6 @@ async def documents(
                 )
             ).fetchone()
             has_more = probe is not None
-    # Membership can be revoked while Meta visibility checks are in flight.
-    # Recheck the library immediately before serializing the response so a
-    # stale member cannot receive a document list gathered before revocation.
-    await access.library(library, False)
     # Meta visibility can change independently of the library membership.
     # Revalidate every candidate before delivery and drop items that are no
     # longer visible or no longer satisfy the canonical format contract.
@@ -1086,7 +1070,7 @@ async def documents(
                     verifier = getattr(access, "require_protected_generation", None)
                     if verifier is None:
                         raise PermissionError("protected generation verifier unavailable")
-                    generation = generation_by_document.get((candidate.engine_id, candidate.item_id))
+                    generation = candidate.generation
                     if generation is None:
                         raise PermissionError("document generation binding unavailable")
                     await verifier(
@@ -1097,6 +1081,12 @@ async def documents(
                     raise
                 continue
             visible.append(candidate)
+    # Keep the generation for both Security checks. Disclose it only when
+    # maintenance was allowed both before and after the remote calls.
+    still_editable = await access.library(library, False, "meta.catalog.read")
+    if not (editable and still_editable):
+        for candidate in visible:
+            candidate.generation = None
     output = visible
     service_version = os.getenv("ADDP_GIT_COMMIT", "dev")
     return DocumentPage(
